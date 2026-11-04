@@ -92,14 +92,14 @@ BrowserWindow.prototype.close = function close() {
   this.emit("close", event); controls.push(event.defaultPrevented ? "close-asked" : "close");
 };
 
-const saved = { kit: path.join(scratch, "kit.txt"), backup: path.join(scratch, "backup.vault"), attachment: path.join(scratch, "synthetic.keystore"), download: path.join(scratch, "download.keystore"), folder: path.join(scratch, "sync-folder"), printed: 0 };
+const saved = { importFile: "", kit: path.join(scratch, "kit.txt"), backup: path.join(scratch, "backup.vault"), attachment: path.join(scratch, "synthetic.keystore"), download: path.join(scratch, "download.keystore"), folder: path.join(scratch, "sync-folder"), printed: 0 };
 const { prepare } = require(path.join(root, "packages", "app", "dist", "main", "app.js"));
 // The clipboard and the browser are in memory here: what was copied, how often it was cleared, and which addresses were asked for.
 const board = { text: "", writes: 0, clears: 0 }, opened = [], CLIPBOARD_MS = 1200;
 // Started the way the service starts it when a prompt waits and nobody is there.
 const launch = prepare({ env: process.env, argv: ["--prompts"], clipboardMs: CLIPBOARD_MS, noUpdates: true, platform: {
   saveFile: async () => saved.kit, openFile: async () => saved.backup, chooseFolder: async () => saved.folder,
-  chooseAttachment: async () => saved.attachment, saveAttachment: async () => saved.download,
+  chooseAttachment: async () => saved.attachment, saveAttachment: async () => saved.download, chooseImport: async () => saved.importFile,
   print: async () => { saved.printed++; return { ok: true }; },
   clipboard: { readText: async () => board.text, writeText: async text => { board.text = text; board.writes++; }, clear: () => { board.text = ""; board.clears++; } },
   openUrl: async url => { opened.push(url); },
@@ -336,6 +336,76 @@ async function joinScenario({ connect, startService, core, tokens, as }) {
   } finally { delete process.env.VAULT_QUANTUM_API; delete process.env.VAULT_QUANTUM_SITE; await cosmic.close(); }
 }
 
+/** Importing from another manager, in both languages, by keyboard alone at the smallest window; starts and ends on the settings page. */
+async function importSection(core) {
+  // ---- importing from another manager, in both languages, by keyboard alone at the smallest window ------------------------------------------------------------
+  const fixtures = await import(pathToFileURL(path.join(root, "packages", "service", "test", "import-fixtures.mjs")).href);
+  const KEYS = { Tab: [9, "Tab"], Enter: [13, "Enter", "\r"], Space: [32, "Space", " "], ArrowDown: [40, "ArrowDown"], ArrowUp: [38, "ArrowUp"] };
+  // A key as the keyboard sends it, through the page's own input path. Run inside `focused`.
+  const strike = async name => {
+    const [code, id, typed] = KEYS[name], base = { key: typed ?? id, code: id, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
+    await page().debugger.sendCommand("Input.dispatchKeyEvent", { type: typed ? "keyDown" : "rawKeyDown", ...base, ...typed ? { text: typed } : {} }); await page().debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", ...base }); await frame();
+  };
+  const here = () => evaluate(`(() => { const node = document.activeElement; return !node || node === document.body ? null : (node.getAttribute("aria-label") || node.closest("label")?.textContent.trim() || node.textContent.trim() || node.name || node.tagName); })()`);
+  const reach = async (label, limit = 60) => { for (let n = 0; n < limit; n++) { const now = await here(); if (now?.startsWith(label)) return; await strike("Tab"); } throw new Error(`Tab did not reach "${label}"`); };
+  const activate = async label => { await reach(label); await strike("Enter"); };
+  const vaultLogin = (title, site, user, secret) => { const next = core.newEntry("login"); next.title = title; next.fields.find(item => item.id === "website").value = site; next.fields.find(item => item.id === "username").value = user; next.fields.find(item => item.id === "password").value = secret; return next; };
+  const sheet = rows => "name,url,username,password\r\n" + rows.map(row => row.join(",")).join("\r\n") + "\r\n";
+  const importTitles = ["Zafiro A", "Zafiro B", "Zafiro C", "Zafiro D", "Zafiro E"];
+  const importRows = async () => (await manager.entries.list()).filter(row => importTitles.includes(row.entry.title));
+  const passwordOf = async title => (await importRows()).find(row => row.entry.title === title)?.entry.fields.find(item => item.id === "password").value;
+  const packed = ["Ejemplo Ñandú 日本語", "Tarjeta Ñ", "Nota segura", "Identidad", "Contrato", "Licencia", "Credencial API", "Solo contraseña", "Con adjunto", "Adjunto perdido", "Archivado", "Compartido", "e.import.example"];
+  await focused(async () => { for (const language of ["en", "es"]) {
+    const w = words[language], spoken = language === "en" ? "English" : "Spanish", file = name => path.basename(name);
+    say(`import in ${spoken}, by keyboard at the smallest window: source, file, summary, two conflicts, result`);
+    for (const row of await importRows()) await manager.entries.remove(row.entry.id, row.version);
+    for (const [title, site, user, secret] of [["Zafiro A", "https://a.import.example", "ua", "pa-old"], ["Zafiro B", "https://b.import.example", "ub", "pb-old"], ["Zafiro C", "https://c.import.example", "uc", "pc"]]) await manager.entries.save(vaultLogin(title, site, user, secret), 0);
+    saved.importFile = path.join(scratch, `import-${language}.csv`);
+    fs.writeFileSync(saved.importFile, sheet([["Zafiro A", "https://a.import.example", "ua", "pa-new"], ["Zafiro B", "https://b.import.example", "ub", "pb-new"], ["Zafiro C", "https://c.import.example", "uc", "pc"], ["Zafiro D", "https://d.import.example", "ud", "pd"]]));
+    await setting({ language }); await showing(w.idleTitle, w.importTitle, w.importSettingLine);
+    await click(w.import); await showing(w.importTitle, w.importIntro, w.importSourceLabel, w.importDrop); await look("import-start", language);
+    // The source is chosen from its list with the arrow keys, and the file through the drop zone's button.
+    await activate(`${w.importSourceLabel}: ${w.importSourceName("auto")}`); await poll("the source list", () => exists(".popover .menu-item"));
+    for (let n = 0; n < 3; n++) await strike("ArrowDown");
+    await strike("Enter"); await poll("the source chosen", async () => (await evaluate("document.querySelector('.select.wide').getAttribute('aria-label')")) === `${w.importSourceLabel}: ${w.importSourceName("chrome")}`);
+    await showing(w.importSourceLine("chrome"));
+    await activate(`${w.importFileLabel}: ${w.importDrop}`); await showing(file(saved.importFile)); await look("import-file", language);
+    await activate(w.continue); await showing(w.importSummaryTitle, w.importRead(file(saved.importFile)), w.filterName("login"), w.importSame(1), w.importConflicts(2)); check.equal((await text()).includes(w.importDetected(w.importSourceName("chrome"))), false);
+    await look("import-summary", language);
+    await activate(w.importReview); await showing(w.importConflictOf(1, 2), "Zafiro A", w.importInVault, w.importInFile, w.importKeepVault, w.importKeepBoth, w.importUseFile, w.importApplyRest(1));
+    check.equal((await text()).includes("pa-new") || (await text()).includes("pa-old"), false); await look("import-conflict", language);
+    await reach(w.importShow); await strike("Space"); await showing("pa-old", "pa-new", w.importDiffers); check.equal((await text()).includes("pb-new"), false); await look("import-conflict-shown", language);
+    await reach(w.importKeepVault); await strike("ArrowDown"); await strike("ArrowDown");
+    check.equal(await evaluate("document.querySelector('input[name=conflict]:checked').value"), "replace");
+    await activate(w.importNext); await showing(w.importConflictOf(2, 2), "Zafiro B", w.importPrevious); check.equal((await text()).includes("pb-new"), false); check.equal(await evaluate("document.querySelector('input[name=conflict]:checked').value"), "keep"); await look("import-conflict-last", language);
+    await activate(w.importStart); await showing(w.importDoneTitle, w.importAdded(1), w.importReplaced(1), w.importKept(1), w.importSkipped(1)); await look("import-done", language);
+    plain("replaced", [await passwordOf("Zafiro A"), await passwordOf("Zafiro B"), await passwordOf("Zafiro C"), await passwordOf("Zafiro D")], ["pa-new", "pb-old", "pc", "pd"]); plain("entries added", (await importRows()).length, 4);
+    check.equal((await text()).includes("pa-new"), false);
+    // A generic CSV whose columns are not known asks to have them matched; a file of another kind than the source says so.
+    saved.importFile = path.join(scratch, `import-generic-${language}.csv`); fs.writeFileSync(saved.importFile, "Sitio,Cuenta,Clave,Comentario\r\nhttps://e.import.example,ue,pe,\"uno, dos\"\r\n");
+    await click(w.importAgain); await showing(w.importIntro); await click(`${w.importSourceLabel}: ${w.importSourceName("auto")}`); await pick(w.importSourceName("csv"));
+    await click(`${w.importFileLabel}: ${w.importDrop}`); await showing(file(saved.importFile)); await click(w.continue); await showing(w.importMapTitle, w.importMapBody, w.importMapPart("password")); await look("import-map", language);
+    await click(w.continue); await showing(w.importMapNeed); await look("import-map-error", language);
+    await evaluate(`(() => { const values = { "${w.importMapPart("website")}": 0, "${w.importMapPart("username")}": 1, "${w.importMapPart("password")}": 2, "${w.importMapPart("notes")}": 3 }; for (const [label, index] of Object.entries(values)) { const select = document.querySelector('select[aria-label="' + label + '"]'); select.value = String(index); select.dispatchEvent(new Event("change", { bubbles: true })); } })()`);
+    await click(w.continue); await showing(w.importSummaryTitle, w.filterName("login")); await click(w.importStart); await showing(w.importDoneTitle, w.importAdded(1));
+    plain("mapped", (await manager.entries.list()).some(row => row.entry.title === "e.import.example" && row.entry.note === "uno, dos"), true);
+    saved.importFile = path.join(scratch, `import-wrong-${language}.json`); fs.writeFileSync(saved.importFile, fixtures.bitwardenJson());
+    await click(w.importAgain); await click(`${w.importSourceLabel}: ${w.importSourceName("auto")}`); await pick(w.importSourceName("chrome")); await click(`${w.importFileLabel}: ${w.importDrop}`); await showing(file(saved.importFile)); await click(w.continue);
+    await showing(w.importWrongFormat); await look("import-error", language);
+    saved.importFile = path.join(scratch, `import-packed-${language}.1pux`); fs.writeFileSync(saved.importFile, fixtures.onePux());
+    await click(`${w.importSourceLabel}: ${w.importSourceName("chrome")}`); await pick(w.importSourceName("1password")); await click(`${w.importFileLabel}: import-wrong-${language}.json`); await showing(file(saved.importFile)); await click(w.continue);
+    await showing(w.importSummaryTitle, w.importUnmappedTitle(3), w.importWhy("state"), w.importWhy("attachment_missing")); await look("import-unmapped", language);
+    await click(w.importStart); await showing(w.importDoneTitle, w.importAdded(12), w.importFiles(2)); await look("import-done-packed", language);
+    plain("the packed attachment", (await manager.entries.list()).find(row => row.entry.title === "Contrato")?.entry.files.map(item => item.name), ["contract.pdf"]);
+    await click(w.importDone); await showing(w.idleTitle, w.importSettingLine);
+    for (const row of await manager.entries.list()) if (importTitles.includes(row.entry.title) || packed.includes(row.entry.title)) await manager.entries.remove(row.entry.id, row.version);
+  } });
+  await setting({ language: "en" }); await showing("Lock after idle", "Set up");
+  say("the import page also opens from the menu, and leaves no entry behind");
+  await click("Menu"); await pick("Import"); await showing("Import passwords", "Drop the file here or choose one"); await click("Back to the list"); await showing("Lock after idle", "Set up");
+  check.equal((await manager.entries.list()).filter(row => importTitles.includes(row.entry.title) || packed.includes(row.entry.title)).length, 0);
+}
+
 async function main() {
   const { connect } = await import(pathToFileURL(path.join(root, "packages", "client", "dist", "index.js")).href);
   const { startService } = await import(pathToFileURL(path.join(root, "packages", "service", "dist", "service", "src", "server.js")).href);
@@ -352,6 +422,12 @@ async function main() {
   fs.mkdirSync(scratch, { recursive: true });
   await learn();
   if (process.env.VAULT_SMOKE === "join") return joinScenario({ connect, startService, core, tokens, as });
+  if (process.env.VAULT_SMOKE === "import") {
+    service = await startService({ home }); manager = await as("vault-cli", "Vault CLI", "cosmic"); await manager.settings.set(settings); await manager.create(password);
+    running = await launch(); running.window.show(); await wait(500); for (const type of ["mouseDown", "mouseUp"]) page().sendInputEvent({ type, x: 100, y: 400, button: "left", clickCount: 1 });
+    await listShown(); await click("Menu"); await pick("Settings"); await showing("Lock after idle", "Set up"); await importSection(core);
+    console.log(`Vault app import smoke: ${checks} checks passed, ${shots} screenshots in ${path.relative(root, screens)}.`); await running.stop(); await service.shutdown(); return;
+  }
 
   say("starting the service and the app");
   service = await startService({ home, prompts: { waitMs: 4000 } });
@@ -383,7 +459,7 @@ async function main() {
   { const { screen } = require("electron"), displays = screen.getAllDisplays(); plain("the display the window is on", displays.length > 1 && screen.getDisplayMatching(win.getBounds()).id === screen.getPrimaryDisplay().id, false); }
   check.equal(wc.getURL(), "app://vault/"); check.equal(win.getTitle(), "Vault");
   check.deepEqual(await evaluate("[typeof require, typeof process, typeof module, typeof Buffer, typeof ipcRenderer, typeof window.electron]"), ["undefined", "undefined", "undefined", "undefined", "undefined", "undefined"]);
-  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["allowImport", "allowImportWithHello", "approveRun", "approveRunWithHello", "cancelClose", "chooseBackup", "close", "confirmClose", "create", "disableHello", "dismissPrompt", "dismissTour", "enableHello", "entries", "entryAttach", "entryAttachDropped", "entryCode", "entryCopy", "entryCopyCode", "entryDiscard", "entryDownload", "entryFavorite", "entryOpen", "entryOpenSite", "entryRemove", "entryReveal", "entrySave", "entryUndo", "finishSetup", "interact", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "lock", "minimize", "onState", "printRecoverySheet", "recover", "restoreBackup", "retry", "saveRecoverySheet", "saveSettings", "state", "syncAcceptance", "syncCancel", "syncChooseFolder", "syncJoin", "syncLeave", "syncMove", "syncNow", "syncSetup", "syncSignIn", "syncSignOut", "syncStatus", "syncWait", "toggleMaximize", "unlock", "unlockWithHello"]);
+  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["allowImport", "allowImportWithHello", "approveRun", "approveRunWithHello", "cancelClose", "chooseBackup", "close", "confirmClose", "create", "disableHello", "dismissPrompt", "dismissTour", "enableHello", "entries", "entryAttach", "entryAttachDropped", "entryCode", "entryCopy", "entryCopyCode", "entryDiscard", "entryDownload", "entryFavorite", "entryOpen", "entryOpenSite", "entryRemove", "entryReveal", "entrySave", "entryUndo", "finishSetup", "importCancel", "importChoose", "importCommit", "importDetail", "importDropped", "importPreview", "interact", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "lock", "minimize", "onState", "printRecoverySheet", "recover", "restoreBackup", "retry", "saveRecoverySheet", "saveSettings", "state", "syncAcceptance", "syncCancel", "syncChooseFolder", "syncJoin", "syncLeave", "syncMove", "syncNow", "syncSetup", "syncSignIn", "syncSignOut", "syncStatus", "syncWait", "toggleMaximize", "unlock", "unlockWithHello"]);
   check.equal(await evaluate("Object.isFrozen(window.vault)"), true);
   check.equal(await evaluate("(() => { try { window.vault.create = () => 0; } catch {} return typeof window.vault.create; })()"), "function");
   check.equal(await evaluate("typeof window.vault.invoke"), "undefined");
@@ -488,10 +564,10 @@ async function main() {
   await click("Open Vault"); await showing("Your vault is empty", "Import", "Add an entry");
   check.equal(await evaluate("!!document.querySelector('.sheet, .page')"), false);
   check.equal(await evaluate("document.querySelectorAll('.titlebar .tool').length"), 2);
-  check.equal(await evaluate("document.querySelector('.empty button[disabled]').title"), "In the command line for now: vault import");
+  check.equal(await exists(".empty button[disabled]"), false);
 
   say("the tips show once after the first open, two cards, and the dismissal is kept in the app's own folder");
-  await showing("Welcome to Vault", "1 of 2", "Add or import", "Add an entry with +. To bring passwords from a browser, use vault import in the command line for now.", "Copy, then it clears", "One unlock for every app", "Got it", "More");
+  await showing("Welcome to Vault", "1 of 2", "Add or import", "Add an entry with +, or bring passwords from a browser or another manager with Import.", "Copy, then it clears", "One unlock for every app", "Got it", "More");
   check.equal((await running.compose()).tour, true); check.equal(fs.existsSync(path.join(home, "app", "tour.json")), false);
   await shoot("tour", true);
   await click("More"); await showing("A few more things", "2 of 2", "Lock in the title bar closes Vault for every app. It also locks itself when idle.", "Recovery key", "Done"); await shoot("tour-more", true);
@@ -903,11 +979,11 @@ async function main() {
   }
   await poll("the list again", async () => (await count(".erow")) === 8);
 
-  say("the menu: Apps, Import and Export say where they are; Settings and the tips work");
+  say("the menu: Apps and Export say where they are; Import, Settings and the tips work");
   await click("Menu"); await poll("the menu", () => exists(".popover .menu-item"));
-  await showing("Apps", "In the command line for now: vault apps", "Import", "In the command line for now: vault import", "Export", "In the command line for now: vault export", "Settings", "Locking, Windows Hello, language, theme", "Show the tips again", "The first-open tour");
+  await showing("Apps", "In the command line for now: vault apps", "Import", "From another manager or a browser", "Export", "In the command line for now: vault export", "Settings", "Locking, Windows Hello, language, theme", "Show the tips again", "The first-open tour");
   plain("the menu lines", await evaluate("[...document.querySelectorAll('.popover .menu-item')].map(node => [node.querySelector('.name').textContent, node.getAttribute('aria-disabled')])"),
-    [["Apps", "true"], ["Import", "true"], ["Export", "true"], ["Settings", null], ["Show the tips again", null]]);
+    [["Apps", "true"], ["Import", null], ["Export", "true"], ["Settings", null], ["Show the tips again", null]]);
   await evaluate("[...document.querySelectorAll('.popover .menu-item')][0].click()"); check.equal(await exists(".popover"), true); check.equal(await exists(".main"), true);
   await shoot("menu-open", true);
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the menu to close", async () => !(await exists(".popover")));
@@ -966,6 +1042,8 @@ async function main() {
     await click(w.backToList); await showing(w.idleTitle, w.setUp);
   } });
   await setting({ language: "en" }); await showing("Lock after idle", "Set up");
+
+  await importSection(core);
 
   say("Windows Hello is turned on with the master password, in the board's dialog, and off with one press");
   await poll("Hello to be available", async () => evaluate("window.vault.state().then(state => state.helloAvailable)"));

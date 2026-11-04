@@ -14,6 +14,7 @@ import { dpapi } from "../src/hello.ts";
 import { Lifecycle, DISCONNECTED_MS } from "../src/lifecycle.ts";
 import { Redactor, MASK } from "../src/redact.ts";
 import { dotenv } from "../src/dotenv.ts";
+import { bitwardenJson, genericCsv, onePux } from "./import-fixtures.mjs";
 import { Apps } from "../src/secrets.ts";
 import { ServiceError } from "../src/errors.ts";
 import { defaultRoots } from "../../../test/guard.mjs";
@@ -309,7 +310,7 @@ try {
     ["keepass", fixture('"Account","Login Name","Password","Web Site","Comments"', `Synthetic,u,${canary},https://keepass.example,notes`)],
     ["keepass", fixture('"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"', `Synthetic,Synthetic,u,${canary},https://keepassxc.example,notes,,0,1,1`)],
   ];
-  for (let i = 0; i < files.length; i++) { const [format, content] = files[i], filename = join(scratch, `synthetic-${i}.txt`); await writeFile(filename, content, { mode: 0o600 }); const count = await observer.import(format, await readCapped(filename)); assert.equal(count.imported, 1); assert.equal(count.duplicates, 1); assert.equal(count.skipped, i === 4 ? 1 : 0); checks += 3; }
+  for (let i = 0; i < files.length; i++) { const [format, content] = files[i], filename = join(scratch, `synthetic-${i}.txt`); await writeFile(filename, content, { mode: 0o600 }); const count = await observer.import(format, await readCapped(filename)); assert.equal(count.imported, i === 4 ? 2 : 1); assert.equal(count.duplicates, 1); assert.equal(count.skipped, 0); checks += 3; }
   const importer = await app("horizon"), beforeGranted = (await observer.entries.list()).length, loginFile = `name,url,username,password\r\nSynthetic,https://horizon-import.example,u,${canary}\r\n`;
   await rejects(() => importer.import("chrome", loginFile), "permission_required"); assert.equal((await observer.entries.list()).length, beforeGranted); assert.deepEqual((await importer.apps.self()).permissions, []);
   await rejects(() => importer.permissions.importWithPassword(password), "locked"); now += 1000; await rejects(() => importer.permissions.importWithHello("1"), "not_found"); assert.deepEqual((await importer.apps.self()).permissions, []);
@@ -317,7 +318,7 @@ try {
   assert.deepEqual((await importer.permissions.importWithPassword(nextPassword)).permissions, ["import"]); assert.deepEqual((await importer.apps.self()).permissions, ["import"]); assert.deepEqual((await observer.apps.list()).find(row => row.id === "horizon").permissions, ["import"]);
   assert.equal((await importer.import("chrome", loginFile)).imported, 1); assert.equal((await observer.entries.list()).length, beforeGranted + 1);
   const mixed = JSON.stringify({ encrypted: false, items: [{ type: 1, name: "Synthetic", login: { uris: [{ uri: "https://horizon-mixed.example" }], username: "u", password: canary } }, { type: 2, name: "Synthetic note" }] });
-  assert.deepEqual(await importer.import("bitwarden", mixed), { imported: 1, duplicates: 0, skipped: 1 }); assert.equal((await observer.entries.list()).filter(row => row.entry.kind === "note").length, 1);
+  assert.deepEqual(await importer.import("bitwarden", mixed), { imported: 1, duplicates: 0, skipped: 1 }); assert.equal((await observer.entries.list()).filter(row => row.entry.kind === "note").length, 2);
   await rejects(() => nova.import("chrome", loginFile.replace("horizon-import", "nova-import")), "permission_required"); await nova.present(); await nova.permissions.importWithPassword(nextPassword);
   await rejects(() => nova.import("chrome", loginFile.replace("horizon-import", "nova-import")), "not_found"); assert.equal((await observer.entries.list()).length, beforeGranted + 2); checks += 10;
   const fresh = new Apps(home); await fresh.load(); assert.deepEqual(fresh.list().find(row => row.id === "horizon").permissions, ["import"]); assert.deepEqual(fresh.list().find(row => row.id === "synthetic-agent").permissions, []);
@@ -537,6 +538,27 @@ try {
     assert.equal(lines.some(line => line.includes("1 new, 1 changed, 0 the same, 1 kept from before")), true);
     await writeFile(envPath, "DOTENV_LATER=x\n"); assert.equal(await main(importArgs, agentIo), 0); assert.equal(await readFile(envPath, "utf8"), "DOTENV_LATER=x\n");
     assert.equal([...lines, ...agentLines].join("\n").includes(canary), false); checks += 8;
+
+    stage = "import through the command line";
+    const cliFile = join(scratch, "cli-import.csv"), cliSheet = secret => `name,url,username,password
+Cli A,https://cli-a.example,ua,${secret}
+Cli B,https://cli-b.example,ub,pb
+`, cliPassword = async title => (await tom.entries.list()).find(row => row.entry.title === title)?.entry.fields.find(field => field.id === "password").value;
+    await writeFile(cliFile, cliSheet(canary)); agentLines.length = 0; assert.equal(await main(["import", cliFile, "--from", "chrome"], agentIo), 0);
+    assert.deepEqual(agentLines, ["Imported: 2; already in Vault: 0; kept Vault's version of 0 conflicting; not imported: 0."]); assert.equal(await cliPassword("Cli A"), canary);
+    await writeFile(cliFile, cliSheet(backupPassword)); agentLines.length = 0; assert.equal(await main(["import", cliFile], agentIo), 0);
+    assert.deepEqual(agentLines, ["Imported: 0; already in Vault: 1; kept Vault's version of 1 conflicting; not imported: 0."]); assert.equal(await cliPassword("Cli A"), canary);
+    const pux = join(scratch, "cli-import.1pux"); await writeFile(pux, onePux()); agentLines.length = 0; assert.equal(await main(["import", pux, "--from", "1password"], agentIo), 0);
+    assert.equal(agentLines[0], "Imported: 12; already in Vault: 0; kept Vault's version of 0 conflicting; not imported: 3."); assert.equal(agentLines.includes("En la papelera: deleted or inactive"), true); assert.equal(agentLines.includes("Adjunto perdido: gone.bin: attachment not found in the file"), true);
+    assert.equal(agentLines.includes("Ejemplo Ñandú 日本語: password history is not imported"), true);
+    const trash = join(scratch, "cli-trash.json"); await writeFile(trash, JSON.stringify({ encrypted: false, folders: [], items: Array.from({ length: 25 }, (_, index) => ({ id: `T${index}`, type: 1, name: `Trash ${index}`, deletedDate: "2026-01-01T00:00:00.000Z", login: { uris: [], username: "u", password: "p" } })) })); agentLines.length = 0; assert.equal(await main(["import", trash], agentIo), 0);
+    assert.equal(agentLines.filter(line => /^Trash \d+: deleted or inactive$/.test(line)).length, 25); assert.equal(agentLines.some(line => line.startsWith("And ")), false); checks += 2; assert.equal(agentLines.join("\n").includes("synthetic-import-secret"), false);
+    const cliErrors = []; const quiet = { ...agentIo, error(value) { cliErrors.push(value); } };
+    await writeFile(cliFile, cliSheet("x")); assert.equal(await main(["import", cliFile, "--from", "1password"], quiet), 0);
+    await writeFile(cliFile, "a,b\n1,2\n"); assert.equal(await main(["import", cliFile, "--from", "bitwarden"], quiet), 1); assert.equal(cliErrors.pop(), "This file is not in the format chosen. Check --from, or leave it out to detect the format.");
+    await writeFile(cliFile, JSON.stringify({ encrypted: true, encKeyValidation_DO_NOT_EDIT: "2.x", data: "2.y" })); assert.equal(await main(["import", cliFile], quiet), 1); assert.equal(cliErrors.pop(), "This export is encrypted. Export it again from the other app without encryption.");
+    await writeFile(cliFile, genericCsv()); assert.equal(await main(["import", cliFile, "--from", "csv"], quiet), 1); assert.equal(cliErrors.pop(), "The columns of this CSV are not recognised. Import it in the Vault app to map them.");
+    assert.equal(await main(["import", cliFile, "--from", "dotcsv"], quiet), 2); cliErrors.length = 0; checks += 16;
 
     stage = "agent runs through the command line";
     const running = main(["run", "--agent", "claude-code", "--project", "synthetic-project", "--", process.execPath, printer, marker("cli")], agentIo);

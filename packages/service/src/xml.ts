@@ -20,9 +20,10 @@ function entities(value: string): string {
     return String.fromCodePoint(n);
   }));
 }
+// `large` names the elements that may hold more than 32000 characters of text (a KeePass attachment, in base64); the file as a whole is still capped.
 // A closed XML subset has no entity resolver or document type path. Resource caps
 // apply before building a tree, including to metadata that the importer ignores.
-export function xml(input: string): XmlNode {
+export function xml(input: string, large: string[] = []): XmlNode {
   if (Buffer.byteLength(input) > FILE_CAP) throw new ServiceError("too_large", 413);
   input = characters(input.replace(/^\uFEFF/, "")).replace(/\r\n?/g, "\n");
   let position = 0, nodes = 0, root: XmlNode | undefined;
@@ -30,7 +31,7 @@ export function xml(input: string): XmlNode {
   const append = (value: string) => {
     const node = stack.at(-1);
     if (!node) { if (/[^ \t\n]/.test(value)) throw invalid(); return; }
-    node.text += value; if (node.text.length > 32000) throw new ServiceError("too_large", 413);
+    node.text += value; if (node.text.length > (large.includes(node.name) ? FILE_CAP : 32000)) throw new ServiceError("too_large", 413);
   };
   if (input.startsWith("<?xml")) {
     const declaration = /^<\?xml[ \t\n]+version[ \t\n]*=[ \t\n]*(['"])1\.0\1(?:[ \t\n]+encoding[ \t\n]*=[ \t\n]*(['"])[uU][tT][fF]-8\2)?(?:[ \t\n]+standalone[ \t\n]*=[ \t\n]*(['"])(?:yes|no)\3)?[ \t\n]*\?>/.exec(input);

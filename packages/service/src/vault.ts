@@ -8,6 +8,8 @@ import type { Entry, VaultLogger } from "vault-core";
 import type { AppView, Backup, EntryRow, EnvImportCount, ImportCount, LoginSummary } from "../../client/src/types.ts";
 import { ServiceError, object, text } from "./errors.ts";
 import { duplicateKey, MAX_ENTRIES } from "./imports.ts";
+import { ImportFlow } from "./import-flow.ts";
+import type { Parsed } from "./import-model.ts";
 import { MAX_VARIABLES } from "./dotenv.ts";
 import { appIdPattern } from "../../client/src/paths.ts";
 import { manages } from "./secrets.ts";
@@ -94,7 +96,7 @@ async function scanBackup(file: FileHandle, password: string, entry: (value: Ent
   if (!header || !key || digest === undefined) throw new ServiceError("invalid"); return { key, digest, entries, chunks };
 }
 export class Vault {
-  store: FileVaultStore; memory: VaultMemory; auth: ReturnType<typeof createVaultUnlock>; now: () => number; lastRead = new Map<string, Map<string, string>>();
+  store: FileVaultStore; memory: VaultMemory; auth: ReturnType<typeof createVaultUnlock>; now: () => number; lastRead = new Map<string, Map<string, string>>(); importer = new ImportFlow(this);
   constructor(home: string, now: () => number, idle: number, logger: VaultLogger) {
     this.store = new FileVaultStore(home); this.memory = new VaultMemory(now, idle); this.auth = createVaultUnlock(this.store, { memory: this.memory, clock: now, logger }); this.now = now;
   }
@@ -219,14 +221,7 @@ export class Vault {
     const ticket = this.memory.ticket(), next = await createEnvelope(password); if (!this.memory.current(ticket)) throw new VaultError("locked");
     await this.store.create(next.state); if (!this.memory.open(next.key, ticket)) throw new VaultError("locked"); return { recovery: next.recovery };
   }
-  async import(app: AppView, entries: Entry[], skipped = 0): Promise<ImportCount> {
-    const rows = await this.rows(), known = new Set(rows.map(row => duplicateKey(row.entry))), ids = new Set(rows.map(row => row.entry.id.toLowerCase())); let duplicates = 0;
-    const additions: Entry[] = [];
-    for (const entry of entries) { validateEntry(entry); this.allowed(app, entry.kind); const identity = duplicateKey(entry); if (known.has(identity) || ids.has(entry.id.toLowerCase())) { duplicates++; continue; } known.add(identity); ids.add(entry.id.toLowerCase()); additions.push(entry); }
-    if (rows.length + additions.length > MAX_ENTRIES) throw new ServiceError("limited", 429);
-    for (const entry of additions) await this.save(app, entry, 0);
-    return { imported: additions.length, duplicates, skipped };
-  }
+  import(app: AppView, parsed: Parsed): Promise<ImportCount> { return this.importer.text(app, parsed); }
   async environment(app: AppView, project: string) {
     this.allowed(app, "env"); const rows = (await this.rows()).filter(row => row.entry.kind === "env" && row.entry.title === project);
     if (rows.length !== 1) throw new ServiceError(rows.length ? "conflict" : "not_found", rows.length ? 409 : 404);

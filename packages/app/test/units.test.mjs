@@ -41,6 +41,8 @@ try {
   runInNewContext(preload, { exports: {}, require: name => { check.equal(name, "electron"); return { contextBridge: { exposeInMainWorld: (_name, value) => { exposed = value; } }, ipcRenderer: { invoke: async (...args) => { invoked.push(args); return { ok: true }; } }, webUtils: { getPathForFile: file => { check.equal(file, dropped); return filePath; } } }; } });
   check.equal((await exposed.entryAttachDropped(dropped)).code, "invalid"); check.equal(invoked.length, 0);
   filePath = "C:\\synthetic.keystore"; await exposed.entryAttachDropped(dropped); check.equal(invoked[0][0], "vault:entryAttachDropped"); check.equal(invoked[0][1].path, filePath);
+  filePath = ""; check.equal((await exposed.importDropped(dropped)).code, "invalid"); check.equal(invoked.length, 1);
+  filePath = "C:/synthetic.1pux"; await exposed.importDropped(dropped); check.equal(invoked[1][0], "vault:importDropped"); check.equal(invoked[1][1].path, filePath);
   // The preload stands alone, so its channels are written out there and the main process knows them from SHAPES: they must be the same set.
   const named = [...preload.matchAll(/call\("([A-Za-z]+)"/g)].map(match => match[1]).sort();
   check.deepEqual(named, Object.keys(SHAPES).sort());
@@ -193,6 +195,12 @@ try {
   for (const [name, text] of strings(es)) check.doesNotMatch(text, /—|–/, name);
   check.equal(en.covers(2), "Approving covers these two commands only."); check.equal(es.covers(2), "Aprobar cubre solo estos dos comandos."); check.equal(en.runTitle("Claude Code", 2), "Claude Code wants to run 2 commands"); check.equal(en.runTitle("Claude Code", 1), "Claude Code wants to run 1 command");
   check.equal(en.expires(9), "Expires in 9 minutes."); check.equal(en.expires(1), "Expires in 1 minute."); check.equal(es.expires(9), "Vence en 9 minutos."); check.equal(en.permissionTitle("Field Notes"), "Field Notes asks to import passwords");
+  // Import counts agree in number in both languages.
+  check.deepEqual([en.importApplyRest(1), en.importApplyRest(2)], ["Use this choice for the remaining conflict", "Use this choice for the 2 remaining conflicts"]);
+  check.deepEqual([es.importApplyRest(1), es.importApplyRest(2)], ["Aplicar esta elección al conflicto restante", "Aplicar esta elección a los 2 conflictos restantes"]);
+  check.deepEqual([es.importSame(1), es.importSame(2)], ["1 ya está en Vault y se omite", "2 ya están en Vault y se omiten"]);
+  check.deepEqual([en.importEarlier, es.importEarlier, en.importInVault, es.importInVault], ["Earlier in the file", "Antes en el archivo", "In Vault", "En Vault"]);
+  check.deepEqual([en.importSame(1), en.importSame(2), es.importSkipped(1), es.importSkipped(2)], ["1 already in Vault, skipped", "2 already in Vault, skipped", "1 ya estaba en Vault", "2 ya estaban en Vault"]);
   // The list, the entries and the menu: the words the board gives, in both languages.
   check.equal(en.copied("Password"), "Password copied. It clears in 30 seconds."); check.equal(es.copied("Contraseña"), "Copiado: contraseña. Se borra en 30 segundos."); check.equal(en.deleted("Northwind Mail"), "Northwind Mail deleted."); check.equal(es.deleted("Northwind Mail"), "Se eliminó Northwind Mail.");
   check.equal(en.inCommandLine("vault apps"), "In the command line for now: vault apps"); check.equal(es.inCommandLine("vault export"), "Por ahora, en la línea de comandos: vault export");

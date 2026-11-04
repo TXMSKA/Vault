@@ -6,6 +6,7 @@ import { closePopovers, openMenu, opened } from "./menu.ts";
 import { dialogBox } from "./overlays.ts";
 import { busy, button, field, iconButton, notice, reason } from "./parts.ts";
 import { session } from "./session.ts";
+import { importSetting } from "./import.ts";
 import { syncSetting } from "./sync.ts";
 import { bridge, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
@@ -78,5 +79,6 @@ export function settingsScreen(context: Context): HTMLElement {
       setting(t.languageTitle, t.languageLine, select("language", t.languageTitle, LANGUAGE_CHOICES, t.languageChoice)),
       setting(t.themeTitle, t.themeLine, select("theme", t.themeTitle, THEME_CHOICES, t.themeChoice)),
       syncSetting(t),
+      importSetting(t),
       status));
 }

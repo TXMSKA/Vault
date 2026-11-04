@@ -9,6 +9,7 @@ import { dialogBox } from "./overlays.ts";
 import { button } from "./parts.ts";
 import { session, resetSession } from "./session.ts";
 import { settingsScreen } from "./settings.ts";
+import { importScreen } from "./import.ts";
 import { joinScreen, syncScreen } from "./sync.ts";
 import { outOfReach, starting, titleBar } from "./shell.ts";
 import { create, recoveryKey, restore, welcome } from "./setup.ts";
@@ -34,6 +35,7 @@ function pick(context: Context): { id: string; build: () => HTMLElement } {
   }
   if (session.page === "settings") return { id: "settings", build: () => settingsScreen(context) };
   if (session.page === "sync") return { id: "sync", build: () => syncScreen(context) };
+  if (session.page === "import") return { id: "import", build: () => importScreen(context) };
   return { id: "list", build: () => listScreen(context) };
 }
 

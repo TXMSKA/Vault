@@ -5,7 +5,9 @@ import type { Filter } from "./filter.ts";
  * the vault stays open; a rebuilt screen (a change of language, say) picks up where it was. No value that is secret is ever in it.
  */
 export const session = {
-  page: "list" as "list" | "settings" | "sync",
+  page: "list" as "list" | "settings" | "sync" | "import",
+  /** The page the import was opened from, which its back button returns to. */
+  from: "list" as "list" | "settings",
   entries: [] as EntrySummary[],
   loaded: false,
   search: "",

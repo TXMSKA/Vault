@@ -6,7 +6,7 @@ import type { Apps } from "./secrets.ts";
 import type { Vault } from "./vault.ts";
 import type { Lifecycle } from "./lifecycle.ts";
 import type { helloAdapter } from "./hello.ts";
-import { parseImport, formats } from "./imports.ts";
+import { parseText, formats } from "./imports.ts";
 import { dotenv } from "./dotenv.ts";
 import type { Runs } from "./runs.ts";
 import type { Sync } from "./sync.ts";
@@ -14,7 +14,7 @@ import type { Prompts } from "./prompts.ts";
 import type { Settings } from "./settings.ts";
 import { appIdPattern } from "../../client/src/paths.ts";
 import { isReason } from "../../client/src/prompts.ts";
-import type { ImportFormat } from "../../client/src/types.ts";
+import type { ImportChoice, ImportFormat, ImportMapping, ImportResolution, ImportSource } from "../../client/src/types.ts";
 export type Context = { app?: AppView; apps: Apps; vault: Vault; lifecycle: Lifecycle; runs: Runs; sync: Sync; prompts: Prompts; settings: Settings; hello: ReturnType<typeof helloAdapter>; body: Record<string, unknown>; query: URLSearchParams; id?: string; idleMs: number };
 export type Route = { method: string; path: string; access: "public" | "bootstrap" | "granted" | "manage" | "run"; keys: string; query?: string; handle(c: Context): unknown | Promise<unknown> };
 const password = (value: unknown) => { const result = text(value, 128); if (result.length < 15) throw new ServiceError("invalid"); return result; };
@@ -53,6 +53,13 @@ async function approveKey(c: Context, proof: () => Promise<unknown>) {
   const permission = `key:${prompt.key!.entry.toLowerCase()}` as const; await c.apps.grant(app.id, permission);
   try { c.prompts.keyGranted(prompt.id); } catch (error) { await c.apps.revoke(app.id, permission); throw error; } return { ok: true };
 }
+const mapping = (value: unknown): ImportMapping | null => {
+  if (value === null) return null; const v = object(value, "notes,password,title,totp,username,website");
+  for (const index of Object.values(v)) if (!Number.isInteger(index) || Number(index) < -1 || Number(index) > 99) throw new ServiceError("invalid"); return v as ImportMapping;
+};
+const items = (value: unknown): ImportResolution["items"] => {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 10000) throw new ServiceError("invalid"); return value as ImportResolution["items"];
+};
 const onlyApp = (c: Context) => { if (c.app!.id !== "vault-app") throw new ServiceError("forbidden", 403); };
 const reason = (value: unknown) => { if (value !== undefined && !isReason(value)) throw new ServiceError("invalid"); return value as string | undefined; };
 const syncOrigin = (c: Context) => { if (Object.hasOwn(c.body, "quantum")) { if (c.body.quantum !== true) throw new ServiceError("invalid"); return true as const; } return text(c.body.folder, 4096); };
@@ -105,7 +112,11 @@ export const routes: Route[] = [
   { method: "POST", path: "/v1/runs/approve", access: "manage", keys: "id,password", handle: c => { active(c); return approve(c, c.body.id, () => c.vault.auth.unlock(text(c.body.password, 128))); } },
   { method: "POST", path: "/v1/runs/approve/hello", access: "manage", keys: "hwnd,id", handle: c => { active(c); const hwnd = windowHandle(c.body.hwnd); return approve(c, c.body.id, () => c.hello.unlock(hwnd)); } },
   { method: "POST", path: "/v1/runs/reject", access: "manage", keys: "id", handle: c => { c.runs.reject(c.body.id); return { ok: true }; } },
-  { method: "POST", path: "/v1/import", access: "granted", keys: "format,text", handle: c => { if (!manages(c.app!) && !c.app!.permissions.includes("import")) throw new ServiceError("permission_required", 403); if (!formats.includes(String(c.body.format))) throw new ServiceError("invalid"); const parsed = parseImport(c.body.format as ImportFormat, text(c.body.text, 8 * 1024 * 1024)); return c.vault.import(c.app!, parsed.entries, parsed.skipped); } },
+  { method: "POST", path: "/v1/import", access: "granted", keys: "format,text", handle: c => { if (!manages(c.app!) && !c.app!.permissions.includes("import")) throw new ServiceError("permission_required", 403); if (!(formats as string[]).includes(String(c.body.format))) throw new ServiceError("invalid"); const outcome = parseText(c.body.format as ImportFormat, text(c.body.text, 8 * 1024 * 1024)); if ("need" in outcome) throw new ServiceError("invalid"); return c.vault.import(c.app!, outcome.parsed); } },
+  { method: "POST", path: "/v1/import/preview", access: "manage", keys: "mapping,path,source", handle: c => c.vault.importer.preview(c.app!, text(c.body.path, 4096), c.body.source as ImportSource, mapping(c.body.mapping)) },
+  { method: "POST", path: "/v1/import/detail", access: "manage", keys: "index,reveal,session", handle: c => c.vault.importer.detail(c.body.session, c.body.index, c.body.reveal) },
+  { method: "POST", path: "/v1/import/commit", access: "manage", keys: "items,rest,session", handle: c => c.vault.importer.commit(c.app!, c.body.session, { rest: c.body.rest as ImportChoice, items: items(c.body.items) }) },
+  { method: "POST", path: "/v1/import/cancel", access: "manage", keys: "session", handle: c => c.vault.importer.cancel(c.body.session) },
   { method: "POST", path: "/v1/import/env", access: "manage", keys: "project,text", handle: c => { const parsed = dotenv(text(c.body.text, 4 * 1024 * 1024)); return c.vault.importEnv(c.app!, text(c.body.project, 500), parsed.variables, parsed.skipped); } },
   { method: "POST", path: "/v1/export", access: "manage", keys: "password", handle: c => c.vault.export(password(c.body.password)) },
   { method: "POST", path: "/v1/restore", access: "manage", keys: "backup,password", handle: c => c.vault.restore(c.app!, c.body.backup, text(c.body.password, 128)) },
