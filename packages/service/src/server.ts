@@ -43,7 +43,7 @@ export async function startService(options: ServiceOptions = {}) {
   const home = resolve(options.home ?? resolveHome()), now = options.now ?? Date.now;
   if (options.idleMs !== undefined && (!Number.isSafeInteger(options.idleMs) || options.idleMs < 1)) throw new ServiceError("invalid");
   const table = options.routes ?? routes; validateRoutes(table); prepareHome(home);
-  const release = acquireLock(home), recordPath = join(home, "run", "service.json");
+  const release = await acquireLock(home), recordPath = join(home, "run", "service.json");
   const logger = createLogger(record => appendFileSync(join(home, "logs", "events.jsonl"), `${JSON.stringify(record)}\n`, { mode: 0o600 }), now);
   let bootstrap: string, apps: Apps; const settings = new Settings(home);
   try { bootstrap = bootstrapKey(home); apps = new Apps(home); await apps.load(); await settings.load(); }

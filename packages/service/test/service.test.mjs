@@ -1,11 +1,12 @@
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile, rm, readdir, open, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rm, readdir, open, stat, utimes } from "node:fs/promises";
 import { join, resolve, dirname, parse, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import http from "node:http";
+import { createServer as listener } from "node:http";
 import { startService } from "../src/server.ts";
 import { routes, validateRoutes } from "../src/routes.ts";
 import { csv, parseImport } from "../src/imports.ts";
@@ -609,6 +610,66 @@ try {
   // A new process takes over a dead lease and starts locked with the same hashed grant.
   stage = "dead lease startup";
   const restarted = await ensureRunning(discoveryHome); detached.add(restarted.pid); assert.notEqual(restarted.pid, first.pid); const restartedClient = await app("vault-app", "cosmic", discoveryHome); assert.equal((await restartedClient.status()).unlocked, false); checks += 9;
+  // A live process under a recorded pid is not proof of a service: Windows reuses pids, so the lock must be proven by its token.
+  stage = "stale lock reaping";
+  {
+    const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true }), staleHome = async name => { const h = join(scratch, name); await mkdir(join(h, "run"), { recursive: true }); return h; };
+    const stranger = process.platform === "win32" ? spawn("ping", ["-n", "120", "127.0.0.1"], { stdio: "ignore", windowsHide: true }) : spawn("sleep", ["120"], { stdio: "ignore" }), alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const lockFile = h => join(h, "run", "service.lock"), writeLock = (h, text) => writeFile(lockFile(h), typeof text === "string" ? text : JSON.stringify(text), { mode: 0o600 }), writeRecord = (h, record) => writeFile(join(h, "run", "service.json"), JSON.stringify(record));
+    const refused = h => assert.rejects(() => startService({ home: h }), error => error instanceof ServiceError && error.code === "already_running");
+    const serve = async handler => { const server = listener(handler); await new Promise(done => server.listen(0, "127.0.0.1", done)); return server; }, close = server => { server.close(); server.closeAllConnections(); };
+    const decoy = await serve((_request, response) => response.end(JSON.stringify({ lock: randomUUID() })));
+    const free = async () => { const server = await serve(() => {}); const { port } = server.address(); close(server); await wait(50); return port; };
+    let blocked, trickle;
+    try {
+      await wait(200);
+      // Lock written by Vault 0.2.0: {pid, token}. service.json names the port; a port that refuses proves the owner gone even though the pid is alive.
+      const legacy = await staleHome("stale-legacy"); await writeLock(legacy, { pid: sleeper.pid, token: randomUUID() }); await writeRecord(legacy, { version: 1, pid: sleeper.pid, port: await free() });
+      const reaped = await startService({ home: legacy }); services.push(reaped); const held = JSON.parse(await readFile(lockFile(legacy), "utf8"));
+      assert.equal(held.pid, process.pid); assert.equal(typeof held.port, "number"); assert.notEqual(held.port, reaped.port); assert.equal(Object.keys(held).sort().join(), "pid,port,token"); assert.equal((await readFile(lockFile(legacy))).length < 200, true);
+      // A running service on the same home still refuses a second one, with the same lock left in place.
+      await refused(legacy); assert.equal(JSON.parse(await readFile(lockFile(legacy), "utf8")).token, held.token);
+      // A legacy lock whose 0.2.0 service answers on its recorded port is held, and so is one that cannot be asked while its pid is a node program.
+      const answering = await serve((request, response) => response.end(request.url === "/v1/health" ? JSON.stringify({ ok: true, pid: sleeper.pid, serviceVersion: "0.1.0" }) : "{}"));
+      const live = await staleHome("stale-legacy-live"), liveLock = { pid: sleeper.pid, token: randomUUID() }; await writeLock(live, liveLock); await writeRecord(live, { version: 1, pid: sleeper.pid, port: answering.address().port });
+      await refused(live); assert.deepEqual(JSON.parse(await readFile(lockFile(live), "utf8")), liveLock);
+      const silent = await staleHome("stale-legacy-silent"); await writeLock(silent, liveLock); await refused(silent); assert.deepEqual(JSON.parse(await readFile(lockFile(silent), "utf8")), liveLock);
+      // Another answer on that port proves nothing; with no usable port, a pid that is not node or Vault is stale.
+      await writeRecord(live, { version: 1, pid: sleeper.pid, port: decoy.address().port }); services.push(await startService({ home: live })); close(answering);
+      const other = await staleHome("stale-legacy-other"); await writeLock(other, { pid: stranger.pid, token: randomUUID() }); await writeRecord(other, { version: 1, pid: stranger.pid + 4, port: 1 }); services.push(await startService({ home: other }));
+      // A port that answers with some other token proves nothing.
+      const wrong = await staleHome("stale-wrong-token"); await writeLock(wrong, { pid: sleeper.pid, token: randomUUID(), port: decoy.address().port });
+      services.push(await startService({ home: wrong }));
+      // A dead pid is reaped as before.
+      const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true }); await new Promise(done => gone.once("exit", done));
+      const dead = await staleHome("stale-dead"); await writeLock(dead, { pid: gone.pid, token: randomUUID(), port: decoy.address().port });
+      services.push(await startService({ home: dead }));
+      // Two contenders on one stale lock leave exactly one service.
+      const race = await staleHome("stale-race"); await writeLock(race, { pid: stranger.pid, token: randomUUID() });
+      const results = await Promise.allSettled([startService({ home: race }), startService({ home: race })]);
+      for (const result of results) if (result.status === "fulfilled") services.push(result.value);
+      assert.deepEqual(results.map(result => result.status).sort(), ["fulfilled", "rejected"]); assert.equal(results.find(result => result.status === "rejected").reason.code, "already_running");
+      assert.deepEqual((await readdir(join(race, "run"))).filter(name => name.startsWith("reap-")), []);
+      // An owner whose event loop is blocked past the probe deadline is still the owner: it accepts the connection but cannot answer.
+      const busy = await staleHome("stale-blocked");
+      blocked = spawn(process.execPath, ["--input-type=module", "-e", `import { acquireLock } from ${JSON.stringify(new URL("../src/lock.ts", import.meta.url).href)}; await acquireLock(${JSON.stringify(busy)}); console.log("ready"); setTimeout(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8000), 100);`], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
+      await new Promise((done, fail) => { blocked.stdout.once("data", done); blocked.once("exit", () => fail(new Error("blocked owner exited"))); }); await wait(400);
+      const busyLock = await readFile(lockFile(busy), "utf8"), began = Date.now(); await refused(busy); assert.equal(Date.now() - began < 3000, true); assert.equal(await readFile(lockFile(busy), "utf8"), busyLock); assert.equal(alive(blocked.pid), true);
+      // The deadline is total: a listener that keeps sending cannot extend it, and an answer that never completes does not prove the lock stale.
+      trickle = await serve((_request, response) => { response.writeHead(200); response.flushHeaders(); const timer = setInterval(() => response.write(" "), 100); response.on("close", () => clearInterval(timer)); });
+      const slow = await staleHome("stale-trickle"); await writeLock(slow, { pid: sleeper.pid, token: randomUUID(), port: trickle.address().port }); const slowLock = await readFile(lockFile(slow), "utf8"), start = Date.now();
+      await refused(slow); assert.equal(Date.now() - start < 2000, true); assert.equal(await readFile(lockFile(slow), "utf8"), slowLock);
+      // A reap claim that already exists refuses safely: the lock and the claim are left as they are.
+      const claimed = await staleHome("stale-claimed"), claimedToken = randomUUID(), claim = join(claimed, "run", `reap-${claimedToken}`);
+      await writeLock(claimed, { pid: gone.pid, token: claimedToken }); await writeFile(claim, ""); const claimedLock = await readFile(lockFile(claimed), "utf8");
+      await refused(claimed); assert.equal(await readFile(claim, "utf8"), ""); assert.equal(await readFile(lockFile(claimed), "utf8"), claimedLock);
+      // A lock that cannot be read or does not name a valid owner is still refused, and left alone.
+      for (const [name, text] of [["corrupt", "{"], ["oversized", JSON.stringify({ pid: sleeper.pid, token: randomUUID(), pad: "x".repeat(2000) })], ["foreign-token", JSON.stringify({ pid: sleeper.pid, token: "../../x" })], ["bad-pid", JSON.stringify({ pid: -1, token: randomUUID() })]]) {
+        const odd = await staleHome(`stale-${name}`); await writeLock(odd, text); await refused(odd); assert.equal(await readFile(lockFile(odd), "utf8"), text);
+      }
+      assert.equal(alive(sleeper.pid), true); assert.equal(alive(stranger.pid), true); checks += 40;
+    } finally { sleeper.kill(); stranger.kill(); blocked?.kill(); close(decoy); if (trickle) close(trickle); }
+  }
   stage = "installed layout";
   {
     // The staging script lays out a copy of Node, the compiled JavaScript, the helper and the licence. None of it is TypeScript or a development dependency.
