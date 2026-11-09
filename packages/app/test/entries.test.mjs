@@ -298,7 +298,7 @@ try {
     check.equal(accepts("importCommit", { session, rest: "keep", items: { 0: "both", 12: "replace" } }), true); check.equal(accepts("importCommit", { session, rest: "keep", items: {} }), true);
     for (const bad of [{ session, rest: "nope", items: {} }, { session, rest: "keep", items: { 0: "nope" } }, { session, rest: "keep", items: { x: "keep" } }, { session, rest: "keep", items: [] }, { session, rest: "keep", items: Object.fromEntries(Array.from({ length: 10001 }, (_, n) => [n, "keep"])) }, { session, rest: "keep" }]) check.equal(accepts("importCommit", bad), false);
     check.equal(accepts("importCancel", { session }), true); check.equal(accepts("importCancel", { session: "x" }), false);
-    check.equal(Object.keys(SHAPES).length, 64);
+    check.equal(Object.keys(SHAPES).length, 66);
   }
 
   // ---- the settings the window offers are the ones the service takes ------------------------------------------------------------------------------------
