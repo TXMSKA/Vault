@@ -13,6 +13,7 @@ import { closePopovers, openMenu, opened } from "./menu.ts";
 import { clearToast, confirm, showToast } from "./overlays.ts";
 import { button, heading, iconButton, reason } from "./parts.ts";
 import { session } from "./session.ts";
+import { openImport } from "./import.ts";
 import { tipsCard } from "./tips.ts";
 import { bridge, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
@@ -68,8 +69,7 @@ export function listScreen(context: Context): HTMLElement {
   function empty(): HTMLElement {
     const add = button(t.addEntry, { primary: true, glyph: "plus", onclick: () => chooseKind(add) });
     add.setAttribute("aria-haspopup", "menu"); add.setAttribute("aria-expanded", "false");
-    // Import is in the command line for now; the button keeps its place from the board and says where to go.
-    const importing = button(t.import, { glyph: "download", disabled: true }); importing.title = t.inCommandLine("vault import");
+    const importing = button(t.import, { glyph: "download", onclick: () => { openImport(); } });
     return div("empty", mark(40, "soft"), heading(t.emptyTitle, 18), h("p", { class: "ui14 center" }, t.emptyBody), div("actions gap", importing, add));
   }
   async function paintDetail() {

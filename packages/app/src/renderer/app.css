@@ -369,3 +369,21 @@ form.card { margin: 0; }
 .keyapps > .notice { padding-top: 12px; }
 .keyapp { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .appicon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 8px; background: var(--surface-3); color: var(--text); }
+
+/* Import */
+.select.wide { width: 100%; }
+.pickbox { flex: none; width: 260px; height: 40px; padding: 0 12px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--surface-2); font: 400 14px/20px var(--sans); color: var(--title); }
+.pickbox:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.dropzone.chosen { border-style: solid; }
+.ubody { display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
+.ulist { display: flex; align-items: baseline; gap: 12px; }
+.uname { flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 13px/18px var(--sans); color: var(--title); }
+.sides { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.side { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
+.sline { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 4px 0 4px 10px; border-left: 2px solid transparent; }
+.sline.differs { border-left-color: var(--primary); }
+.sline .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 12px/17px var(--sans); color: var(--soft); }
+.choices.row { flex-direction: row; }
+.choices.row .choice { flex: 1; min-width: 0; }
+.syncstep.tight { gap: 14px; }
+.syncbody { scroll-padding: 24px; }

@@ -341,9 +341,10 @@ favourites, and the + button, whose menu offers the seven kinds: login, card, do
 environment and custom. An open entry shows its fields hidden: a secret field shows dots until the person
 reveals it, a login's one-time code counts down its 30 seconds, and every value can be copied. Edit, Delete (with
 Undo for as long as the toast is up) and the favourite star work on every kind; a login's form has a password
-generator (length, symbols, numbers, uppercase). The title bar's menu has Settings and Show the tips again;
-Apps, Import and Export say they are in the command line for now (`vault apps`, `vault import`,
-`vault export`). The settings are the idle lock (1, 5, 15, 30 minutes, 1 and 4 hours), lock when the last app
+generator (length, symbols, numbers, uppercase). The title bar's menu has Import, Settings and Show the tips again;
+Apps and Export say they are in the command line for now (`vault apps`, `vault export`). Import (also in the settings and on the
+empty list) takes the file of another manager or browser: source and file, a summary, each conflict side by side, and the result
+(formats in `docs/import-formats.md`). The settings are the idle lock (1, 5, 15, 30 minutes, 1 and 4 hours), lock when the last app
 closes, Windows Hello (turned on with the master password, off with one press), language and theme; each is
 saved through `PUT /v1/settings` when it is chosen and applied at once. The first-open tips show once, and their
 dismissal is kept in `<home>/app/tour.json`. Closing the window while the recovery key is on screen and was
@@ -404,7 +405,7 @@ vault settings set <key> <value>
 vault run --project <name> -- <command> [args...]
 vault approve [--terminal]
 vault get <entry-id> [field-id] [--reveal]
-vault import <file> --from chrome|edge|firefox|bitwarden|1password|keepass
+vault import <file> [--from 1password|bitwarden|chrome|edge|firefox|apple|keepass|csv]
 vault export <file>
 vault restore <file>
 ```

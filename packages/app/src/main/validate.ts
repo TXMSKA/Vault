@@ -27,6 +27,12 @@ const entry = (value: unknown): value is EntryInput => {
   if (value.files !== undefined && (!Array.isArray(value.files) || value.files.length > 50 || !value.files.every(promptId))) return false;
   return (value.note === undefined || text(0, 32000)(value.note)) && (value.totp === undefined || text(0, 8192)(value.totp));
 };
+const SOURCES = ["auto", "1password", "bitwarden", "chrome", "edge", "firefox", "apple", "keepass", "csv"];
+const source: Check<string> = (value): value is string => typeof value === "string" && SOURCES.includes(value);
+const choose: Check<string> = (value): value is string => value === "both" || value === "keep" || value === "replace";
+/** Columns of a generic CSV by part: a column number from 0 to 99, or -1 for none. */
+const mapping: Check<unknown> = (value): value is unknown => value === null || plain(value) && only(value, ["title", "website", "username", "password", "notes", "totp"], []) && Object.values(value).every(index => typeof index === "number" && Number.isInteger(index) && index >= -1 && index <= 99);
+const choices: Check<Record<string, string>> = (value): value is Record<string, string> => plain(value) && Object.keys(value).length <= 10000 && Object.entries(value).every(([at, how]) => /^[0-9]{1,5}$/.test(at) && choose(how));
 /** Where sync goes: the Cosmic account or the folder the person picked in the main process. */
 const via: Check<"quantum" | "folder"> = (value): value is "quantum" | "folder" => value === "quantum" || value === "folder";
 type JoinInput = { via: "quantum" | "folder"; password: string } | { via: "quantum" | "folder"; recovery: string };
@@ -70,6 +76,12 @@ export const SHAPES = {
   entryAttachDropped: { path: text(1, 4096) },
   entryDownload: { id: promptId, file: promptId },
   entryDiscard: null,
+  importChoose: null,
+  importDropped: { path: text(1, 4096) },
+  importPreview: { source, mapping },
+  importDetail: { session: promptId, index: version, reveal: yes },
+  importCommit: { session: promptId, rest: choose, items: choices },
+  importCancel: { session: promptId },
   syncStatus: null,
   syncSignIn: null,
   syncWait: null,

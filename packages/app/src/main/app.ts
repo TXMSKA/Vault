@@ -6,11 +6,12 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, resolveHome } from "vault-client";
 import { filename } from "vault-core";
-import type { AppState, Result } from "../shared/api.js";
+import type { AppState, ImportChoice, ImportMapping, ImportSource, Result } from "../shared/api.js";
 import { parseArgs } from "./args.ts";
 import { createClipboard } from "./clipboard.ts";
 import type { ClipboardPort } from "./clipboard.ts";
 import { createEntries } from "./entries.ts";
+import { createImports } from "./imports.ts";
 import { createSync, quantumConfig } from "./sync.ts";
 import { kitName, readBackup, writeKit } from "./files.ts";
 import { registerIpc, STATE_CHANNEL } from "./ipc.ts";
@@ -31,6 +32,7 @@ export type Platform = {
   saveFile(window: BrowserWindow): Promise<string | undefined>;
   openFile(window: BrowserWindow): Promise<string | undefined>;
   chooseAttachment(window: BrowserWindow): Promise<string | undefined>;
+  chooseImport(window: BrowserWindow): Promise<string | undefined>;
   saveAttachment(window: BrowserWindow, name: string): Promise<string | undefined>;
   chooseFolder(window: BrowserWindow): Promise<string | undefined>;
   print(contents: WebContents): Promise<Result>;
@@ -49,6 +51,10 @@ export const systemPlatform: Platform = {
   },
   async chooseAttachment(window) {
     const answer = await dialog.showOpenDialog(window, { filters: [{ name: "All files", extensions: ["*"] }], properties: ["openFile"] });
+    return answer.canceled ? undefined : answer.filePaths[0];
+  },
+  async chooseImport(window) {
+    const answer = await dialog.showOpenDialog(window, { filters: [{ name: "Password exports", extensions: ["1pux", "csv", "json", "xml", "zip", "txt"] }, { name: "All files", extensions: ["*"] }], properties: ["openFile"] });
     return answer.canceled ? undefined : answer.filePaths[0];
   },
   async saveAttachment(window, name) {
@@ -96,6 +102,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   const tour = createTour(app.getPath("userData")); await tour.load();
   const copied = createClipboard(platform.clipboard, clipboardMs === undefined ? {} : { ms: clipboardMs });
   const entries = createEntries({ service: () => link.service(), clipboard: copied, openUrl: platform.openUrl });
+  const imports = createImports({ service: () => link.service() });
   const sync = createSync({ service: () => link.service(), quantum: () => quantumConfig(env), openUrl: platform.openUrl, chooseFolder: () => platform.chooseFolder(window), refresh: () => link.refresh() });
   sync.foreground(window.isFocused());
   const idle = promptsOnly ? quitWhenIdle({ pending: () => link.snapshot().pending, quit: () => app.quit() }) : undefined;
@@ -127,7 +134,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     if (key !== sent) { sent = key; if (!window.webContents.isLoading()) window.webContents.send(STATE_CHANNEL, state); }
   };
   // Nothing deleted can be put back, and no list is kept, once the vault is locked.
-  link.onChange(snapshot => { if (open && !snapshot.unlocked) entries.forget(); open = snapshot.unlocked; push(); }); link.onArrival(reveal);
+  link.onChange(snapshot => { if (open && !snapshot.unlocked) { entries.forget(); imports.forget(); } open = snapshot.unlocked; push(); }); link.onArrival(reveal);
   nativeTheme.on("updated", push); window.on("maximize", push); window.on("unmaximize", push);
   window.on("focus", () => { sync.foreground(true); void link.refresh(); }); window.on("blur", () => { sync.foreground(false); });
   app.on("second-instance", () => { idle?.interact(); reveal(); });
@@ -197,6 +204,16 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
       const target = await platform.saveAttachment(window, found.name); return target ? read(entries.download(id, file, target)) : { ok: false, code: "cancelled" };
     },
     entryDiscard: () => entries.discard(),
+    importChoose: async () => {
+      if (!link.snapshot().unlocked) return { ok: false, code: "locked" };
+      const path = await platform.chooseImport(window); if (!path) return { ok: false, code: "cancelled" };
+      return imports.choose(path, basename(path));
+    },
+    importDropped: ({ path }) => link.snapshot().unlocked ? imports.choose(path, basename(path)) : { ok: false, code: "locked" },
+    importPreview: ({ source, mapping }) => read(imports.preview(source as ImportSource, mapping as ImportMapping | null)),
+    importDetail: ({ session, index, reveal }) => read(imports.detail(session, index, reveal)),
+    importCommit: ({ session, rest, items }) => read(imports.commit(session, rest as ImportChoice, items as Record<string, ImportChoice>)),
+    importCancel: ({ session }) => read(imports.cancel(session)),
     syncStatus: () => read(sync.status()),
     syncSignIn: () => read(sync.signIn()),
     syncWait: () => read(sync.wait()),
@@ -225,7 +242,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   };
   const unregister = registerIpc(() => window.isDestroyed() ? undefined : window.webContents, handlers);
   let stopping: Promise<void> | undefined;
-  const stop = () => stopping ??= (async () => { idle?.interact(); updates.stop(); unregister(); await copied.flush(); entries.forget(); await link.stop(); })();
+  const stop = () => stopping ??= (async () => { idle?.interact(); updates.stop(); unregister(); await copied.flush(); entries.forget(); imports.forget(); await link.stop(); })();
   // Quitting leaves the service first, so Vault locks as its settings say when this was the last app.
   app.on("before-quit", event => { if (stopping) return; event.preventDefault(); void stop().finally(() => app.exit(0)); });
   window.on("closed", () => app.quit()); app.on("window-all-closed", () => app.quit());

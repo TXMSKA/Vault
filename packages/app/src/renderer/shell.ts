@@ -4,15 +4,16 @@ import type { IconName } from "./icons.ts";
 import { closePopovers, openMenu, opened } from "./menu.ts";
 import type { MenuItem } from "./menu.ts";
 import { button, heading } from "./parts.ts";
+import { openImport } from "./import.ts";
 import { session } from "./session.ts";
 import { bridge, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
 
-/** The menu of the board. Apps, Import and Export are in the command line for now, and say so; Settings and the tips work. */
+/** The menu of the board. Apps and Export are in the command line for now, and say so; Import, Settings and the tips work. */
 function mainMenu({ t }: Context): MenuItem[] {
   return [
     { label: t.menuApps, line: t.inCommandLine("vault apps"), glyph: "layoutGrid", disabled: true },
-    { label: t.menuImport, line: t.inCommandLine("vault import"), glyph: "download", disabled: true },
+    { label: t.menuImport, line: t.importMenuLine, glyph: "download", run: () => { openImport(); } },
     { label: t.menuExport, line: t.inCommandLine("vault export"), glyph: "upload", disabled: true },
     { label: t.menuSettings, line: t.menuSettingsLine, glyph: "settings2", run: () => { session.page = "settings"; session.mode = "view"; view.redraw(); } },
     "rule",

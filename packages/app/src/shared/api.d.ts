@@ -4,7 +4,7 @@
 export type Language = "en" | "es";
 export type Theme = "dark" | "light";
 /** A failure the window has words for. It carries a short code, never a message or a value. */
-export type Failure = { ok: false; code: string };
+export type Failure = { ok: false; code: string; fields?: Record<string, string> };
 export type Result<T extends object = {}> = ({ ok: true } & T) | Failure;
 export type AskingApp = { id: string; name: string };
 /** What a prompt tells the person; a run's values are never part of it. */
@@ -33,6 +33,18 @@ export type EntryView = {
  */
 export type FieldInput = { id: string; name: string; secret: boolean; value?: string };
 export type EntryInput = { id: string; kind: Kind; title: string; favorite: boolean; fields: FieldInput[]; note?: string; totp?: string; files?: string[] };
+/** Importing from another manager. Nothing here is a secret except the values of a conflict the person asked to see. */
+export type ImportSource = "auto" | "1password" | "bitwarden" | "chrome" | "edge" | "firefox" | "apple" | "keepass" | "csv";
+export type ImportMapping = { title: number; website: number; username: number; password: number; notes: number; totp: number };
+export type ImportChoice = "both" | "keep" | "replace";
+export type ImportUnmapped = { name: string; reason: "kind" | "state" | "passkey" | "history" | "limits" | "attachment_large" | "attachment_missing" | "attachment_room" | "otp" };
+export type ImportLine = { id: string; name: string; value: string | null; secret: boolean; empty: boolean; differs: boolean };
+export type ImportSide = { title: string; lines: ImportLine[]; files: string[] };
+export type ImportPreview = {
+  session: string; source: Exclude<ImportSource, "auto">; detected: boolean; file: string; columns: string[] | null; mapping: ImportMapping | null;
+  kinds: Partial<Record<Kind, number>>; fresh: number; same: number; files: number; conflicts: { index: number; kind: Kind; title: string; inFile?: true }[]; unmapped: ImportUnmapped[]; unmappedTotal: number;
+};
+export type ImportResult = { imported: number; duplicates: number; skipped: number; replaced: number; kept: number; files: number; unmapped: ImportUnmapped[] };
 /** Sync as the window sees it: where it goes, how many other computers share the vault, and the last failure's code. */
 export type SyncView = {
   configured: boolean; origin: "folder" | "quantum" | null; account: string | null; folder: string | null; storage: { used: number; pool: number | null } | null;
@@ -109,6 +121,14 @@ export interface VaultBridge {
   entryAttachDropped(file: File): Promise<Result<{ file: FileView }>>;
   entryDownload(input: { id: string; file: string }): Promise<Result>;
   entryDiscard(): Promise<Result>;
+  /** Opens the system file dialog; the file stays in the main process, which reads it when the preview is asked for. */
+  importChoose(): Promise<Result<{ name: string }>>;
+  importDropped(file: File): Promise<Result<{ name: string }>>;
+  importPreview(input: { source: ImportSource; mapping: ImportMapping | null }): Promise<Result<{ preview: ImportPreview }>>;
+  /** The two sides of one conflict. A secret value is in it only when `reveal` is true. */
+  importDetail(input: { session: string; index: number; reveal: boolean }): Promise<Result<{ existing: ImportSide; incoming: ImportSide }>>;
+  importCommit(input: { session: string; rest: ImportChoice; items: Record<string, ImportChoice> }): Promise<Result<{ result: ImportResult }>>;
+  importCancel(input: { session: string }): Promise<Result>;
   syncStatus(): Promise<Result<{ status: SyncView }>>;
   /** Opens the Cosmic sign-in page in the browser. */
   syncSignIn(): Promise<Result>;

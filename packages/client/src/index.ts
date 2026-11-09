@@ -8,6 +8,8 @@ import { readCapped, readFirstLine, FILE_CAP } from "./files.ts";
 import { VaultClientError } from "./errors.ts";
 import { isSettings } from "./settings.ts";
 import { isPromptId, isReason } from "./prompts.ts";
+/** The counts of a full-Vault failure, only when each is a plain number. */
+const counts = (fields: unknown): Record<string, string> => Object.fromEntries(Object.entries(fields && typeof fields === "object" ? fields : {}).filter(([key, value]) => ["entries", "held", "limit"].includes(key) && typeof value === "string" && /^\d{1,7}$/.test(value))) as Record<string, string>;
 import { installedApp } from "./app.ts";
 import { recoveryKit } from "./kit.ts";
 import type { ApiKey, ApiKeyUsage, ApiKeyValue, AppView, Backup, Client, ConnectOptions, CosmicPasswordStatus, CosmicPasswordValue, EntryRow, EnvImportCount, ImportCount, InstallRecord, LoginSummary, Prompt, PromptState, PromptTicket, RunProgress, RunSummary, ServiceRecord, Settings, Status, SyncStatus, SyncConflict, TokenStore } from "./types.ts";
@@ -34,7 +36,7 @@ async function request<T>(record: ServiceRecord, method: string, route: string, 
     try {
       for (;;) { const next = await reader.read(); if (next.done) break; size += next.value.length; if (size > 16 * 1024 * 1024) { await reader.cancel(); throw new VaultClientError("too_large"); } parts.push(next.value); }
       const value = JSON.parse(Buffer.concat(parts).toString("utf8"));
-      if (!response.ok) { const code = typeof value?.error?.code === "string" ? value.error.code : "unavailable"; throw new VaultClientError(code, code === "key_approval_required" && isPromptId(value?.error?.fields?.prompt) ? { prompt: value.error.fields.prompt } : undefined); }
+      if (!response.ok) { const code = typeof value?.error?.code === "string" ? value.error.code : "unavailable"; throw new VaultClientError(code, code === "key_approval_required" && isPromptId(value?.error?.fields?.prompt) ? { prompt: value.error.fields.prompt } : code === "vault_full" ? { fields: counts(value?.error?.fields) } : undefined); }
       return value as T;
     } finally { reader.releaseLock(); }
   } catch (error) { if (signal?.aborted) throw new VaultClientError("cancelled"); throw error instanceof VaultClientError ? error : new VaultClientError("unavailable"); }
@@ -152,6 +154,10 @@ export async function connect(options: ConnectOptions): Promise<Client> {
     // A batch is up to 64 sealed chunks written and synced one by one; on a busy disk that outlasts the usual 15 seconds.
     chunks: { put: data => call("POST", "/v1/chunks", { data }, 120000), get: (entry, ids) => call("POST", "/v1/chunks/get", { entry, ids }, 120000), remove: ids => call("POST", "/v1/chunks/remove", { ids }, 120000) },
     environment: project => call("GET", `/v1/env?project=${encodeURIComponent(project)}`),
+    importer: {
+      preview: (path, source = "auto", mapping = null) => call("POST", "/v1/import/preview", { path, source, mapping }, 120000), detail: (session, index, reveal) => call("POST", "/v1/import/detail", { session, index, reveal }),
+      commit: (session, resolution) => call("POST", "/v1/import/commit", { session, rest: resolution.rest, items: resolution.items }, 600000), cancel: session => call("POST", "/v1/import/cancel", { session }),
+    },
     import: (format, text) => call<ImportCount>("POST", "/v1/import", { format, text }), importEnv: (project, text) => call<EnvImportCount>("POST", "/v1/import/env", { project, text }), export: password => call<Backup>("POST", "/v1/export", { password }), restore: (backup, password) => call<ImportCount>("POST", "/v1/restore", { backup, password }),
     exportToFile: (password, path) => call("POST", "/v1/export/file", { password, path }, 600000), restoreFromFile: (path, password) => call<ImportCount>("POST", "/v1/restore/file", { password, path }, 600000),
     runs: {
