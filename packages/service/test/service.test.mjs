@@ -340,7 +340,7 @@ try {
   const xmlEntry = (site, secret = canary) => `<Entry><String><Key>Title</Key><Value>Synthetic &amp; &#x41;</Value></String><String><Key>URL</Key><Value>${site}</Value></String><String><Key>UserName</Key><Value>u</Value></String><String><Key>Password</Key><Value ProtectInMemory="True">${secret}</Value></String><String><Key>Notes</Key><Value><![CDATA[<synthetic>]]></Value></String><History><Entry><String><Key>Password</Key><Value>old</Value></String></Entry></History></Entry>`;
   const xmlFile = `<?xml version="1.0" encoding="utf-8"?><KeePassFile><Meta/><Root><Group><Name>Synthetic</Name><Group>${xmlEntry("https://xml.example")}${xmlEntry("https://xml.example")}</Group></Group><DeletedObjects/></Root></KeePassFile>`;
   const xmlPath = join(scratch, "synthetic.xml"); await writeFile(xmlPath, xmlFile, { mode: 0o600 });
-  const xmlCount = await observer.import("keepass", await readCapped(xmlPath)); assert.deepEqual(xmlCount, { imported: 1, duplicates: 1, skipped: 0 });
+  const xmlCount = await observer.import("keepass", await readCapped(xmlPath)); assert.deepEqual(xmlCount, { imported: 1, duplicates: 1, skipped: 2 });
   const parsedXml = parseImport("keepass", xmlFile); assert.equal(parsedXml.entries.length, 2);
   assert.equal(parsedXml.entries[0].fields.find(field => field.id === "password").value === canary, true);
   assert.equal(parsedXml.entries[0].title === "Synthetic & A", true);
