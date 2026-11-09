@@ -42,7 +42,7 @@ export const enImport: ImportDictionary = {
 };
 export const esImport: ImportDictionary = {
   importTitle: "Importar contraseñas", importMenuLine: "Desde otro administrador o un navegador", importSettingLine: "Traer entradas desde otro administrador de contraseñas o un navegador.",
-  importIntro: "Elegir de dónde viene el archivo y el archivo mismo. Vault solo lo lee en esta computadora: no se sube ni se copia.", importSourceLabel: "Origen", importSourceName: source => pick(SOURCES_ES, source), importSourceLine: source => pick(LINES_ES, source),
+  importIntro: "Elegir de dónde viene el archivo y el archivo mismo. Vault solo lo lee en este dispositivo: no se sube ni se copia.", importSourceLabel: "Origen", importSourceName: source => pick(SOURCES_ES, source), importSourceLine: source => pick(LINES_ES, source),
   importFileLabel: "Archivo", importDrop: "Soltar el archivo aquí o elegir uno", importDropHint: "Vault lo lee una vez y no conserva nada de él", importFirst: "Primero hay que elegir un archivo.", importReading: "Leyendo el archivo",
   importWrongFormat: "Ese archivo no parece una exportación del origen elegido. Elegir otro origen o dejar que Vault lo detecte.", importEncrypted: "Esa exportación está cifrada. Volver a exportarla desde la otra app sin cifrado y elegir el archivo nuevo.",
   importEmptyFile: "Ese archivo está vacío o dañado.", importTooLarge: "Ese archivo es demasiado grande para importarlo.", importFull: "Importar este archivo superaría el límite de 4096 entradas de Vault.", importNotFound: "Vault no pudo abrir ese archivo. Volver a elegirlo.", importLocked: "Vault está bloqueado. Desbloquearlo y volver a intentar.",
