@@ -1,1 +1,1 @@
-{ "name": "vault-service", "version": "0.2.1-rc.2", "private": true, "type": "module", "dependencies": { "vault-core": "file:../core" }, "scripts": { "start": "node src/main.ts" } }
+{ "name": "vault-service", "version": "1.0.0-beta.1", "private": true, "type": "module", "dependencies": { "vault-core": "file:../core" }, "scripts": { "start": "node src/main.ts" } }

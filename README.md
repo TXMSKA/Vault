@@ -190,7 +190,7 @@ it from `scripts/build-helper.mjs`).
 
 **Updates.** A packaged Vault (never a development checkout, never a test) checks the
 releases of TXMSKA/Vault on GitHub 10 seconds after its window is first shown and every 6 hours
-while it runs. It downloads a newer release by itself, skips pre-releases and never goes back
+while it runs. It downloads a newer release by itself (a beta build counts: 1.0.0-beta.2 follows 1.0.0-beta.1 and 1.0.0 follows both) and never goes back
 to an older version, then asks in a native dialog, in the language of the app: install now (Vault
 quits, installs silently and opens again) or later (the question comes back at the next start).
 A start only for prompts (`--prompts`) never asks until its window is shown.

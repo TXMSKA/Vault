@@ -1,10 +1,12 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { CHECK_EVERY_MS, FEED, FIRST_CHECK_MS, configureUpdater, createUpdates, updateText, updatesEnabled } from "../dist/main/update.js";
+import { readVersion, versionLabel } from "../dist/main/version.js";
 import { counts } from "./units.test.mjs";
 
-// The update decisions, without Electron: updates run only in an installed copy, only from the releases and never to a pre-release or an older version,
+// The update decisions, without Electron: updates run only in an installed copy, only from the releases and never to an older version (a beta build is not a pre-release to skip: 1.0.0 beta builds and 1.0.0 follow each other),
 // they are checked 10 seconds after the start and every 6 hours, and a downloaded update is installed only when the person says so.
 const check = Object.fromEntries(["equal", "notEqual", "deepEqual", "match", "doesNotMatch", "ok"].map(name => [name, (...args) => { counts.checks++; return assert[name](...args); }]));
 const settle = () => new Promise(done => setImmediate(done));
@@ -46,7 +48,7 @@ check.equal(FIRST_CHECK_MS, 10000); check.equal(CHECK_EVERY_MS, 6 * 60 * 60 * 10
 {
   const { updater, timers, updates } = open();
   check.equal(await updates.start(), true);
-  check.deepEqual(updater.feed, FEED); check.equal(updater.autoDownload, true); check.equal(updater.autoInstallOnAppQuit, false); check.equal(updater.allowPrerelease, false); check.equal(updater.allowDowngrade, false);
+  check.deepEqual(updater.feed, FEED); check.equal(updater.autoDownload, true); check.equal(updater.autoInstallOnAppQuit, false); check.equal(updater.allowPrerelease, true); check.equal(updater.allowDowngrade, false);
   check.equal(await updates.start(), true); check.equal(timers.list.length, 1); // a second start changes nothing
   check.deepEqual(timers.list.map(timer => [timer.kind, timer.ms]), [["after", 10000]]); check.equal(updater.checks, 0);
   timers.list[0].run(); await settle();
@@ -56,7 +58,7 @@ check.equal(FIRST_CHECK_MS, 10000); check.equal(CHECK_EVERY_MS, 6 * 60 * 60 * 10
   updater.handlers.error(new Error("offline")); // nor is an error the updater reports
   updates.stop(); check.deepEqual(timers.list.map(timer => timer.cleared), [false, true]); check.equal(await updates.start(), false); // the first timer had run; only the repeating one is left to clear
   const early = open(); await early.updates.start(); early.updates.stop(); check.equal(early.timers.list[0].cleared, true);
-  const direct = fake(); configureUpdater(direct); check.deepEqual([direct.autoDownload, direct.autoInstallOnAppQuit, direct.allowPrerelease, direct.allowDowngrade], [true, false, false, false]);
+  const direct = fake(); configureUpdater(direct); check.deepEqual([direct.autoDownload, direct.autoInstallOnAppQuit, direct.allowPrerelease, direct.allowDowngrade], [true, false, true, false]);
 }
 {
   const broken = open({ updater: async () => { throw new Error("no updater"); } });
@@ -96,6 +98,37 @@ check.deepEqual(english, { message: "A new version of Vault is ready: 0.2.0", de
 check.deepEqual(spanish, { message: "Hay una versión nueva de Vault: 0.2.0", detail: "La versión ya está descargada. Al instalarla, Vault se cierra y se vuelve a abrir. Si se elige más tarde, la pregunta vuelve en el próximo inicio de Vault.", install: "Instalar ahora", later: "Más tarde" });
 for (const version of ["", "latest", "1.0", "<b>x</b>", "1.2.3\nInstall", "1.2.3-" + "a".repeat(40), "https://example.com/x", "v1.2.3"]) { check.equal(updateText("en", version).message, "A new version of Vault is ready"); check.equal(updateText("es", version).message, "Hay una versión nueva de Vault"); }
 check.equal(updateText("en", "1.2.3-rc.1").message, "A new version of Vault is ready: 1.2.3-rc.1");
+// ---- the version as the person reads it: 1.0.0 beta (build N); the package files carry 1.0.0-beta.N so that each build is newer than the one before ------
+check.equal(updateText("en", "1.0.0-beta").message, "A new version of Vault is ready: 1.0.0 beta"); check.equal(updateText("es", "1.0.0-beta").message, "Hay una versión nueva de Vault: 1.0.0 beta");
+check.equal(updateText("en", "1.0.0-beta.2").message, "A new version of Vault is ready: 1.0.0 beta (build 2)"); check.equal(updateText("es", "1.0.0-beta.12").message, "Hay una versión nueva de Vault: 1.0.0 beta (build 12)");
+check.equal(versionLabel("1.0.0-beta.1"), "1.0.0 beta (build 1)"); check.equal(versionLabel("1.0.0"), "1.0.0"); check.equal(versionLabel("1.0.0-beta"), "1.0.0 beta"); check.equal(versionLabel("1.0.0-beta.0"), "1.0.0-beta.0");
+check.equal(versionLabel("1.0.0-beta.x"), "1.0.0-beta.x"); check.equal(versionLabel("garbage"), ""); check.equal(versionLabel(undefined), ""); check.equal(versionLabel("1.0.0-beta.1\n"), "");
+{
+  const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")), root = JSON.parse(await readFile(new URL("../../../package.json", import.meta.url), "utf8"));
+  check.equal(manifest.version, "1.0.0-beta.1"); check.equal(root.version, "1.0.0-beta.1"); check.equal("buildNumber" in manifest, false); check.equal("buildNumber" in root, false);
+  check.equal(await readVersion(new URL("../package.json", import.meta.url)), "1.0.0 beta (build 1)"); check.equal(await readVersion(new URL("../missing.json", import.meta.url)), "");
+  for (const name of ["core", "client", "service", "cli"]) check.equal(JSON.parse(await readFile(new URL(`../../${name}/package.json`, import.meta.url), "utf8")).version, manifest.version);
+}
+
+// ---- the steps an installed copy takes, through electron-updater's own comparison and release choice (nothing is published, nothing is downloaded) ------
+{
+  const { NsisUpdater } = createRequire(import.meta.url)("electron-updater"), { HttpError } = createRequire(import.meta.url)("builder-util-runtime");
+  const atom = tags => `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${tags.map(tag => `<entry><id>x/${tag}</id><link rel="alternate" href="https://github.com/TXMSKA/Vault/releases/tag/${tag}"/><title>${tag}</title><content>No content.</content></entry>`).join("")}</feed>`;
+  const installed = version => { const updater = new NsisUpdater(undefined, { version, name: "Vault", isPackaged: true, appUpdateConfigPath: "x", userDataPath: "x", baseCachePath: "x", whenReady: async () => undefined, quit() {}, relaunch() {} }); configureUpdater(updater); return updater; };
+  // What the releases hold: a beta tag publishes beta.yml and a plain tag latest.yml, as electron-builder names the channel file from the version.
+  const found = async (version, tags, latest) => {
+    const updater = installed(version); updater.setFeedURL(FEED); const provider = await updater.clientPromise;
+    provider.httpRequest = async url => String(url).endsWith(".atom") ? atom(tags) : JSON.stringify({ tag_name: latest });
+    provider.executor = { request: async options => { const [, tag, channel] = /download\/(v[^/]+)\/(\w+)\.yml/.exec(`${options.path}`); if (channel !== (tag.includes("-") ? tag.split("-")[1].split(".")[0] : "latest")) throw new HttpError(404); return `version: ${tag.slice(1)}\nfiles:\n  - url: Vault-Setup-x64.exe\n    sha512: aaaa\npath: Vault-Setup-x64.exe\nsha512: aaaa\nreleaseDate: '2026-12-01T00:00:00.000Z'\n`; } };
+    const info = await provider.getLatestVersion(); return { version: info.version, newer: await updater.isUpdateAvailable(info) };
+  };
+  check.deepEqual(await found("0.2.1", ["v1.0.0-beta.1", "v0.2.1"], "v0.2.1"), { version: "1.0.0-beta.1", newer: true }); // 0.2.x to 1.0.0 beta
+  check.deepEqual(await found("1.0.0-beta.1", ["v1.0.0-beta.2", "v1.0.0-beta.1", "v0.2.1"], "v0.2.1"), { version: "1.0.0-beta.2", newer: true }); // build 1 to build 2
+  check.deepEqual(await found("1.0.0-beta.2", ["v1.0.0", "v1.0.0-beta.2", "v1.0.0-beta.1"], "v1.0.0"), { version: "1.0.0", newer: true }); // 1.0.0 beta to 1.0.0
+  check.deepEqual(await found("1.0.0-beta.2", ["v1.0.0-beta.2", "v1.0.0-beta.1"], "v1.0.0-beta.2"), { version: "1.0.0-beta.2", newer: false }); // nothing newer: nothing offered
+  check.deepEqual(await found("1.0.0", ["v1.0.0", "v1.0.0-beta.2"], "v1.0.0"), { version: "1.0.0", newer: false }); // 1.0.0 never goes back to a beta
+  check.equal((await found("1.0.0", ["v1.0.0-beta.9", "v1.0.0"], "v1.0.0")).newer, false);
+}
 for (const text of [...Object.values(english), ...Object.values(spanish)]) check.doesNotMatch(text, /—|–/);
 for (const text of Object.values(spanish)) {
   check.doesNotMatch(text, /\b(vos|tu|tus|ti|contigo|sos|tenés|podés|querés|tené|elegí|escribí|guardá|ingresá|usá|abrí|confirmá|intentá|esperá|cerrá|probá|volvé|elegís|escribís|usás|ingresás|guardás|intentás|confirmás|abrís|verificá|revisá|hacé|ponés|te|le|les)\b/i);

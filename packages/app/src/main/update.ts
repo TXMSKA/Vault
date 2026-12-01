@@ -1,4 +1,5 @@
 import type { Language } from "../shared/api.js";
+import { versionLabel } from "./version.js";
 /** Where the updates come from: the releases of Vault's repository, published by a person. */
 export const FEED = { provider: "github", owner: "TXMSKA", repo: "Vault" } as const;
 export const FIRST_CHECK_MS = 10000;
@@ -16,14 +17,14 @@ export type UpdateText = { message: string; detail: string; install: string; lat
 type Timers = { after(run: () => void, ms: number): unknown; every(run: () => void, ms: number): unknown; clear(timer: unknown): void };
 /** Updates run only in an installed copy: never from a development checkout, and never when the start said not to (tests do). */
 export const updatesEnabled = (options: { packaged: boolean; disabled?: boolean }) => options.packaged && options.disabled !== true;
-/** Updates come from the releases only, never a pre-release or an older version; a downloaded update waits for the person's answer. */
+/** Updates come from the releases only, never an older version; a pre-release is allowed because Vault is published as 1.0.0-beta.N (1.0.0 beta, build N) before 1.0.0, and an installed beta must reach the next build and then 1.0.0. A downloaded update waits for the person's answer. */
 export function configureUpdater(updater: UpdaterPort) {
   updater.setFeedURL(FEED);
-  updater.autoDownload = true; updater.autoInstallOnAppQuit = false; updater.allowPrerelease = false; updater.allowDowngrade = false;
+  updater.autoDownload = true; updater.autoInstallOnAppQuit = false; updater.allowPrerelease = true; updater.allowDowngrade = false;
 }
 /** The question about a downloaded update, impersonal in both languages. The version is shown as a plain number, never a link or a file name. */
 export function updateText(language: Language, version: string): UpdateText {
-  const shown = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,32})?$/.test(version) ? version : "";
+  const shown = versionLabel(version);
   if (language === "es") return {
     message: shown ? `Hay una versión nueva de Vault: ${shown}` : "Hay una versión nueva de Vault",
     detail: "La versión ya está descargada. Al instalarla, Vault se cierra y se vuelve a abrir. Si se elige más tarde, la pregunta vuelve en el próximo inicio de Vault.",
