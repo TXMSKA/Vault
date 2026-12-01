@@ -214,10 +214,16 @@ try {
   stage = "old and malformed";
   const old = await startService({ home: join(scratch, "old"), now: () => now, idleMs: 1e12, presenceMs: 1e12, routes: routes.filter(route => !route.path.startsWith("/v1/cosmic/password/")) }); services.push(old);
   const oldClient = await as("horizon", "cosmic", old.home); await rejects(() => oldClient.cosmic.passwordStatus(email), "not_found"); await rejects(() => oldClient.cosmic.readPassword(email), "not_found");
+  let endPresenceBeforeReply = false;
   const malformedRoutes = routes.map(route => {
-    if (route.path === "/v1/cosmic/password/status") return { ...route, handle: c => c.body.email === "extra@example.invalid" ? { state: "none", extra: true } : c.body.email === "bad@example.invalid" ? { state: "nope" } : c.body.email === "list@example.invalid" ? ["none"] : { state: "locked" } };
-    if (route.path === "/v1/cosmic/password/read") return { ...route, handle: c => { c.vault.cosmicTicket = c.vault.memory.ticket(); return c.body.email === "extra@example.invalid" ? { password: "synthetic", state: "none" } : c.body.email === "type@example.invalid" ? { password: 1 } : { password: "synthetic" }; } };
-    return route;
+    const status = route.path === "/v1/cosmic/password/status";
+    if (!status && route.path !== "/v1/cosmic/password/read") return route;
+    return { ...route, handle: c => {
+      if (endPresenceBeforeReply) c.lifecycle.revoke(c.app.id);
+      if (status) return c.body.email === "extra@example.invalid" ? { state: "none", extra: true } : c.body.email === "bad@example.invalid" ? { state: "nope" } : c.body.email === "list@example.invalid" ? ["none"] : { state: "locked" };
+      c.vault.cosmicTicket = c.vault.memory.ticket();
+      return c.body.email === "extra@example.invalid" ? { password: "synthetic", state: "none" } : c.body.email === "type@example.invalid" ? { password: 1 } : { password: "synthetic" };
+    } };
   });
   const malformed = await startService({ home: join(scratch, "malformed"), now: () => now, idleMs: 1e12, presenceMs: 1e12, routes: malformedRoutes }); services.push(malformed);
   const malformedCli = await as("vault-cli", "cosmic", malformed.home), malformedHorizon = await as("horizon", "cosmic", malformed.home);
@@ -226,6 +232,13 @@ try {
   for (const value of ["extra@example.invalid", "bad@example.invalid", "list@example.invalid"]) await rejects(() => malformedHorizon.cosmic.passwordStatus(value), "unavailable");
   await rejects(() => malformedHorizon.cosmic.readPassword("extra@example.invalid"), "unavailable"); await rejects(() => malformedHorizon.cosmic.readPassword("type@example.invalid"), "unavailable");
   const accepted = await malformedHorizon.cosmic.readPassword(email); check.equal(accepted.password === "synthetic", true); check.equal(accepted.password === cosmicPassword, false);
+
+  stage = "presence at reply";
+  endPresenceBeforeReply = true;
+  await rejects(() => malformedHorizon.cosmic.passwordStatus(email), "not_present");
+  await malformedHorizon.present();
+  await rejects(() => malformedHorizon.cosmic.readPassword(email), "not_present");
+  check.equal((await malformedCli.status()).unlocked, true);
 
   stage = "spawn";
   const childHome = join(scratch, "child"); process.env.VAULT_QUANTUM_SITE = "http://127.0.0.1:9/account"; const childEnv = serviceEnv(childHome); process.env.VAULT_QUANTUM_SITE = "https://accounts.example/account/";

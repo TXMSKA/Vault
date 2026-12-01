@@ -125,9 +125,13 @@ export async function startService(options: ServiceOptions = {}) {
         const result = await route.handle({ app, apps, vault, lifecycle, runs, sync, prompts, settings, hello, body: body as Record<string, unknown>, query: url.searchParams, id: routeId, idleMs: vault.memory.idle ?? idleMs, signal: detached.signal });
         if (["/v1/unlock", "/v1/unlock/hello", "/v1/recover"].includes(route.path)) scheduleSync(0);
         else if (route.method === "POST" && ["/v1/entries", "/v1/entries/remove", "/v1/import", "/v1/import/env", "/v1/restore", "/v1/restore/file", "/v1/sync/conflicts/restore", "/v1/keys/revoke"].includes(route.path)) scheduleSync(SYNC_WRITE_MS);
-        authenticate(); lifecycle.check(hold);
+        authenticate();
+        if (hold) lifecycle.check(); else lifecycle.requirePresence(app!.id, false);
         // A response that contains values must still have a live key after async work.
-        if (route.path === "/v1/cosmic/password/read") vault.memory.get(vault.cosmicTicket ?? -1);
+        if (route.path === "/v1/cosmic/password/read") {
+          vault.memory.get(vault.cosmicTicket ?? -1);
+          if (!vault.memory.touch()) throw new ServiceError("locked", 423);
+        }
         else if (["/v1/entries", "/v1/entries/get", "/v1/logins", "/v1/logins/all", "/v1/logins/get", "/v1/env", "/v1/export", "/v1/keys/read"].includes(route.path)) vault.memory.get(vault.memory.ticket());
         logger(event, { actor: app?.id ?? "unknown", source: "loopback", outcome: "allowed", requestId }); respond(response, 200, result);
         if (["/v1/unlock", "/v1/unlock/hello", "/v1/recover"].includes(route.path)) checkSync();

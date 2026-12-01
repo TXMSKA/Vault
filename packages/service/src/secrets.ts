@@ -80,7 +80,8 @@ export class Apps {
     await atomicJson(this.filename, rows); this.rows = rows; return app;
   }
   async revoke(id: string, permission: Permission) {
-    const row = this.rows.find(row => row.app.id === id); if (!row) throw new ServiceError("not_found", 404);
+    const row = this.rows.find(row => row.app.id === id);
+    if (!row?.app.permissions.includes(permission)) return row?.app;
     const app = { ...row.app, permissions: row.app.permissions.filter(value => value !== permission) }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
     await atomicJson(this.filename, rows); this.rows = rows; return app;
   }

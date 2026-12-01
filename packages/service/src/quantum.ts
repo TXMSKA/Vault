@@ -89,29 +89,38 @@ export class QuantumAuth {
   private token(reply: Reply): { accessToken: string; refreshToken: string; accountId: string } {
     const v = json(reply); if (!opaque(v.accessToken) || !opaque(v.refreshToken) || v.tokenType !== "Bearer" || !Number.isSafeInteger(v.expiresIn) || (v.expiresIn as number) < 1 || typeof v.deviceId !== "string" || !v.deviceId || v.deviceId.length > 128) throw new ServiceError("sync_signin_failed"); return { accessToken: v.accessToken as string, refreshToken: v.refreshToken as string, accountId: accountId(v.account_id) };
   }
-  private async refresh(signal: AbortSignal): Promise<void> {
+  private async refresh(): Promise<void> {
     if (this.refreshing) return this.refreshing;
+    this.access = null;
     const pending = (async () => {
       const c = this.credentials, revision = this.revision; this.identity(); if (!c?.refreshToken) throw new ServiceError("sync_signin_required", 401);
-      const reply = await this.raw(c.api, "/v1/oauth/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ grantType: "refresh_token", refreshToken: c.refreshToken, appId: "vault" }) }, 8192, signal);
+      // A caller may stop waiting while Quantum is rotating the credential. Save the response under its own deadline.
+      const reply = await this.raw(c.api, "/v1/oauth/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ grantType: "refresh_token", refreshToken: c.refreshToken, appId: "vault" }) }, 8192);
       if (revision !== this.revision) throw new ServiceError("sync_signin_required", 401);
       if (reply.status === 400 || reply.status === 401 || reply.status === 403) { await this.clear(); throw new ServiceError("sync_signin_required", 401); }
       if (reply.status < 200 || reply.status >= 300) failed(reply, c.site); const tokens = this.token(reply); if (c.accountId && c.accountId !== tokens.accountId) { await this.clear(); throw new ServiceError("sync_signin_required", 401); } const next = { ...c, refreshToken: tokens.refreshToken, accountId: tokens.accountId };
-      await this.save(next, revision); this.credentials = next; this.access = tokens.accessToken;
-      const me = await this.raw(c.api, "/v1/me", { headers: { Authorization: `Bearer ${tokens.accessToken}` } }, 65536, signal); if (me.status < 200 || me.status >= 300) { if (me.status === 401 || me.status === 403) await this.clear(); failed(me, c.site); }
+      await this.save(next, revision); if (revision !== this.revision) throw new ServiceError("sync_signin_required", 401); this.credentials = next;
+      const me = await this.raw(c.api, "/v1/me", { headers: { Authorization: `Bearer ${tokens.accessToken}` } }, 65536);
+      if (revision !== this.revision) throw new ServiceError("sync_signin_required", 401);
+      if (me.status < 200 || me.status >= 300) { if (me.status === 401 || me.status === 403) await this.clear(); failed(me, c.site); }
       const profile = json(me), email = text(profile.email, 320); if (accountId(profile.accountId) !== tokens.accountId) { await this.clear(); throw new ServiceError("sync_signin_required", 401); } if (!email || /[\x00-\x1f\x7f]/.test(email)) throw new VaultError("invalid");
-      if (email !== next.account) { const updated = { ...next, account: email }; await this.save(updated, revision); this.credentials = updated; }
+      if (email !== next.account) { const updated = { ...next, account: email }; await this.save(updated, revision); if (revision !== this.revision) throw new ServiceError("sync_signin_required", 401); this.credentials = updated; }
+      this.access = tokens.accessToken;
     })(); this.refreshing = pending;
     try { await pending; } finally { if (this.refreshing === pending) this.refreshing = null; }
   }
   async request(api: string, path: string, init: RequestInit = {}, cap = SYNC_PACKAGE_CAP, feed = false, pace = false): Promise<Reply> {
     return limited(async live => {
       if (quantumUrl(api) !== this.identity().api || !path.startsWith("/v1/") || path.includes("\\")) throw new ServiceError("sync_signin_required", 401);
-      const revision = this.revision, signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(SYNC_CALL_MS)]) : AbortSignal.timeout(SYNC_CALL_MS); if (!this.access) await this.refresh(signal); live(); let retried = false, delayed = false;
+      const revision = this.revision, signal = init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(SYNC_CALL_MS)]) : AbortSignal.timeout(SYNC_CALL_MS);
+      if (signal.aborted) throw new ServiceError("sync_unavailable", 503);
+      if (!this.access) await this.refresh();
+      live(); let retried = false, delayed = false;
       for (;;) {
+        if (signal.aborted) throw new ServiceError("sync_unavailable", 503);
         const access = this.access; if (!access || revision !== this.revision || api !== this.identity().api) throw new ServiceError("sync_signin_required", 401); const headers = new Headers(init.headers); headers.set("Authorization", `Bearer ${access}`);
         const reply = await this.raw(api, path, { ...init, headers }, cap, signal); live(); if (revision !== this.revision) throw new ServiceError("sync_signin_required", 401);
-        if (reply.status === 401 && !retried) { retried = true; if (this.access === access) await this.refresh(signal); live(); continue; }
+        if (reply.status === 401 && !retried) { retried = true; if (!this.access || this.access === access) await this.refresh(); live(); continue; }
         // Quantum limits each account to 300 requests a minute across every app, and a vault with attachments reads many small objects: a wait that fits
         // the call's time is taken instead of failing the whole sync.
         // Acceptance polling records Retry-After itself. Consuming it here would let one wait skip the cadence.
@@ -193,7 +202,7 @@ export class QuantumAuth {
     for (const row of value.changes) { if (!row || typeof row !== "object" || !Number.isSafeInteger(row.seq) || row.seq <= previous || row.seq > 999999999999999 || typeof row.path !== "string" || row.path.length > 255 || !/^[A-Za-z0-9_./-]+$/.test(row.path) || row.path.split("/").some((part: string) => !part || part === "." || part === "..") || !Number.isSafeInteger(row.size) || row.size < 0 || typeof row.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(row.sha256)) throw new VaultError("invalid"); previous = row.seq; }
     if (Number(value.cursor) !== previous) throw new VaultError("invalid"); return { cursor: previous, changed: value.changes.length > 0, retryAfter: retryAfter(reply.headers) };
   }
-  stop(): void { this.revision++; this.acceptanceBlock = null; this.bootstrapping = null; for (const controller of this.readers) controller.abort(); this.readers.clear(); for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.server.close(); pending.fail(new ServiceError("sync_signin_failed")); } }
+  stop(): void { this.revision++; this.acceptanceBlock = null; this.bootstrapping = null; this.refreshing = null; for (const controller of this.readers) controller.abort(); this.readers.clear(); for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.server.close(); pending.fail(new ServiceError("sync_signin_failed")); } }
 }
 
 export class QuantumTransport implements SyncTransport {

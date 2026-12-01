@@ -1,24 +1,25 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, isAbsolute } from "node:path";
-import { CHUNK_BYTES, MAX_FILE_BYTES, MAX_ENTRIES, decryptJson, encrypt, encryptJson, filename } from "vault-core";
-import type { Entry, Kind } from "vault-core";
+import { isDeepStrictEqual } from "node:util";
+import { CHUNK_BYTES, MAX_FILE_BYTES, MAX_ENTRIES, decrypt, decryptJson, encrypt, encryptJson, filename } from "vault-core";
+import type { Entry, Kind, Sealed } from "vault-core";
 import type { AppView, EntryRow, ImportChoice, ImportConflictDetail, ImportCount, ImportFormat, ImportLine, ImportMapping, ImportPreview, ImportResolution, ImportResult, ImportSide, ImportSource, ImportUnmapped } from "../../client/src/types.ts";
 import { FILE_CAP } from "../../client/src/files.ts";
 import { ServiceError, text } from "./errors.ts";
 import type { Attached, Parsed } from "./import-model.ts";
 import { formats, parseText, parseZip } from "./imports.ts";
 import type { Outcome } from "./imports.ts";
-import { openZip } from "./zip.ts";
+import { openZip, ZIP_LIMITS } from "./zip.ts";
 import type { Zip } from "./zip.ts";
 import type { Vault } from "./vault.ts";
 import { validateEntry } from "./vault.ts";
 const MAX_CHUNKS = 6400, SESSION_MS = 20 * 60 * 1000, SESSIONS = 4, SHOWN = 300;
 /** `peer` is set for a conflict between two entries of the file itself: `existing` is then the earlier one, which is not in Vault yet. */
 type Plan = { fresh: number[]; same: number; conflicts: { index: number; existing: EntryRow; peer?: number }[] };
-type Session = { id: string; at: number; path: string; digest: string; zipped: boolean; parsed: Parsed; plan: Plan; rows: EntryRow[] };
+type Session = { id: string; at: number; path: string; digest: string; parsed: Parsed; plan: Plan };
 const norm = (value: string) => value.trim().toLowerCase();
 const field = (entry: Entry, id: string) => entry.fields.find(item => item.id === id)?.value ?? "";
 /** What makes two entries the same thing: a login by its website and username, any other kind by its name. Environments and API keys are never imported. */
@@ -33,18 +34,37 @@ function canon(entry: Entry, files: { name: string; size: number }[]): string {
 }
 const filesOf = (entry: Entry) => entry.files.map(file => ({ name: file.name, size: file.size }));
 const blobsOf = (parsed: Parsed, entry: Entry) => (parsed.blobs.get(entry.id) ?? []).map(blob => ({ name: filename(blob.name), size: blob.size }));
+/** An attachment by name and size, with a way to tell what it holds: the hash of its bytes, taken only when two attachments look alike. */
+type Side = { name: string; size: number; hash(): Promise<string> };
+/** How the bytes of an attachment are reached: one in the file being imported, and one already stored in Vault. */
+type Reader = { incoming(blob: Attached): Promise<string>; stored(file: Entry["files"][number]): Promise<string> };
+const incomingSides = (parsed: Parsed, entry: Entry, reader: Reader): Side[] => (parsed.blobs.get(entry.id) ?? []).map(blob => ({ name: filename(blob.name), size: blob.size, hash: () => reader.incoming(blob) }));
+const storedSides = (entry: Entry, reader: Reader): Side[] => entry.files.map(file => ({ name: file.name, size: file.size, hash: () => reader.stored(file) }));
+/** Two lists of attachments with the same names and sizes are the same only when each name and size also holds the same contents. */
+async function sameBytes(a: Side[], b: Side[]): Promise<boolean> {
+  if (a.length !== b.length) return false;
+  const group = async (list: Side[]) => {
+    const out = new Map<string, string[]>();
+    for (const side of list) { const key = JSON.stringify([side.name, side.size]); out.set(key, [...out.get(key) ?? [], await side.hash()]); }
+    return [...out].map(([key, hashes]) => [key, hashes.sort()] as const).sort(([x], [y]) => x < y ? -1 : x > y ? 1 : 0);
+  };
+  return isDeepStrictEqual(await group(a), await group(b));
+}
 /** Sorts the file's entries into new ones, ones already in Vault, and conflicts with an entry that has the same identity but differs. */
-function plan(rows: EntryRow[], parsed: Parsed): Plan {
-  const index = new Map<string, EntryRow[]>(), seen = new Set<string>(), first = new Map<string, number>(), result: Plan = { fresh: [], same: 0, conflicts: [] };
+async function plan(rows: EntryRow[], parsed: Parsed, reader: Reader): Promise<Plan> {
+  const index = new Map<string, EntryRow[]>(), seen = new Map<string, number[]>(), first = new Map<string, number>(), result: Plan = { fresh: [], same: 0, conflicts: [] };
   for (const row of rows) { const key = identity(row.entry); if (key) index.set(key, [...index.get(key) ?? [], row]); }
-  parsed.entries.forEach((entry, at) => {
-    const key = identity(entry), mine = canon(entry, blobsOf(parsed, entry)), matches = key ? index.get(key) : undefined;
-    if (matches?.some(row => canon(row.entry, filesOf(row.entry)) === mine) || seen.has(mine)) { result.same++; return; }
-    seen.add(mine);
+  for (let at = 0; at < parsed.entries.length; at++) {
+    const entry = parsed.entries[at], key = identity(entry), mine = canon(entry, blobsOf(parsed, entry)), matches = key ? index.get(key) : undefined, files = incomingSides(parsed, entry, reader);
+    let same = false;
+    for (const row of matches ?? []) if (canon(row.entry, filesOf(row.entry)) === mine && await sameBytes(storedSides(row.entry, reader), files)) { same = true; break; }
+    if (!same) for (const earlier of seen.get(mine) ?? []) if (await sameBytes(incomingSides(parsed, parsed.entries[earlier], reader), files)) { same = true; break; }
+    if (same) { result.same++; continue; }
+    seen.set(mine, [...seen.get(mine) ?? [], at]);
     if (matches) result.conflicts.push({ index: at, existing: matches[0] });
     else if (key && first.has(key)) { result.conflicts.push({ index: at, existing: { entry: parsed.entries[first.get(key)!], version: 0 }, peer: first.get(key) }); first.set(key, at); }
     else { result.fresh.push(at); if (key) first.set(key, at); }
-  });
+  }
   return result;
 }
 const shown = (value: string) => value.length > SHOWN ? `${value.slice(0, SHOWN)}…` : value;
@@ -62,21 +82,42 @@ function sides(existing: Entry, incoming: Entry, files: { existing: string[]; in
   return { existing: side(existing, "a", files.existing), incoming: side(incoming, "b", files.incoming) };
 }
 /** Reads a file for import: only read, never copied or sent anywhere. It must be a regular file, not a link. */
-async function readFile(path: string): Promise<{ digest: string; zipped: boolean; text?: string; zip?: Zip; handle?: FileHandle }> {
+async function readFile(path: string): Promise<{ digest: string; text?: string; zip?: Zip; handle?: FileHandle }> {
   if (!isAbsolute(path)) throw new ServiceError("invalid");
-  let handle: FileHandle; try { handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch (error) { throw new ServiceError((error as NodeJS.ErrnoException).code === "ENOENT" ? "not_found" : "invalid", (error as NodeJS.ErrnoException).code === "ENOENT" ? 404 : 400); }
+  let handle: FileHandle;
   try {
-    const stat = await handle.stat(); if (!stat.isFile()) throw new ServiceError("invalid");
-    if (stat.size === 0) throw new ServiceError("invalid");
-    const hash = createHash("sha256"), buffer = Buffer.alloc(1024 * 1024); let position = 0, head = Buffer.alloc(0);
-    for (;;) { const { bytesRead } = await handle.read(buffer, 0, buffer.length, position); if (!bytesRead) break; if (!position) head = Buffer.from(buffer.subarray(0, 4)); hash.update(buffer.subarray(0, bytesRead)); position += bytesRead; }
-    if (position !== stat.size) throw new ServiceError("invalid");
-    const digest = hash.digest("hex");
-    if (head.length >= 4 && head.readUInt32LE(0) === 0x04034b50) return { digest, zipped: true, zip: await openZip(handle, stat.size), handle };
-    if (stat.size > FILE_CAP) throw new ServiceError("too_large", 413);
-    const bytes = Buffer.alloc(stat.size); let count = 0;
-    while (count < bytes.length) { const part = await handle.read(bytes, count, bytes.length - count, count); if (!part.bytesRead) break; count += part.bytesRead; }
-    try { await handle.close(); return { digest, zipped: false, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) }; } catch { throw new ServiceError("invalid"); } finally { bytes.fill(0); }
+    if (!(await lstat(path)).isFile()) throw new ServiceError("invalid");
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  } catch (error) { throw new ServiceError((error as NodeJS.ErrnoException).code === "ENOENT" ? "not_found" : "invalid", (error as NodeJS.ErrnoException).code === "ENOENT" ? 404 : 400); }
+  try {
+    const stat = await handle.stat(); if (!stat.isFile() || stat.size === 0) throw new ServiceError("invalid");
+    if (stat.size > ZIP_LIMITS.file) throw new ServiceError("too_large", 413);
+    const head = Buffer.alloc(Math.min(4, stat.size)); let read = 0;
+    try {
+      while (read < head.length) {
+        const { bytesRead } = await handle.read(head, read, head.length - read, read);
+        if (!bytesRead) throw new ServiceError("invalid");
+        read += bytesRead;
+      }
+      const zipped = head.length === 4 && head.readUInt32LE(0) === 0x04034b50;
+      if (!zipped && stat.size > FILE_CAP) throw new ServiceError("too_large", 413);
+      const hash = createHash("sha256"), buffer = Buffer.alloc(zipped ? Math.min(stat.size, 1024 * 1024) : stat.size);
+      try {
+        let position = 0;
+        while (position < stat.size) {
+          const { bytesRead } = await handle.read(buffer, zipped ? 0 : position, Math.min(buffer.length, stat.size - position), position);
+          if (!bytesRead) throw new ServiceError("invalid");
+          const offset = zipped ? 0 : position;
+          hash.update(buffer.subarray(offset, offset + bytesRead)); position += bytesRead;
+        }
+        const current = await handle.stat();
+        if (current.size !== stat.size || current.mtimeMs !== stat.mtimeMs || current.ctimeMs !== stat.ctimeMs) throw new ServiceError("invalid");
+        const digest = hash.digest("hex");
+        if (zipped) return { digest, zip: await openZip(handle, stat.size), handle };
+        try { const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer); await handle.close(); return { digest, text }; }
+        catch { throw new ServiceError("invalid"); }
+      } finally { buffer.fill(0); }
+    } finally { head.fill(0); }
   } catch (error) { await handle.close().catch(() => undefined); throw error; }
 }
 /**
@@ -88,7 +129,27 @@ export class ImportFlow {
   /** What Vault holds at most, in entries and in attachment chunks; the store enforces the same numbers, and a test lowers these to reach them quickly. */
   limits = { entries: MAX_ENTRIES, chunks: MAX_CHUNKS };
   constructor(vault: Vault) { this.vault = vault; }
+  /** Hashes of attachments, each taken at most once per import session; the bytes themselves are wiped as soon as they are hashed. */
+  private reader(zip: Zip | undefined, key: CryptoKey, chunk: (id: string) => Promise<Sealed>, ticket: number): Reader {
+    const seen = new WeakMap<Attached, string>(), stored = new Map<string, string>();
+    return {
+      incoming: async blob => {
+        const known = seen.get(blob); if (known) return known;
+        let bytes: Buffer;
+        if (blob.bytes) bytes = Buffer.from(blob.bytes);
+        else { if (!zip) throw new ServiceError("invalid"); const source = zip.entries.find(item => item.name === blob.zip); if (!source) throw new ServiceError("invalid"); bytes = await zip.read(source, MAX_FILE_BYTES); }
+        try { if (bytes.length !== blob.size) throw new ServiceError("invalid"); const hash = createHash("sha256").update(bytes).digest("hex"); seen.set(blob, hash); return hash; } finally { bytes.fill(0); }
+      },
+      stored: async file => {
+        const known = stored.get(file.id); if (known) return known;
+        const hash = createHash("sha256");
+        for (const id of file.chunks) { this.vault.check(ticket); const bytes = await decrypt(key, await chunk(id), `chunk:${id}`); try { hash.update(bytes); } finally { bytes.fill(0); } }
+        const done = hash.digest("hex"); stored.set(file.id, done); return done;
+      },
+    };
+  }
   private drop(id: string) { const session = this.sessions.get(id); if (session) for (const list of session.parsed.blobs.values()) for (const blob of list) blob.bytes?.fill(0); this.sessions.delete(id); }
+  forget() { for (const id of this.sessions.keys()) this.drop(id); }
   private sweep() { const now = this.vault.now(); for (const [id, session] of this.sessions) if (now - session.at > SESSION_MS) this.drop(id); }
   private session(id: unknown) {
     this.sweep(); this.vault.key(); const session = this.sessions.get(text(id, 64));
@@ -97,15 +158,23 @@ export class ImportFlow {
   }
   async preview(app: AppView, path: string, source: ImportSource, mapping: ImportMapping | null): Promise<ImportPreview> {
     if (!(source === "auto" || formats.includes(source as ImportFormat))) throw new ServiceError("invalid");
-    this.sweep(); const { ticket } = this.vault.key(), file = await readFile(path);
-    let outcome: Outcome; try { outcome = file.zip ? await parseZip(source, file.zip) : parseText(source, file.text!, mapping); } finally { await file.handle?.close().catch(() => undefined); }
+    this.sweep(); const { key, ticket } = this.vault.key(), file = await readFile(path);
+    // The archive stays open until the file's attachments have been compared with the ones Vault holds.
+    let outcome: Outcome, rows: EntryRow[] = [], sorted: Plan | undefined;
+    try {
+      outcome = file.zip ? await parseZip(source, file.zip) : parseText(source, file.text!, mapping);
+      this.vault.check(ticket);
+      if (!("need" in outcome)) { rows = await this.vault.rows(); sorted = await plan(rows, outcome.parsed, this.reader(file.zip, key, id => this.vault.store.getChunk(id), ticket)); }
+    } finally { await file.handle?.close().catch(() => undefined); }
+    this.vault.check(ticket);
     const name = basename(path);
     if ("need" in outcome) return { session: "", source: outcome.source, detected: outcome.detected, file: name, columns: outcome.need.columns, mapping: outcome.need.mapping, kinds: {}, fresh: 0, same: 0, files: 0, conflicts: [], unmapped: [], unmappedTotal: 0 };
-    const rows = await this.vault.rows(), parsed = outcome.parsed, sorted = plan(rows, parsed);
+    if (!sorted) throw new ServiceError("invalid");
+    const parsed = outcome.parsed;
     for (const entry of parsed.entries) this.vault.allowed(app, entry.kind);
     if (rows.length + sorted.fresh.length > this.limits.entries) throw new ServiceError("vault_full", 413, { entries: String(parsed.entries.length), held: String(rows.length), limit: String(this.limits.entries) });
     this.vault.check(ticket);
-    const session: Session = { id: crypto.randomUUID(), at: this.vault.now(), path, digest: file.digest, zipped: file.zipped, parsed, plan: sorted, rows };
+    const session: Session = { id: crypto.randomUUID(), at: this.vault.now(), path, digest: file.digest, parsed, plan: sorted };
     this.sessions.set(session.id, session); while (this.sessions.size > SESSIONS) this.drop(this.sessions.keys().next().value!);
     const kinds: Partial<Record<Kind, number>> = {}; let files = 0;
     for (const at of sorted.fresh) { const entry = parsed.entries[at]; kinds[entry.kind] = (kinds[entry.kind] ?? 0) + 1; files += parsed.blobs.get(entry.id)?.length ?? 0; }
@@ -127,7 +196,7 @@ export class ImportFlow {
   async text(app: AppView, all: Parsed): Promise<ImportCount> {
     const { key, ticket } = this.vault.key(), rows = await this.vault.rows(), parsed: Parsed = { ...all, entries: all.entries.filter(entry => app.kinds.includes(entry.kind) && entry.kind !== "apikey") }, refused = all.entries.length - parsed.entries.length;
     if (all.entries.length && !parsed.entries.length) this.vault.allowed(app, all.entries[0].kind);
-    const sorted = plan(rows, parsed);
+    const sorted = await plan(rows, parsed, this.reader(undefined, key, id => this.vault.store.getChunk(id), ticket));
     for (const entry of parsed.entries) validateEntry(entry);
     if (rows.length + sorted.fresh.length > this.limits.entries) throw new ServiceError("limited", 429);
     const now = new Date(this.vault.now()).toISOString();
@@ -149,7 +218,12 @@ export class ImportFlow {
       // The store wraps what a locked operation throws; the service errors inside it are handed back as they were.
       try { await this.vault.store.staged(async store => {
         const rows: EntryRow[] = []; for (const row of await store.entries()) rows.push({ entry: await decryptJson(key, row.sealed, `entry:${row.id}`) as Entry, version: row.version });
-        const sorted = plan(rows, parsed); result.duplicates = sorted.same;
+        this.vault.check(ticket);
+        if (this.sessions.get(session.id) !== session) throw new ServiceError("not_found", 404);
+        const sorted = await plan(rows, parsed, this.reader(zip, key, id => store.getChunk(id), ticket));
+        // A changed match needs another preview before applying choices to it.
+        if (!isDeepStrictEqual(sorted, session.plan)) throw new ServiceError("conflict", 409);
+        result.duplicates = sorted.same;
         const adds = [...sorted.fresh], swaps: { existing: EntryRow; at: number }[] = [], taken = new Set<string>(), standing = new Map<number, number>();
         for (const conflict of sorted.conflicts) {
           const how = items.get(conflict.index) ?? rest, peer = conflict.peer === undefined ? undefined : standing.get(conflict.peer) ?? conflict.peer;

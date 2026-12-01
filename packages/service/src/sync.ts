@@ -294,7 +294,12 @@ export class Sync {
     this.flows.set(flow.id, flow); const stale = [...this.flows.values()].filter(item => item.result !== "open"); while (this.flows.size > 16 && stale.length) this.flows.delete(stale.shift()!.id);
     const root = new URL(identity.site).origin; return { url: `${root}${/^es(?:-|$)/i.test(this.language()) ? "/es/" : "/"}`, id: flow.id };
   }
-  async pollQuantum(requestId: string, signal?: AbortSignal): Promise<{ pending: true } | { account: string }> { id(requestId); const flow = this.flows.get(requestId); return flow ? this.pollFlow(flow, signal) : this.quantum.poll(requestId); }
+  async pollQuantum(requestId: string, manager: string, signal?: AbortSignal): Promise<{ pending: true } | { account: string }> {
+    id(requestId); const flow = this.flows.get(requestId);
+    if (!flow) return this.quantum.poll(requestId);
+    if (flow.manager !== manager) throw new ServiceError("not_found", 404);
+    return this.pollFlow(flow, signal);
+  }
   async cancelAcceptance(requestId: string, manager: string): Promise<{ ok: true }> { id(requestId); const flow = this.flows.get(requestId); if (!flow || flow.manager !== manager) throw new ServiceError("not_found", 404); if (flow.result === "open") this.endFlow(flow, "cancelled"); return { ok: true }; }
   stop(): void { for (const flow of this.flows.values()) this.endFlow(flow, "cancelled"); this.quantum.stop(); }
   private endFlow(flow: AcceptanceFlow, result: AcceptanceFlow["result"]) { if (flow.result !== "open") return; flow.result = result; flow.controller?.abort(); flow.ended.abort(); }
@@ -303,7 +308,16 @@ export class Sync {
     let current: ReturnType<QuantumAuth["identity"]>; try { current = this.quantum.identity(); } catch { this.endFlow(flow, "signin"); return; }
     if (current.api !== flow.api || current.site !== flow.site || current.accountId !== flow.accountId || this.quantum.authRevision() !== flow.revision) this.endFlow(flow, "signin");
   }
-  private flowResult(flow: AcceptanceFlow): { account: string } | null { if (flow.result === "done") return { account: flow.account }; if (flow.result === "cancelled") throw new ServiceError("cancelled"); if (flow.result === "expired") throw new ServiceError("expired"); if (flow.result === "signin") throw new ServiceError("sync_signin_required", 401); return null; }
+  private flowResult(flow: AcceptanceFlow): { account: string } | null {
+    if (flow.result === "done") {
+      if (flow.revision !== this.quantum.authRevision()) throw new ServiceError("sync_signin_required", 401);
+      return { account: flow.account };
+    }
+    if (flow.result === "cancelled") throw new ServiceError("cancelled");
+    if (flow.result === "expired") throw new ServiceError("expired");
+    if (flow.result === "signin") throw new ServiceError("sync_signin_required", 401);
+    return null;
+  }
   private pause(ms: number, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false); if (ms <= 0) return Promise.resolve(true);
     return new Promise(resolve => { const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(true); }, ms); timer.unref(); const stop = () => { clearTimeout(timer); resolve(false); }; signal?.addEventListener("abort", stop, { once: true }); });

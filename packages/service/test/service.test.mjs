@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, writeFile, rm, readdir, open, stat, utimes } 
 import { join, resolve, dirname, parse, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { linkSync, copyFileSync } from "node:fs";
 import http from "node:http";
 import { createServer as listener } from "node:http";
 import { startService } from "../src/server.ts";
@@ -637,7 +638,9 @@ Cli B,https://cli-b.example,ub,pb
   stage = "stale lock reaping";
   {
     const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true }), staleHome = async name => { const h = join(scratch, name); await mkdir(join(h, "run"), { recursive: true }); return h; };
-    const stranger = process.platform === "win32" ? spawn("ping", ["-n", "120", "127.0.0.1"], { stdio: "ignore", windowsHide: true }) : spawn("sleep", ["120"], { stdio: "ignore" }), alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const strangerExe = join(scratch, "stand-in.exe"); if (process.platform === "win32") { try { linkSync(process.execPath, strangerExe); } catch { copyFileSync(process.execPath, strangerExe); } }
+    // Not node, vault or electron by name, so the lock must not mistake it for a service; a direct, hidden child, so no console window appears.
+    const stranger = process.platform === "win32" ? spawn(strangerExe, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore", windowsHide: true }) : spawn("sleep", ["120"], { stdio: "ignore" }), alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
     const lockFile = h => join(h, "run", "service.lock"), writeLock = (h, text) => writeFile(lockFile(h), typeof text === "string" ? text : JSON.stringify(text), { mode: 0o600 }), writeRecord = (h, record) => writeFile(join(h, "run", "service.json"), JSON.stringify(record));
     const refused = h => assert.rejects(() => startService({ home: h }), error => error instanceof ServiceError && error.code === "already_running");
     const serve = async handler => { const server = listener(handler); await new Promise(done => server.listen(0, "127.0.0.1", done)); return server; }, close = server => { server.close(); server.closeAllConnections(); };

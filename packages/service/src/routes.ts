@@ -55,8 +55,11 @@ async function permit(c: Context, proof: () => Promise<unknown>) {
 async function approveKey(c: Context, proof: () => Promise<unknown>) {
   const prompt = c.prompts.keyPending(c.body.id); await proof(); c.prompts.keyPending(prompt.id);
   const app = c.apps.list().find(app => app.id === prompt.app.id); if (!app || app.status !== "granted") throw new ServiceError("not_found", 404);
-  await c.vault.keyApproval(app, prompt.key!.entry); c.prompts.keyPending(prompt.id);
-  const permission = `key:${prompt.key!.entry.toLowerCase()}` as const; await c.apps.grant(app.id, permission);
+  const { entry, label } = prompt.key!;
+  try { await c.vault.keyApproval(app, entry, label); }
+  catch (error) { if (error instanceof ServiceError && error.code === "not_pending") c.prompts.keyRevoked(app.id, entry); throw error; }
+  c.prompts.keyPending(prompt.id);
+  const permission = `key:${entry.toLowerCase()}` as const; await c.apps.grant(app.id, permission);
   try { c.prompts.keyGranted(prompt.id); } catch (error) { await c.apps.revoke(app.id, permission); throw error; } return { ok: true };
 }
 const mapping = (value: unknown): ImportMapping | null => {
@@ -74,7 +77,7 @@ export const routes: Route[] = [
   { method: "POST", path: "/v1/sync/quantum/signin", access: "manage", keys: "api,site", handle: c => { active(c); return c.sync.signIn(text(c.body.api, 2048), text(c.body.site, 2048)); } },
   { method: "POST", path: "/v1/sync/quantum/acceptance", access: "manage", keys: "", handle: c => { active(c); return c.sync.acceptance(c.app!.id); } },
   { method: "POST", path: "/v1/sync/quantum/acceptance/cancel", access: "manage", keys: "id", handle: c => { active(c); return c.sync.cancelAcceptance(id(c.body.id), c.app!.id); } },
-  { method: "POST", path: "/v1/sync/quantum/wait", access: "manage", keys: "id", handle: c => { active(c); return c.sync.pollQuantum(id(c.body.id), c.signal); } },
+  { method: "POST", path: "/v1/sync/quantum/wait", access: "manage", keys: "id", handle: c => { active(c); return c.sync.pollQuantum(id(c.body.id), c.app!.id, c.signal); } },
   { method: "POST", path: "/v1/sync/quantum/account", access: "manage", keys: "", handle: c => { active(c); return c.sync.quantumAccount(); } },
   { method: "POST", path: "/v1/sync/quantum/signout", access: "manage", keys: "", handle: c => { active(c); return c.sync.signOut(); } },
   { method: "POST", path: "/v1/sync/setup", access: "manage", keys: "folder|quantum", handle: c => { active(c); return c.sync.setup(syncOrigin(c)); } },
@@ -113,7 +116,13 @@ export const routes: Route[] = [
   { method: "POST", path: "/v1/chunks/remove", access: "granted", keys: "ids", handle: c => c.vault.removeChunks(c.app!, c.body.ids) },
   { method: "GET", path: "/v1/entries", access: "granted", keys: "", handle: c => c.vault.list(c.app!) },
   { method: "GET", path: "/v1/entries/get", access: "granted", keys: "", query: "id", handle: c => c.vault.get(c.app!, c.query.get("id")) },
-  { method: "POST", path: "/v1/entries", access: "granted", keys: "entry,expected", handle: c => c.vault.save(c.app!, c.body.entry, c.body.expected) },
+  { method: "POST", path: "/v1/entries", access: "granted", keys: "entry,expected", handle: async c => {
+    // A share turned off through Edit takes its approval with it, so turning it on again asks the person again.
+    const before = await c.vault.sharedWith(c.app!, c.body.entry), result = await c.vault.save(c.app!, c.body.entry, c.body.expected);
+    const after = new Set(await c.vault.sharedWith(c.app!, c.body.entry, false)), entry = (c.body.entry as { id: string }).id;
+    for (const app of before) if (!after.has(app)) { await c.apps.revoke(app, `key:${entry.toLowerCase()}`); c.prompts.keyRevoked(app, entry); }
+    return result;
+  } },
   { method: "POST", path: "/v1/entries/remove", access: "granted", keys: "expected,id", handle: c => c.vault.remove(c.app!, c.body.id, c.body.expected) },
   { method: "GET", path: "/v1/env", access: "granted", keys: "", query: "project", handle: c => { if (c.app!.id !== "nova") throw new ServiceError("not_found", 404); return c.vault.environment(c.app!, text(c.query.get("project"), 500)); } },
   { method: "POST", path: "/v1/runs", access: "run", keys: "commands,cwd,env,project", handle: c => { proposer(c); c.prompts.room(c.app!.id); const result = c.runs.submit(c.app!, c.body); c.prompts.announce(); return result; } },

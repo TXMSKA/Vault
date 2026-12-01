@@ -4,7 +4,7 @@ import type { FileHandle } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { FileVaultStore, VaultMemory, createVaultUnlock, createEnvelope, encryptJson, decryptJson, encrypt, decrypt, unlock, newEntry, KINDS, id, version, chunkIds, stateInput, sealed as sealedInput, VaultError } from "vault-core";
-import type { Entry, VaultLogger } from "vault-core";
+import type { Entry, Sealed, VaultLogger } from "vault-core";
 import type { AppView, Backup, EntryRow, EnvImportCount, ImportCount, LoginSummary } from "../../client/src/types.ts";
 import { ServiceError, object, text } from "./errors.ts";
 import { duplicateKey, MAX_ENTRIES } from "./imports.ts";
@@ -77,6 +77,7 @@ async function* backupLines(file: FileHandle) {
   if (pending.length) throw new ServiceError("invalid");
 }
 type BackupScan = { key: CryptoKey; digest: string; entries: number; chunks: number };
+type RestoreEntry = { id: string; chunks: string[]; sealed(): Promise<Sealed> };
 async function scanBackup(file: FileHandle, password: string, entry: (value: Entry, index: number) => Promise<void>, chunk: (id: string, bytes: Uint8Array<ArrayBuffer>) => Promise<void>, previous?: BackupScan): Promise<BackupScan> {
   const hash = createHash("sha256"), claims = new Set<string>(), seen = new Set<string>(); let header: { entries: number; chunks: number } | undefined, key: CryptoKey | undefined, entries = 0, chunks = 0, digest: string | undefined;
   for await (const line of backupLines(file)) {
@@ -113,6 +114,7 @@ export class Vault {
   cosmicTicket: number | null = null;
   constructor(home: string, now: () => number, idle: number, logger: VaultLogger, cosmicOrigin: string) {
     this.store = new FileVaultStore(home); this.memory = new VaultMemory(now, idle); this.auth = createVaultUnlock(this.store, { memory: this.memory, clock: now, logger }); this.now = now; this.cosmicOrigin = cosmicOrigin;
+    this.memory.onLock = () => this.importer.forget();
   }
   key(touch = true) { const ticket = this.memory.ticket(); const key = this.memory.get(ticket); if (touch) this.memory.touch(); return { key, ticket }; }
   check(ticket: number) { this.memory.get(ticket); }
@@ -132,7 +134,11 @@ export class Vault {
     let usage = this.lastRead.get(entry.id); if (!usage) { usage = new Map(); this.lastRead.set(entry.id, usage); } usage.set(app.id, new Date(this.now()).toISOString());
     return { key: fieldValue(entry, "key") };
   }
-  async keyApproval(app: AppView, entry: string) { if (!(await this.keyRows(app)).some(row => row.entry.id.toLowerCase() === entry.toLowerCase())) throw new ServiceError("not_found", 404); }
+  async keyApproval(app: AppView, entry: string, label: string) {
+    const row = (await this.keyRows(app)).find(row => row.entry.id.toLowerCase() === entry.toLowerCase());
+    if (!row) throw new ServiceError("not_found", 404);
+    if (row.entry.title !== label) throw new ServiceError("not_pending", 409);
+  }
   async keyRevoke(app: AppView, target: string, entryId: string) {
     const row = await this.get(app, entryId); if (row.entry.kind !== "apikey") throw new ServiceError("not_found", 404);
     const entry = structuredClone(row.entry); entry.fields.find(field => field.id === "apps")!.value = keyApps(entry).filter(app => app !== target).join(","); entry.updatedAt = new Date(this.now()).toISOString();
@@ -194,9 +200,14 @@ export class Vault {
     this.memory.get(ticket);
     if (selected.status === "none") throw new ServiceError("not_found", 404);
     if (selected.status === "conflict") throw new ServiceError("conflict", 409);
-    if (!this.memory.touch()) throw new ServiceError("locked", 423);
-    this.memory.get(ticket);
     return { password: selected.password };
+  }
+  /** The apps an API key entry is shared with: as stored now (`stored`), or as the given input names them. Anything that is not an API key shares with none. */
+  async sharedWith(app: AppView, input: unknown, stored = true): Promise<string[]> {
+    const entryId = id((input as Entry)?.id);
+    if (!stored) { const entry = input as Entry; return entry.kind === "apikey" ? keyApps(entry) : []; }
+    const row = (await this.rows()).find(row => row.entry.id.toLowerCase() === entryId.toLowerCase());
+    if (!row) return []; this.allowed(app, row.entry.kind); return row.entry.kind === "apikey" ? keyApps(row.entry) : [];
   }
   async save(app: AppView, input: unknown, expected: unknown) {
     // Check the stored kind before replacement validation so hidden IDs stay indistinguishable.
@@ -313,12 +324,13 @@ export class Vault {
     backupPath(path); const { key, ticket } = this.key(), file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); let staging: string | undefined;
     try {
       if (!(await file.stat()).isFile()) throw new ServiceError("invalid");
-      const existing = await this.rows(), known = new Set(existing.map(row => duplicateKey(row.entry))), ids = new Set(existing.map(row => row.entry.id.toLowerCase())), additions = new Map<number, string>(), chunks = new Map<string, string>(); let duplicates = 0;
+      const existing = await this.rows(), known = new Set(existing.map(row => duplicateKey(row.entry))), ids = new Set(existing.map(row => row.entry.id.toLowerCase())), additions = new Map<number, RestoreEntry>(), chunks = new Map<string, string>(); let duplicates = 0;
       const checked = await scanBackup(file, password, async (entry, index) => {
         this.check(ticket); this.allowed(app, entry.kind); const identity = duplicateKey(entry);
         if (known.has(identity) || ids.has(entry.id.toLowerCase())) { duplicates++; return; }
-        known.add(identity); ids.add(entry.id.toLowerCase()); additions.set(index, entry.id);
-        for (const chunk of entry.files.flatMap(file => file.chunks)) chunks.set(chunk.toLowerCase(), crypto.randomUUID());
+        known.add(identity); ids.add(entry.id.toLowerCase());
+        const claims = entry.files.flatMap(file => file.chunks).map(chunk => { const next = crypto.randomUUID(); chunks.set(chunk.toLowerCase(), next); return next; });
+        additions.set(index, { id: entry.id, chunks: claims, sealed: async () => sealedInput(JSON.parse(await readFile(join(staging!, `entry-${index}.json`), "utf8")), 220000) });
       }, async () => { this.check(ticket); });
       if (existing.length + additions.size > MAX_ENTRIES) throw new ServiceError("limited", 429);
       if (!additions.size) return { imported: 0, duplicates, skipped: 0 };
@@ -334,12 +346,8 @@ export class Vault {
         const sealed = await encrypt(key, bytes, `chunk:${next}`); this.check(ticket);
         await writeFile(join(staging!, `chunk-${next}.json`), JSON.stringify(sealed), { mode: 0o600, flag: "wx" });
       }, checked);
-      const installed: string[] = [];
-      try {
-        for (const next of chunks.values()) { this.check(ticket); const sealed = sealedInput(JSON.parse(await readFile(join(staging, `chunk-${next}.json`), "utf8")), 32784); await this.store.putChunk(next, sealed); installed.push(next); }
-        for (const [index, entryId] of additions) { const sealed = sealedInput(JSON.parse(await readFile(join(staging, `entry-${index}.json`), "utf8")), 220000); await this.save(app, await decryptJson(key, sealed, `entry:${entryId}`), 0); }
-        this.check(ticket); return { imported: additions.size, duplicates, skipped: 0 };
-      } catch (error) { for (const chunk of installed) await this.store.removeChunk(chunk).catch(() => undefined); throw error; }
+      await this.installRestore(ticket, existing, additions.values(), chunks.values(), async next => sealedInput(JSON.parse(await readFile(join(staging!, `chunk-${next}.json`), "utf8")), 32784));
+      return { imported: additions.size, duplicates, skipped: 0 };
     } finally { await file.close(); if (staging) await rm(staging, { recursive: true, force: true }); }
   }
   async export(password: string): Promise<Backup> {
@@ -353,6 +361,7 @@ export class Vault {
     return { format: "vault-backup", version: 1, envelope: backup.state, sealed };
   }
   async restore(app: AppView, value: unknown, password: string): Promise<ImportCount> {
+    const { key, ticket } = this.key();
     const backup = object(value, "envelope,format,sealed,version"); if (backup.format !== "vault-backup" || backup.version !== 1) throw new ServiceError("invalid");
     const { stateInput, sealed: sealedInput } = await import("vault-core");
     const opened = await unlock(stateInput(backup.envelope), password); opened.bytes.fill(0);
@@ -365,18 +374,41 @@ export class Vault {
     const additions: Entry[] = []; let duplicates = 0;
     for (const entry of entries) { this.allowed(app, entry.kind); const identity = duplicateKey(entry); if (known.has(identity) || ids.has(entry.id.toLowerCase())) { duplicates++; continue; } known.add(identity); ids.add(entry.id.toLowerCase()); additions.push(entry); }
     if (existing.length + additions.length > MAX_ENTRIES) throw new ServiceError("limited", 429);
-    const { key, ticket } = this.key();
-    // Restore into this vault's data key, never copy ciphertext from another envelope.
     try {
-      for (const entry of additions) {
+      this.check(ticket);
+      if (!additions.length) return { imported: 0, duplicates, skipped: 0 };
+      const source = new Map(chunks.map(chunk => [chunk.id.toLowerCase(), chunk.bytes])), installed = new Map<string, Buffer<ArrayBuffer>>();
+      const writes = additions.map(entry => {
         const changed = structuredClone(entry);
-        for (const file of changed.files) for (let i = 0; i < file.chunks.length; i++) {
-          const chunk = chunks.find(chunk => chunk.id.toLowerCase() === file.chunks[i].toLowerCase())!, next = crypto.randomUUID();
-          const sealed = await encrypt(key, Uint8Array.from(chunk.bytes), `chunk:${next}`); this.check(ticket); await this.store.putChunk(next, sealed); file.chunks[i] = next;
-        }
-        await this.save(app, changed, 0);
-      }
+        for (const file of changed.files) file.chunks = file.chunks.map(chunk => { const next = crypto.randomUUID(); installed.set(next, source.get(chunk.toLowerCase())!); return next; });
+        return { id: changed.id, chunks: changed.files.flatMap(file => file.chunks), sealed: () => encryptJson(key, changed, `entry:${changed.id}`) };
+      });
+      await this.installRestore(ticket, existing, writes, installed.keys(), next => encrypt(key, installed.get(next)!, `chunk:${next}`));
     } finally { for (const chunk of chunks) chunk.bytes.fill(0); }
-    this.check(ticket); return { imported: additions.length, duplicates, skipped: 0 };
+    return { imported: additions.length, duplicates, skipped: 0 };
+  }
+  private async installRestore(ticket: number, before: EntryRow[], entries: Iterable<RestoreEntry>, chunks: Iterable<string>, readChunk: (id: string) => Promise<Sealed>) {
+    const versions = new Map(before.map(row => [row.entry.id, row.version]));
+    try {
+      await this.store.staged(async store => {
+        const current = await store.entries(); this.check(ticket);
+        if (current.length !== versions.size || current.some(row => versions.get(row.id) !== row.version)) throw new ServiceError("conflict", 409);
+        const put: string[] = [], saved: { id: string; version: number }[] = [];
+        try {
+          for (const id of chunks) { const sealed = await readChunk(id); this.check(ticket); await store.putChunk(id, sealed); put.push(id); }
+          for (const entry of entries) {
+            const sealed = await entry.sealed(); this.check(ticket);
+            const { version } = await store.save(entry.id, sealed, 0, entry.chunks); saved.push({ id: entry.id, version });
+          }
+          this.check(ticket);
+        } catch (error) {
+          // Hold the same store lock until rollback, so no other operation can observe or edit a partial restore.
+          let rollback: unknown;
+          for (const row of saved.reverse()) await store.remove(row.id, row.version).catch(failure => { rollback ??= failure; });
+          for (const id of put) await store.removeChunk(id).catch(failure => { rollback ??= failure; });
+          throw rollback ?? error;
+        }
+      });
+    } catch (error) { const cause = (error as { cause?: unknown }).cause; throw cause instanceof ServiceError ? cause : error; }
   }
 }

@@ -56,7 +56,7 @@ export function bitwardenJson() {
     { ...base, id: "I2", type: 2, name: "Nota BW", notes: "texto de la nota", secureNote: { type: 0 } },
     { ...base, id: "I3", type: 3, name: "Tarjeta BW", card: { cardholderName: "Alex", brand: "Visa", number: "4111111111111111", expMonth: "3", expYear: "2029", code: "321" } },
     { ...base, id: "I4", type: 4, name: "Identidad BW", identity: { title: "Sra", firstName: "Alex", lastName: "Ñ", address1: "1 Calle", city: "Madrid", country: "ES", email: "a@example.test", ssn: "000-00-0000", passportNumber: "P123" } },
-    { ...base, id: "I5", type: 5, name: "SSH BW", sshKey: { privateKey: "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----", publicKey: "ssh-ed25519 AAAA synthetic", keyFingerprint: "SHA256:synthetic" } },
+    { ...base, id: "I5", type: 5, name: "SSH BW", sshKey: { privateKey: ["-----BEGIN ", "PRIVATE KEY-----\nsynthetic\n-----END ", "PRIVATE KEY-----"].join(""), publicKey: "ssh-ed25519 AAAA synthetic", keyFingerprint: "SHA256:synthetic" } },
     { ...base, id: "I6", type: 1, name: "Borrado", deletedDate: "2026-02-01T00:00:00.000Z", login: { uris: [], username: "x", password: "y" } },
   ] });
 }

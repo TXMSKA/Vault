@@ -1,6 +1,8 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { gzipSync } from "node:zlib";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -150,6 +152,16 @@ try {
   await rejects(() => run(wrongSize, mismatch), "invalid"); check.equal((await rows(wrongSize)).length, 0); check.equal(await chunksOf(wrongSize), 0);
   stage = "size caps";
   await rejects(() => run(adverse, Buffer.alloc(8 * MiB + 1, 97)), "too_large");
+  const largeText = await write(Buffer.alloc(8 * MiB + 1, 97));
+  const open = fs.promises.open; let readBytes = 0;
+  fs.promises.open = async function (path, ...args) {
+    const handle = await open.call(this, path, ...args);
+    if (path === largeText) { const read = handle.read.bind(handle); handle.read = async (...args) => { const result = await read(...args); readBytes += result.bytesRead; return result; }; }
+    return handle;
+  }; syncBuiltinESMExports();
+  try { await rejects(() => adverse.importer.preview(app, largeText, "auto", null), "too_large"); }
+  finally { fs.promises.open = open; syncBuiltinESMExports(); }
+  check.equal(readBytes <= 4, true);
   await rejects(() => run(adverse, `name,url,username,password\n${"a".repeat(32001)},b,c,d\n`), "too_large");
   throwsCode(() => parseText("chrome", header(["name", "url", "username", "password"], 10001).replace(/x,x,x,x\n/g, "n,u,s,p\n")), "too_large");
   check.equal(parseText("chrome", "name,url,username,password\n" + "n,u,s,p\n".repeat(10000)).parsed.entries.length, 10000);
@@ -202,6 +214,29 @@ try {
   r = await own.importer.commit(app, p.session, { rest: "replace", items: {} }); const merged = (await byTitle(own, "Contrato"))[0];
   check.deepEqual(merged.files.map(file => file.name), ["contract.pdf", "extra.bin"]); check.equal(merged.id, kept.id); check.deepEqual(await bytesOf(own, merged, 1), Buffer.from("more")); check.deepEqual(await bytesOf(own, merged, 0), DOCUMENT);
 
+  stage = "attachments with the same name and size";
+  {
+    const sameSize = await make("same-size");
+    const contract = bytes => zip([["export.data", JSON.stringify({ accounts: [{ vaults: [{ attrs: { name: "V" }, items: [{ categoryUuid: "006", overview: { title: "Contrato" }, details: { documentAttributes: { fileName: "contract.pdf", documentId: "Z" } } }] }] }] })], ["files/Z___contract.pdf", bytes]]);
+    await run(sameSize, contract(DOCUMENT));
+    let q = await sameSize.importer.preview(app, await write(contract(Buffer.from(DOCUMENT))), "auto", null);
+    check.deepEqual([q.same, q.conflicts.length, q.fresh], [1, 0, 0]);
+    const other = Buffer.from(DOCUMENT); other[other.length - 2] ^= 1; check.equal(other.length, DOCUMENT.length);
+    q = await sameSize.importer.preview(app, await write(contract(other)), "auto", null);
+    check.deepEqual([q.same, q.conflicts.length], [0, 1]); await sameSize.importer.cancel(q.session);
+    // Two attachments of one file with the same name and size but other contents are not the same either.
+    const pair = await sameSize.importer.preview(app, await write(zip([["export.data", JSON.stringify({ accounts: [{ vaults: [{ attrs: { name: "V" }, items: ["Twin", "Twin"].map((title, at) => ({ categoryUuid: "006", overview: { title }, details: { documentAttributes: { fileName: "t.bin", documentId: `T${at}` } } })) }] }] })], ["files/T0___t.bin", Buffer.from("aaaa")], ["files/T1___t.bin", Buffer.from("bbbb")]])), "auto", null);
+    check.deepEqual([pair.same, pair.fresh, pair.conflicts.length], [0, 1, 1]);
+  }
+  stage = "replacement is bound to the reviewed version";
+  const changedVault = await make("changed-conflict");
+  await run(changedVault, sheet("A,https://a.example,ua,pa,na"));
+  const reviewed = await changedVault.importer.preview(app, await write(sheet("A,https://a.example,ua,pb,nb")), "chrome", null);
+  const [updated] = await changedVault.rows(); updated.entry.note = "Newer edit";
+  await changedVault.save(app, updated.entry, updated.version);
+  await rejects(() => changedVault.importer.commit(app, reviewed.session, { rest: "replace", items: {} }), "conflict");
+  check.equal((await rows(changedVault))[0].note, "Newer edit");
+
   stage = "the file changes or the session ends";
   const gone = await make("session");
   const path = await write(sheet("A,https://a.example,ua,pa,na"), "changing.csv");
@@ -212,6 +247,9 @@ try {
   p = await gone.importer.preview(app, path, "chrome", null);
   for (const bad of [{ rest: "nope", items: {} }, { rest: "keep", items: { 0: "nope" } }]) await rejects(() => gone.importer.commit(app, p.session, bad), "invalid");
   gone.memory.lock(); checks++; await assert.rejects(() => gone.importer.commit(app, p.session, { rest: "keep", items: {} }), /locked/); await assert.rejects(() => gone.importer.preview(app, path, "chrome", null), /locked/);
+  check.equal(gone.importer.sessions.size, 0);
+  await gone.auth.unlock(password);
+  await rejects(() => gone.importer.commit(app, p.session, { rest: "keep", items: {} }), "not_found");
   const sibling = await make("kinds");
   const bwPath = await write(bitwardenJson()); await rejects(() => sibling.importer.preview({ ...app, kinds: ["login"] }, bwPath, "auto", null), "not_found");
 

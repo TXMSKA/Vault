@@ -31,7 +31,9 @@ function browserPage(value: string): string {
  */
 export function createSync(options: SyncOptions) {
   let signing: string | undefined, folder: string | undefined, attempt = 0;
-  let accepting: { id: string; url: string } | undefined, acceptAttempt = 0, inFront = true, wakeFront: (() => void) | undefined, pollAbort: AbortController | undefined;
+  /** Sign-ins the person cancelled: if the browser completes one anyway, its session is revoked and Vault stays signed out. */
+  const cancelled = new Set<string>();
+  let accepting: { id: string; url: string } | undefined, acceptAttempt = 0, inFront = true, blurCount = 0, wakeFront: (() => void) | undefined, pollAbort: AbortController | undefined;
   async function run<T extends object>(work: (service: Client) => Promise<T>): Promise<Result<T>> {
     const service = options.service(); if (!service) return { ok: false, code: "unavailable" };
     try { return { ok: true, ...await work(service) } as Result<T>; } catch (error) { return { ok: false, code: codeOf(error) }; }
@@ -42,12 +44,20 @@ export function createSync(options: SyncOptions) {
     status: () => run(status),
     /** Starts the service flow and opens the page it returns. A second start replaces the first. */
     acceptance: () => run(async service => {
+      const mine = ++acceptAttempt; accepting = undefined; pollAbort?.abort(); wakeFront?.();
       const started = await service.sync.quantum.acceptance();
-      let url: string;
-      try { url = browserPage(started.url); }
-      catch (error) { await service.sync.quantum.cancelAcceptance(started.id).catch(() => undefined); throw error; }
-      acceptAttempt++; accepting = { id: started.id, url }; pollAbort?.abort(); wakeFront?.();
-      await options.openUrl(url); return {};
+      try {
+        if (mine !== acceptAttempt) throw { code: "cancelled" };
+        const url = browserPage(started.url);
+        accepting = { id: started.id, url };
+        await options.openUrl(url);
+      } catch (error) {
+        if (mine === acceptAttempt) accepting = undefined;
+        await service.sync.quantum.cancelAcceptance(started.id).catch(() => undefined);
+        throw error;
+      }
+      if (mine !== acceptAttempt) throw { code: "cancelled" };
+      return {};
     }),
     /** Opens the page already started, without asking the service for another flow. */
     openAcceptance: () => run(async () => {
@@ -63,7 +73,7 @@ export function createSync(options: SyncOptions) {
       for (;;) {
         if (mine !== acceptAttempt) throw { code: "cancelled" };
         if (!inFront) { await untilFront(mine); continue; }
-        const controller = new AbortController(); pollAbort = controller;
+        const focus = blurCount, controller = new AbortController(); pollAbort = controller;
         let result: { pending: true } | { account: string };
         try { result = await service.sync.quantum.poll(id, controller.signal); }
         catch (error) {
@@ -76,15 +86,15 @@ export function createSync(options: SyncOptions) {
         if (mine !== acceptAttempt) throw { code: "cancelled" };
         if (controller.signal.aborted || !inFront || !("account" in result)) continue;
         const value = syncView(await service.sync.status());
-        if (mine !== acceptAttempt || controller.signal.aborted || !inFront) continue;
+        if (mine !== acceptAttempt || focus !== blurCount) continue;
         await options.refresh();
-        if (mine !== acceptAttempt || !inFront) continue;
+        if (mine !== acceptAttempt || focus !== blurCount) continue;
         let account: string | undefined, datasets: number | undefined;
         if (signId && signing === signId && attempt === signAttempt) {
           let loaded: { account: string; datasets: number } | undefined, failure: unknown;
           try { loaded = await service.sync.quantum.account(); } catch (error) { failure = error; }
           if (mine !== acceptAttempt) throw { code: "cancelled" };
-          if (!inFront) continue;
+          if (focus !== blurCount) continue;
           if (loaded) { if (signing === signId && attempt === signAttempt) { account = loaded.account; datasets = loaded.datasets; signing = undefined; } }
           else {
             if (signing === signId && attempt === signAttempt && codeOf(failure) !== "sync_acceptance_required") signing = undefined;
@@ -96,25 +106,36 @@ export function createSync(options: SyncOptions) {
       }
     }),
     /** Blur pauses the acceptance poll. Focus lets it read again before any earlier result counts. */
-    foreground(value: boolean) { if (inFront === value) return; inFront = value; if (value) wakeFront?.(); else pollAbort?.abort(); },
+    foreground(value: boolean) { if (inFront === value) return; inFront = value; if (value) wakeFront?.(); else { blurCount++; pollAbort?.abort(); } },
     /** Opens the sign-in page; a second call opens a fresh one and the first wait ends. */
     signIn: () => run(async service => {
       const quantum = options.quantum(); if (!quantum) throw { code: "quantum_url_required" };
-      const { url, id } = await service.sync.quantum.signIn(quantum.api, quantum.site); signing = id; attempt++;
+      const mine = ++attempt; signing = undefined;
+      const { url, id } = await service.sync.quantum.signIn(quantum.api, quantum.site);
+      if (mine !== attempt) throw { code: "cancelled" };
+      signing = id;
       await options.openUrl(url); return {};
     }),
     /** Waits for the browser; an older wait that a new sign-in replaced answers `cancelled`. */
     wait: () => run(async service => {
       const id = signing, mine = attempt; if (!id) throw { code: "not_found" };
-      let retain = false;
+      let retain = false, completed = false;
       try {
-        const { account } = await service.sync.quantum.wait(id); if (mine !== attempt) throw { code: "cancelled" };
-        try { const { datasets } = await service.sync.quantum.account(); return { account, datasets }; }
+        await service.sync.quantum.wait(id); completed = true; if (mine !== attempt) throw { code: "cancelled" };
+        try {
+          const { account, datasets } = await service.sync.quantum.account();
+          if (mine !== attempt) throw { code: "cancelled" };
+          return { account, datasets };
+        }
         catch (error) { if (mine === attempt && codeOf(error) === "sync_acceptance_required") retain = true; throw error; }
-      } catch (error) { if (mine !== attempt) throw { code: "cancelled" }; throw error; }
+      } catch (error) {
+        if (mine !== attempt) { if (completed && cancelled.delete(id)) { try { await service.sync.quantum.signOut(); } catch {} } throw { code: "cancelled" }; }
+        throw error;
+      }
       finally { if (mine === attempt && !retain) signing = undefined; }
     }),
     async cancel() {
+      if (signing) cancelled.add(signing);
       attempt++; signing = undefined;
       const id = accepting?.id; acceptAttempt++; accepting = undefined; pollAbort?.abort(); wakeFront?.();
       if (!id) return { ok: true as const };

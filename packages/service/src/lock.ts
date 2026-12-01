@@ -54,7 +54,11 @@ export async function acquireLock(home: string): Promise<() => void> {
       try {
         const fd = fs.openSync(filename, "wx", 0o600);
         try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, port, token })); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-        return () => { close(); try { if (JSON.parse(fs.readFileSync(filename, "utf8")).token === token) fs.unlinkSync(filename); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; } };
+        return () => {
+          try { if (JSON.parse(fs.readFileSync(filename, "utf8")).token === token) fs.unlinkSync(filename); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+          finally { close(); }
+        };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         let owner;

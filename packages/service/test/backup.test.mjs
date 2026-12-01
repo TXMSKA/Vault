@@ -78,6 +78,23 @@ try {
   const legacy = await smallSource.export(backupPassword); check.equal(legacy.version, 1); check.deepEqual(await legacyDestination.restore(app, legacy, backupPassword), { imported: KINDS.length, duplicates: 0, skipped: 0 }); check.deepEqual(normalized(await entries(legacyDestination)), normalized(small.entries)); check.equal(await attachmentHash(legacyDestination, (await entries(legacyDestination)).find(entry => entry.kind === "doc")), small.digest);
   const beforeDuplicateChunks = await chunkNames(legacyDestination); check.deepEqual(await legacyDestination.restoreFromFile(app, smallPath, backupPassword), { imported: 0, duplicates: KINDS.length, skipped: 0 }); check.deepEqual(await chunkNames(legacyDestination), beforeDuplicateChunks);
 
+  stage = "restore rolls back entries and chunks after a write fails";
+  const rename = fs.promises.rename, cleanAfterFailure = [];
+  for (const [name, restore] of [["file", vault => vault.restoreFromFile(app, smallPath, backupPassword)], ["legacy", vault => vault.restore(app, legacy, backupPassword)]]) {
+    const target = await make(`failed-install-${name}`), previous = newEntry("note"); previous.title = "Existing entry";
+    await target.save(app, previous, 0);
+    let saves = 0;
+    fs.promises.rename = async function (from, to) {
+      if (dirname(to) === target.store.folder && /^entry-/.test(to.slice(dirname(to).length + 1)) && ++saves === 2) throw new Error("synthetic_restore_write_failure");
+      return rename.call(this, from, to);
+    }; syncBuiltinESMExports();
+    try { await check.rejects(() => restore(target)); }
+    finally { fs.promises.rename = rename; syncBuiltinESMExports(); }
+    check.equal(saves, 2);
+    cleanAfterFailure.push((await entries(target)).map(entry => entry.id).join() === previous.id && (await chunkNames(target)).length === 0);
+  }
+  check.deepEqual(cleanAfterFailure, [true, true]);
+
   stage = "invalid files apply nothing";
   const lines = (await readFile(smallPath, "utf8")).trimEnd().split("\n"), firstChunk = KINDS.length + 1, empty = await make("invalid-destination"), badPath = name => join(scratch, `${name}.vault`);
   const mutations = [
@@ -132,7 +149,12 @@ try {
   for (let index = 0; index < 10; index++) { const entry = newEntry("doc"); entry.title = `synthetic-scale-${index}`; entry.files = [{ id: randomUUID(), name: "synthetic-scale-file", type: "application/octet-stream", size: 640, chunks: Array.from({ length: 640 }, () => randomUUID()) }]; scaleEntries.push(entry); }
   const scaleRows = []; for (const entry of scaleEntries) scaleRows.push({ id: entry.id, sealed: await encryptJson(key(scaleSource), entry, `entry:${entry.id}`), version: 1, chunks: entry.files.flatMap(file => file.chunks) });
   scaleSource.store.entries = async () => scaleRows; scaleSource.store.getChunk = async id => encrypt(key(scaleSource), Uint8Array.of(7), `chunk:${id}`);
-  scaleDestination.rows = async () => saved.map(entry => ({ entry, version: 1 })); scaleDestination.save = async (_app, entry) => { saved.push(structuredClone(entry)); return { version: 1 }; }; scaleDestination.store.putChunk = async (id, sealed) => { check.equal(stored.has(id), false); stored.set(id, sealed); return { version: 1 }; }; scaleDestination.store.removeChunk = async id => { stored.delete(id); };
+  scaleDestination.rows = async () => [];
+  scaleDestination.store.staged = operation => operation({
+    entries: async () => [],
+    save: async (id, sealed) => { saved.push(await decryptJson(key(scaleDestination), sealed, `entry:${id}`)); return { version: 1 }; },
+    putChunk: async (id, sealed) => { check.equal(stored.has(id), false); stored.set(id, sealed); return { version: 1 }; },
+  });
   const scalePath = join(scratch, "scale.vault"), scaleExport = await scaleSource.exportToFile(backupPassword, scalePath); check.equal(scaleExport.chunks, 6400); check.equal(scaleExport.entries, 10); check.deepEqual(await scaleDestination.restoreFromFile(app, scalePath, backupPassword), { imported: 10, duplicates: 0, skipped: 0 }); check.equal(stored.size, 6400); check.deepEqual(normalized(saved), normalized(scaleEntries));
   for (const entry of saved) for (const id of entry.files[0].chunks) { const bytes = await decrypt(key(scaleDestination), stored.get(id), `chunk:${id}`); check.equal(bytes.length, 1); check.equal(bytes[0], 7); bytes.fill(0); }
   console.log(`Vault backup service: ${checks} checks passed.`);

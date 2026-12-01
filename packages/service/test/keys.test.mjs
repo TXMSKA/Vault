@@ -127,6 +127,18 @@ try {
   const older = apiKey("Synthetic older"); await ui.entries.save(older, 0);
   let olderPrompt; await check.rejects(() => lyra.keys.read(older.id), error => { olderPrompt = error.prompt; return error.code === "key_approval_required"; }); check.equal(service.prompts.pending()[0].summary.entry, older.id);
   check.deepEqual(await ui.keys.revoke("lyra", older.id), { ok: true }); check.deepEqual(await lyra.prompts.wait(olderPrompt), { state: "cancelled" }); await rejects(() => ui.keys.approve(olderPrompt, password), "not_pending");
+  // Turning a share off through Edit and on again does not bring the old approval back: Lyra asks again.
+  {
+    const toggled = apiKey("Synthetic toggled"); await ui.entries.save(toggled, 0);
+    let first; await check.rejects(() => lyra.keys.read(toggled.id), error => { first = error.prompt; return error.code === "key_approval_required"; });
+    now += 31000; check.deepEqual(await ui.keys.approve(first, password), { ok: true }); check.equal((await lyra.keys.read(toggled.id)).key === firstKey, true);
+    const off = structuredClone(toggled); off.fields.find(field => field.id === "apps").value = ""; off.updatedAt = new Date(++now).toISOString(); await ui.entries.save(off, 1);
+    check.equal((await lyra.apps.self()).permissions.includes(`key:${toggled.id}`), false);
+    const again = structuredClone(off); again.fields.find(field => field.id === "apps").value = "lyra"; again.updatedAt = new Date(++now).toISOString(); await ui.entries.save(again, 2);
+    await check.rejects(() => lyra.keys.read(toggled.id), error => error.code === "key_approval_required");
+    check.equal((await lyra.apps.self()).permissions.includes(`key:${toggled.id}`), false);
+    await ui.keys.revoke("lyra", toggled.id);
+  }
   await ui.keys.revoke("lyra", original.id); await rejects(() => lyra.keys.read(original.id), "not_found"); check.equal((await ui.entries.get(original.id)).entry.fields.find(field => field.id === "apps").value, ""); check.equal((await lyra.apps.self()).permissions.includes(`key:${original.id}`), false);
   check.deepEqual(await ui.keys.revoke("nova", hidden.id), { ok: true }); check.equal((await ui.entries.get(hidden.id)).entry.fields.find(field => field.id === "apps").value, "");
 
@@ -135,6 +147,13 @@ try {
   let declined; await check.rejects(() => lyra.keys.read(declinedKey.id), error => { declined = error.prompt; return error.code === "key_approval_required"; }); await ui.prompts.dismiss(declined); check.deepEqual(await lyra.prompts.wait(declined), { state: "cancelled" }); await rejects(() => ui.keys.approve(declined, password), "not_pending");
   let expired; await check.rejects(() => lyra.keys.read(declinedKey.id), error => { expired = error.prompt; return error.code === "key_approval_required"; }); now += PROMPT_LIMITS.expiresMs; check.deepEqual(await lyra.prompts.wait(expired), { state: "expired" }); await rejects(() => cli.keys.approve(expired, password), "not_pending");
   let stale; await check.rejects(() => lyra.keys.read(declinedKey.id), error => { stale = error.prompt; return error.code === "key_approval_required"; }); await ui.entries.remove(declinedKey.id, 1); await rejects(() => ui.keys.approve(stale, password), "not_found"); check.equal((await lyra.apps.self()).permissions.includes(`key:${declinedKey.id}`), false); await ui.prompts.dismiss(stale);
+
+  stage = "approval label";
+  const renamed = apiKey("Current label");
+  await ui.entries.save(renamed, 0);
+  await service.vault.keyApproval(identity, renamed.id, renamed.title);
+  await check.rejects(() => service.vault.keyApproval(identity, renamed.id, "Previous label"), error => error instanceof ServiceError && error.code === "not_pending");
+  await ui.entries.remove(renamed.id, 1);
 
   stage = "UUIDv7 entry approval";
   const seventh = apiKey("Synthetic UUIDv7"); seventh.id = seventh.id.slice(0, 14) + "7" + seventh.id.slice(15); await ui.entries.save(seventh, 0);
@@ -156,6 +175,9 @@ try {
   const load = async (name, rows) => { const folder = join(scratch, name); await mkdir(join(folder, "secrets"), { recursive: true }); await writeFile(join(folder, "secrets", "apps.json"), JSON.stringify(rows)); const apps = new Apps(folder); await apps.load(); return apps; };
   const apps = await load("permissions", [row]); check.deepEqual(apps.list()[0].permissions, [permission]); check.deepEqual((await apps.grant("lyra", permission)).permissions, [permission]);
   check.deepEqual((await apps.revoke("lyra", permission)).permissions, []); check.deepEqual((await apps.grant("lyra", permission)).permissions, [permission]);
+  const unregistered = await load("permissions-unregistered", []);
+  await unregistered.revoke("lyra", permission);
+  check.deepEqual(unregistered.list(), []);
   await check.rejects(() => apps.grant("lyra", "import"), error => error.code === "forbidden"); await check.rejects(() => apps.grant("lyra", "key:invalid"), error => error.code === "forbidden");
   const cap = Array.from({ length: 4096 }, () => `key:${randomUUID()}`), full = await load("permissions-cap", [{ ...row, app: { ...lyraApp, permissions: cap } }]); check.equal(full.list()[0].permissions.length, 4096);
   await check.rejects(() => full.grant("lyra", `key:${randomUUID()}`), error => error.code === "limited"); check.equal(full.list()[0].permissions.length, 4096);
