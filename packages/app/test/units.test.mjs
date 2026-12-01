@@ -1,5 +1,6 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
+import { loadListWidth } from "../dist/main/list-width.js";
 import { mkdtemp, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -24,6 +25,18 @@ const scratch = await mkdtemp(join(resolve(tmpdir()), "app-units-"));
 const uuid = "0f8fad5b-d9cb-469f-a165-70867728950e", other = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const password = "synthetic-long-password-1", short = "too short";
 try {
+  const layoutFolder = join(scratch, "layout");
+  const layout = await loadListWidth(layoutFolder);
+  check.equal(layout.get(), 300);
+  await Promise.all([layout.save(420), layout.save(336)]);
+  check.equal((await loadListWidth(layoutFolder)).get(), 336);
+  for (const invalid of ["junk", "42", "null", '"300"']) {
+    await writeFile(join(layoutFolder, "list-width.json"), invalid);
+    check.equal((await loadListWidth(layoutFolder)).get(), 300);
+  }
+  check.equal(accepts("setListWidth", { width: 240 }), true);
+  for (const width of [239, null, 300.5, "300", Infinity]) check.equal(accepts("setListWidth", { width }), false);
+  check.equal(accepts("setListWidth", { width: 300, extra: true }), false);
   for (const call of ["entryAttach", "entryDiscard"]) { check.equal(accepts(call, undefined), true); check.equal(accepts(call, {}), false); }
   check.equal(accepts("entryAttachDropped", { path: "C:\\synthetic.keystore" }), true);
   for (const path of ["", "x".repeat(4097), "x\0y", 1]) check.equal(accepts("entryAttachDropped", { path }), false);
@@ -34,7 +47,7 @@ try {
   for (const files of [[], [other], Array(50).fill(other)]) check.equal(accepts("entrySave", { entry: { ...document, files }, expected: 0 }), true);
   for (const files of [null, "x", ["x"], Array(51).fill(other)]) check.equal(accepts("entrySave", { entry: { ...document, files }, expected: 0 }), false);
   // ---- the bridge's arguments: exactly the keys of the call, each one within its cap -------------------------------------------------------
-  const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowImport", "allowImportWithHello", "dismissPrompt", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "close", "syncStatus", "syncSignIn", "syncWait", "syncCancel", "syncChooseFolder", "syncSetup", "syncJoin", "syncMove", "syncNow", "syncLeave", "syncSignOut", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage"];
+  const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowImport", "allowImportWithHello", "dismissPrompt", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCopySelection", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "close", "syncStatus", "syncSignIn", "syncWait", "syncCancel", "syncChooseFolder", "syncSetup", "syncJoin", "syncMove", "syncNow", "syncLeave", "syncSignOut", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage"];
   const preload = await readFile(new URL("../dist/preload/preload.cjs", import.meta.url), "utf8");
   let exposed, filePath = "", invoked = [];
   const dropped = {};
@@ -208,6 +221,10 @@ try {
   // Both languages say the same things, impersonally; Spanish has no voseo or tuteo.
   // The acceptance wait body is the owner's sentence, so that one string addresses the person.
   check.deepEqual(Object.keys(en).sort(), Object.keys(es).sort());
+  // An option is named, not explained: no line under a choice, a menu entry or a setting that only says again what its name says. What stays gives a fact.
+  for (const name of ["createChoiceLine", "restoreChoiceLine", "joinChoiceLine", "kindLine", "menuSettingsLine", "menuTipsLine", "importMenuLine", "importSettingLine", "idleLine", "lastAppLine", "languageLine", "themeLine"]) { check.equal(name in en, false, name); check.equal(name in es, false, name); }
+  check.equal(en.viaAccountLine, "Needs a Cosmic plan that includes Vault sync."); check.equal(en.viaFolderLine, "Vault writes only its own encrypted files there.");
+  check.equal(es.viaAccountLine, "Requiere un plan de Cosmic que incluya la sincronización de Vault."); check.equal(es.viaFolderLine, "Vault solo escribe en ella sus propios archivos cifrados.");
   for (const name of Object.keys(en)) check.equal(typeof en[name], typeof es[name], name);
   const strings = dictionary => Object.entries(dictionary).flatMap(([name, value]) => typeof value === "string" ? [[name, value]] : [[name, value("Claude Code", 2)], [name, value("sprout", 1)], [name, value(1)], [name, value("a", "b")]]);
   for (const [name, text] of strings(es)) {
@@ -241,4 +258,10 @@ try {
   check.equal(es.thisComputer, "Este dispositivo"); check.equal(es.otherComputer, "Otro dispositivo"); check.equal(es.computers, "Dispositivos");
   check.equal(es.problemAcceptance.endsWith("este dispositivo."), true); check.equal(en.problemAcceptance.endsWith("this computer."), true);
   for (const [, text] of strings(es)) check.equal(/\bcomputadoras?\b|\bequipos?\b/i.test(text), false);
+  // Every control that answers a hover also answers a press, and a dialog box that only holds the focus draws no ring of its own.
+  {
+    const css = await readFile(new URL("../src/renderer/app.css", import.meta.url), "utf8");
+    for (const selector of [".btn:active", ".btn.primary:active", ".ib:active", ".tool:active", ".wc:active", ".add:active", ".erow:active", ".filter:active", ".menu-item:active", ".toast-action:active", ".small:active", ".dropzone:active", ".select:active", ".toggle:active"]) check.ok(css.includes(selector), selector);
+    check.match(css, /\.dialog:focus-visible \{ outline: none; \}/);
+  }
 } finally { await rm(scratch, { recursive: true, force: true }); }

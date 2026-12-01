@@ -24,9 +24,10 @@ let checks = 0;
 let skipped = 0;
 const locked = [];
 
-function git(cwd, args) {
-  const result = spawnSync("git", ["-c", "core.autocrlf=false", ...args], { cwd, env, encoding: "utf8", windowsHide: true });
+function git(cwd, args, input) {
+  const result = spawnSync("git", ["-c", "core.autocrlf=false", ...args], { cwd, env, input, encoding: "utf8", windowsHide: true });
   if (result.status !== 0) throw new Error(`git ${args[0]} failed`);
+  return result.stdout;
 }
 function init(name) {
   const dir = join(scratch, name);
@@ -40,18 +41,18 @@ function write(dir, path, contents) {
   writeFileSync(full, contents);
 }
 function commit(dir, message) { git(dir, ["add", "-A"]); git(dir, ["commit", "-m", message]); }
-function scan(cwd) { return spawnSync(process.execPath, [scanner], { cwd, env, encoding: "utf8", windowsHide: true }); }
+function scan(cwd, script = scanner) { return spawnSync(process.execPath, [script], { cwd, env, encoding: "utf8", windowsHide: true }); }
 function linesOf(result) { return result.stdout.split(/\n/).filter(Boolean); }
 
-function expectClean(cwd) {
-  const result = scan(cwd);
+function expectClean(cwd, script) {
+  const result = scan(cwd, script);
   if (result.status !== 0) throw new Error(`expected a clean scan, got ${result.status}`);
   checks++;
   if (result.stdout || result.stderr) throw new Error("a clean scan wrote output");
   checks++;
 }
-function expectFinding(cwd, token, rule, pathPart) {
-  const result = scan(cwd);
+function expectFinding(cwd, token, rule, pathPart, script) {
+  const result = scan(cwd, script);
   if (result.status !== 1) throw new Error(`expected a finding for ${rule}, got ${result.status}`);
   checks++;
   if (`${result.stdout}${result.stderr}`.includes(token)) throw new Error(`scanner output contained fixture bytes for ${rule}`);
@@ -106,6 +107,40 @@ try {
   expectFinding(shapes, npmToken, "private-api-token", "npm.txt");
   expectFinding(shapes, gitlab, "private-api-token", "gitlab.txt");
   expectFinding(shapes, pem, "pem-private-key", "key.pem");
+
+  // The one allowed history blob is exact: the same path with other content, or the same content elsewhere, is still a finding.
+  const allowed = init("allowed");
+  write(allowed, "packages/service/test/import-fixtures.mjs", `${pem}
+synthetic
+`);
+  commit(allowed, "same path, other content");
+  expectFinding(allowed, pem, "pem-private-key", "packages/service/test/import-fixtures.mjs");
+
+  const fixturePath = "packages/service/test/import-fixtures.mjs", fixtureOid = "57321ee921989a5ffd96b616d8fa3618b150e3a6";
+  const fixtureHistory = init("fixture-history");
+  const blob = git(fixtureHistory, ["hash-object", "-w", "--stdin"], `${pem}\nsynthetic\n`).trim();
+  // Exercise the exception with a synthetic blob even in checkouts without the original history.
+  const fixtureScanner = join(scratch, "fixture-scan.mjs");
+  writeFileSync(fixtureScanner, readFileSync(scanner, "utf8").replace(fixtureOid, blob));
+  git(fixtureHistory, ["update-index", "--index-info"], `100644 ${blob}\t${fixturePath}\n`);
+  const baseTree = git(fixtureHistory, ["write-tree"]).trim();
+  const base = git(fixtureHistory, ["commit-tree", baseTree, "-m", "fixture"]).trim();
+  git(fixtureHistory, ["update-ref", "refs/heads/master", base]);
+  expectClean(fixtureHistory, fixtureScanner);
+  git(fixtureHistory, ["update-index", "--index-info"], `100644 ${blob}\tzz-copy.txt\n`);
+  const copyTree = git(fixtureHistory, ["write-tree"]).trim();
+  const copied = git(fixtureHistory, ["commit-tree", copyTree, "-p", base, "-m", "copy of fixture"]).trim();
+  git(fixtureHistory, ["update-ref", "refs/heads/master", copied]);
+  expectFinding(fixtureHistory, pem, "pem-private-key", `${blob}:zz-copy.txt`, fixtureScanner);
+
+  const replaced = init("replaced");
+  const original = git(replaced, ["hash-object", "-w", "--stdin"], `${pem}\n`).trim();
+  const substitute = git(replaced, ["hash-object", "-w", "--stdin"], "plain text\n").trim();
+  const originalTree = git(replaced, ["mktree"], `100644 blob ${original}\tremoved.pem\n`).trim();
+  const originalCommit = git(replaced, ["commit-tree", originalTree, "-m", "synthetic history"]).trim();
+  git(replaced, ["update-ref", "refs/heads/master", originalCommit]);
+  git(replaced, ["update-ref", `refs/replace/${original}`, substitute]);
+  expectFinding(replaced, pem, "pem-private-key", `${original}:removed.pem`);
 
   const history = init("history");
   write(history, "leaked.txt", `${github}\n`);

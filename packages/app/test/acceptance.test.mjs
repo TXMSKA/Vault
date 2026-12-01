@@ -199,7 +199,7 @@ try {
   assert.equal(reads, 2);
 
   stage = "join-count-lifecycle";
-  for (const mode of ["blur", "cancel"]) {
+  for (const mode of ["blur", "refocus", "cancel"]) {
     const releases = []; let loads = 0, polls = 0;
     const held2 = {
       ...quantum,
@@ -212,12 +212,74 @@ try {
     assert.equal((await m.acceptance()).ok, true);
     let settled; const pending = m.acceptanceWait().then(value => { settled = value; return value; });
     await new Promise(r => setTimeout(r, 5)); assert.equal(releases.length, 2);
-    if (mode === "blur") m.foreground(false); else await m.cancel();
+    if (mode === "cancel") await m.cancel();
+    else { m.foreground(false); if (mode === "refocus") m.foreground(true); }
     releases[1](); await new Promise(r => setTimeout(r, 10));
     if (mode === "cancel") { assert.equal(settled?.ok, false); assert.equal(settled.code, "cancelled"); continue; }
     assert.equal(settled, undefined);
     m.foreground(true); await new Promise(r => setTimeout(r, 5)); releases[2]?.();
     const done = await pending; assert.equal(done.ok, true); assert.equal(done.datasets, 1); assert.equal(polls, 2);
+  }
+
+  stage = "sign-in account cancelled during reload";
+  {
+    const accountRead = Promise.withResolvers(), entered = Promise.withResolvers();
+    const delayed = { ...quantum, account: () => { entered.resolve(); return accountRead.promise; } };
+    const m = createSync({ service: () => ({ sync: { quantum: delayed } }), quantum: () => ({ api: "https://api.example.invalid", site: "https://accounts.example.invalid" }), openUrl: async () => {}, chooseFolder: async () => undefined, refresh: async () => {} });
+    assert.equal((await m.signIn()).ok, true);
+    const waiting = m.wait();
+    await entered.promise;
+    assert.equal((await m.cancel()).ok, true);
+    accountRead.resolve({ account: "qa@example.invalid", datasets: 1 });
+    assert.equal((await waiting).code, "cancelled");
+  }
+
+  stage = "sign-in cancelled while the browser completes it";
+  {
+    const make = quantum => createSync({ service: () => ({ sync: { quantum } }), quantum: () => ({ api: "https://api.example.invalid", site: "https://accounts.example.invalid" }), openUrl: async () => {}, chooseFolder: async () => undefined, refresh: async () => {} });
+    const later = () => new Promise(done => setTimeout(done, 15));
+    // The browser finishes after Cancel: the session is revoked, once, and the wait answers cancelled.
+    {
+      const browser = Promise.withResolvers(), revoked = []; let account = 0;
+      const q = { ...quantum, wait: () => browser.promise, account: async () => { account++; return { account: "qa@example.invalid", datasets: 1 }; }, signOut: async () => { revoked.push("out"); return { ok: true }; } };
+      const m = make(q); assert.equal((await m.signIn()).ok, true);
+      const waiting = m.wait(); await later(); assert.equal((await m.cancel()).ok, true); assert.deepEqual(revoked, []);
+      browser.resolve({ account: "qa@example.invalid" }); assert.equal((await waiting).code, "cancelled"); await later();
+      assert.deepEqual(revoked, ["out"]); assert.equal(account, 0);
+    }
+    // The browser had finished and Vault was reading the account when Cancel came.
+    {
+      const read = Promise.withResolvers(), entered = Promise.withResolvers(), revoked = [];
+      const q = { ...quantum, wait: async () => ({ account: "qa@example.invalid" }), account: () => { entered.resolve(); return read.promise; }, signOut: async () => { revoked.push("out"); return { ok: true }; } };
+      const m = make(q); assert.equal((await m.signIn()).ok, true);
+      const waiting = m.wait(); await entered.promise; assert.equal((await m.cancel()).ok, true);
+      read.resolve({ account: "qa@example.invalid", datasets: 1 }); assert.equal((await waiting).code, "cancelled"); await later();
+      assert.deepEqual(revoked, ["out"]);
+    }
+    // A sign-in that completed before Cancel, and a Cancel with no sign-in, revoke nothing; a replaced sign-in does not revoke the new one.
+    {
+      const revoked = [], q = { ...quantum, wait: async () => ({ account: "qa@example.invalid" }), account: async () => ({ account: "qa@example.invalid", datasets: 1 }), signOut: async () => { revoked.push("out"); return { ok: true }; } };
+      const m = make(q); assert.equal((await m.signIn()).ok, true); assert.equal((await m.wait()).ok, true); assert.equal((await m.cancel()).ok, true); await later();
+      const n = make(q); assert.equal((await n.cancel()).ok, true); await later();
+      const browser = Promise.withResolvers(), r = make({ ...q, wait: () => browser.promise });
+      assert.equal((await r.signIn()).ok, true); const old = r.wait(); await later(); assert.equal((await r.signIn()).ok, true); browser.resolve({ account: "qa@example.invalid" }); assert.equal((await old).code, "cancelled"); await later();
+      assert.deepEqual(revoked, []);
+    }
+  }
+
+  stage = "acceptance cancelled during start";
+  {
+    const start = Promise.withResolvers(), entered = Promise.withResolvers(), cancelled = [];
+    let openings = 0;
+    const delayed = { ...quantum, acceptance: () => { entered.resolve(); return start.promise; }, cancelAcceptance: async id => { cancelled.push(id); } };
+    const m = createSync({ service: () => ({ sync: { quantum: delayed } }), quantum: () => undefined, openUrl: async () => { openings++; }, chooseFolder: async () => undefined, refresh: async () => {} });
+    const opening = m.acceptance();
+    await entered.promise;
+    assert.equal((await m.cancel()).ok, true);
+    start.resolve({ url: "https://accounts.example.invalid/", id: "flow-cancelled" });
+    assert.equal((await opening).code, "cancelled");
+    assert.equal(openings, 0);
+    assert.equal(cancelled.includes("flow-cancelled"), true);
   }
 } catch (error) {
   console.error(`Vault app acceptance failed at ${stage}: assertion.`);

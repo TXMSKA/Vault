@@ -17,7 +17,13 @@ const RULES = [
   { id: "pem-private-key", source: ["-----", "BEGIN ", "(?:RSA |OPENSSH |EC |DSA |ENCRYPTED |PGP )?", "PRIVATE KEY", "(?: BLOCK)?", "-----"].join("") },
 ];
 
-const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+// A blob is allowed only by rule, exact content id and path. The Bitwarden import fixture once held a placeholder key block, which is in history for good;
+// the file now builds that block from pieces. Any other content at that path, or the same content elsewhere, is still reported.
+const ALLOWED = [{ rule: "pem-private-key", oid: "57321ee921989a5ffd96b616d8fa3618b150e3a6", path: "packages/service/test/import-fixtures.mjs" }];
+const allowed = (rule, oid, path) => ALLOWED.some(item => item.rule === rule && item.oid === oid && item.path === path);
+
+// The allowlist identifies the stored blob, so Git replacement refs must never change the bytes being scanned.
+const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" };
 for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"]) delete env[name];
 const findings = [], seen = new Set();
 const fail = () => { console.error("scan-secrets: the repository could not be read."); process.exit(2); };
@@ -70,16 +76,16 @@ function blobOid(buffer, algo) {
   return hash.digest("hex");
 }
 
-function locationsFor(oid, entry) {
+function locationsFor(oid, entry, rule) {
   const locations = [];
-  for (const path of entry?.paths ?? []) if (path) locations.push(`${oid}:${path}`);
+  for (const path of entry?.paths ?? []) if (path && !allowed(rule, oid, path)) locations.push(`${oid}:${path}`);
   for (const path of entry?.worktree ?? []) locations.push(`worktree:${path}`);
-  if (!locations.length) locations.push(oid);
+  if (!locations.length && !(entry?.paths?.size || entry?.worktree?.length)) locations.push(oid);
   return locations;
 }
 
 function record(matched, locations) {
-  for (const rule of matched) for (const location of locations) add(rule, location);
+  for (const rule of matched) for (const location of typeof locations === "function" ? locations(rule) : locations) add(rule, location);
 }
 
 // One cat-file process reads every blob. The extra newline after each object is git's framing, not content.
@@ -172,6 +178,13 @@ async function main() {
     }
   }
 
+  // rev-list names each blob once, even when it occurs at several historical paths.
+  for (const { oid, path } of ALLOWED) {
+    if (!blobs.get(oid)?.paths.has(path)) continue;
+    const paths = gitIn(root, ["log", "--all", "--full-history", "-m", "--name-only", "-z", "--no-renames", "--format=", `--find-object=${oid}`]);
+    for (const name of paths.toString("utf8").split("\0")) if (name) remember(oid, name);
+  }
+
   const listed = gitIn(root, ["ls-files", "-z", "-c", "-o", "--exclude-standard"]);
   const extras = new Map();
   for (const path of listed.toString("utf8").split("\0")) {
@@ -201,8 +214,8 @@ async function main() {
   }
 
   const oids = [...blobs.keys()];
-  await readBlobs(root, oids, state => { if (!state.binary) record(state.matched, locationsFor(state.oid, blobs.get(state.oid))); });
-  for (const [oid, extra] of extras) record(extra.matched, locationsFor(oid, { worktree: extra.worktree }));
+  await readBlobs(root, oids, state => { if (!state.binary) record(state.matched, rule => locationsFor(state.oid, blobs.get(state.oid), rule)); });
+  for (const [oid, extra] of extras) record(extra.matched, rule => locationsFor(oid, { worktree: extra.worktree }, rule));
 
   findings.sort((a, b) => a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : a.location < b.location ? -1 : a.location > b.location ? 1 : 0);
   if (findings.length) { process.stdout.write(findings.map(item => `${item.rule} ${item.location}\n`).join("")); process.exit(1); }

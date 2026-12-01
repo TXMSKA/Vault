@@ -31,10 +31,14 @@ const { pathToFileURL } = require("node:url");
 const root = path.resolve(__dirname, "..", "..", "..");
 delete process.env.ELECTRON_RUN_AS_NODE;
 require(path.join(root, "test", "guard.mjs"));
-const scratch = fs.mkdtempSync(path.join(path.resolve(tmpdir()), "app-smoke-")), home = path.join(scratch, "home"), screens = path.join(root, "build", "screens");
+for (const old of (() => { try { return fs.readdirSync(path.resolve(tmpdir())); } catch { return []; } })()) if (old.startsWith("app-smoke-")) { const full = path.join(path.resolve(tmpdir()), old); try { if (Date.now() - fs.statSync(full).mtimeMs > 3600000) fs.rmSync(full, { recursive: true, force: true }); } catch {} }
+const scratch = fs.mkdtempSync(path.join(path.resolve(tmpdir()), "app-smoke-")), screens = path.join(root, "build", "screens");
+const responsiveChild = process.send && ["responsive", "responsive-relaunch", "polish-run"].includes(process.env.VAULT_SMOKE);
+const profile = process.env.VAULT_SMOKE_PROFILE;
+if (responsiveChild) assert.match(profile, /^app-smoke-[a-z0-9]{6}$/i);
+const home = responsiveChild ? path.join(tmpdir(), profile, process.env.VAULT_SMOKE === "polish-run" ? `polish-home-${process.env.VAULT_SMOKE_LANG}` : "responsive-home") : path.join(scratch, "home");
 process.env.VAULT_HOME = home;
 fs.mkdirSync(screens, { recursive: true });
-for (const name of fs.readdirSync(screens)) if (name.endsWith(".png") || name.endsWith(".pdf")) fs.rmSync(path.join(screens, name));
 const wait = ms => new Promise(done => setTimeout(done, ms));
 let checks = 0, shots = 0, step = "start"; const phases = [], started = Date.now();
 const check = Object.fromEntries(["equal", "notEqual", "deepEqual", "match", "doesNotMatch", "ok"].map(name => [name, (...args) => { checks++; return assert[name](...args); }]));
@@ -132,6 +136,10 @@ const gone = part => poll(`"${part}" to go`, async () => !(await text()).include
 const click = (label, scope = "document") => poll(`the button "${label}"`, () => evaluate(`(() => {
   const buttons = [...${scope}.querySelectorAll("button")].filter(item => item.textContent.trim() === ${JSON.stringify(label)} || item.getAttribute("aria-label") === ${JSON.stringify(label)});
   const button = buttons.find(item => !item.disabled); if (!button) return false; button.click(); return true; })()`));
+// A field row is itself the copy target (no copy button): it is found by its role and name and clicked on its label, away from its buttons.
+const copyRow = label => poll(`the row "${label}"`, () => evaluate(`(() => {
+  const row = [...document.querySelectorAll('.frow[role="button"]')].find(item => item.getAttribute("aria-label") === ${JSON.stringify(label)});
+  if (!row) return false; row.querySelector(".label").click(); return true; })()`));
 const type = (name, value, scope = "document") => poll(`the field ${name}`, () => evaluate(`(() => {
   const input = ${scope}.querySelector('input[name="${name}"]'); if (!input) return false; input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`));
 const dialog = 'document.querySelector(".dialog")';
@@ -139,9 +147,62 @@ const frame = () => evaluate("new Promise(done => requestAnimationFrame(() => re
 const capture = async name => {
   await frame(); await wait(120);
   const image = await page().capturePage(); fs.writeFileSync(path.join(screens, `${name}.png`), image.toPNG()); shots++;
-  check.ok(image.getSize().width >= 920 && image.getSize().height >= 640, `${name} is the size of the window`);
+  const [width, height] = running.window.getContentSize();
+  plain(`${name}: screenshot dimensions`, image.getSize(), { width, height });
 };
 const theme = value => evaluate(`document.documentElement.dataset.theme = ${JSON.stringify(value)}`);
+const sizeWindow = async (width, height) => {
+  const win = running.window, { screen } = require("electron"), primary = screen.getPrimaryDisplay();
+  const other = screen.getAllDisplays().find(display => display.id !== primary.id);
+  if (other) {
+    const area = other.bounds;
+    win.setPosition(area.x + Math.max(0, Math.floor((area.width - width) / 2)), area.y + Math.max(0, Math.floor((area.height - height) / 2)));
+  }
+  win.setContentSize(width, height);
+  await poll(`the viewport at ${width}x${height}`, async () => (await evaluate("innerWidth + 'x' + innerHeight")) === `${width}x${height}`);
+  if (other) plain("the secondary display", screen.getDisplayMatching(win.getBounds()).id, other.id);
+  await frame();
+};
+// Scroll each control into reach, including the last row of a long list. Restore the scrollers before taking the picture.
+const faultsAt = () => evaluate(`(() => {
+    const failures = [], saved = [];
+    const parts = ${LAYER}, elements = parts.flatMap(part => [part, ...part.querySelectorAll("*")]);
+    for (const node of elements) {
+      if (!node.getClientRects().length || node.closest("[inert]") || !(node instanceof HTMLElement)) continue;
+      if (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth) saved.push([node, node.scrollLeft, node.scrollTop]);
+      const horizontal = getComputedStyle(node).overflowX;
+      if ((node === document.body || ["auto", "scroll"].includes(horizontal)) && !node.matches("input, textarea") && node.scrollWidth > node.clientWidth + 1)
+        failures.push((node.className || node.id || node.tagName) + " scrolls sideways " + (node.scrollWidth - node.clientWidth) + (${process.env.VAULT_DEBUG_WIDE ? "true" : "false"} ? " <- " + [...node.querySelectorAll("*")].filter(c => c.getBoundingClientRect().right > node.getBoundingClientRect().right + 1).slice(0, 4).map(c => c.tagName + "." + c.className + ":" + Math.round(c.getBoundingClientRect().right)).join(",") : ""));
+    }
+    if (document.documentElement.scrollWidth > innerWidth) failures.push("document wider than window");
+    const controls = elements.filter(node => node.matches('button,input,select,textarea,[role="button"],[role="separator"],a[href]') && node.getClientRects().length && !node.closest("[inert]") && getComputedStyle(node).visibility !== "hidden");
+    for (const control of controls) {
+      const node = control.matches(".sr") ? control.closest("label") ?? control : control;
+      node.scrollIntoView({block:"nearest", inline:"nearest", behavior:"instant"});
+      const box = node.getBoundingClientRect();
+      let left = 0, right = innerWidth, top = 0, bottom = innerHeight;
+      for (let outer = node.parentElement; outer; outer = outer.parentElement) {
+        const rect = outer.getBoundingClientRect(), style = getComputedStyle(outer);
+        if (style.overflowX !== "visible") { left = Math.max(left, rect.left + outer.clientLeft); right = Math.min(right, rect.left + outer.clientLeft + outer.clientWidth); }
+        if (style.overflowY !== "visible") { top = Math.max(top, rect.top + outer.clientTop); bottom = Math.min(bottom, rect.top + outer.clientTop + outer.clientHeight); }
+      }
+      if (box.left < left - 1 || box.right > right + 1 || box.top < top - 1 || box.bottom > bottom + 1)
+        failures.push((node.getAttribute("aria-label") || node.textContent.trim() || node.name || node.className).slice(0, 36) + " clipped " + [box.x,box.y,box.width,box.height,left,top,right,bottom].map(Math.round));
+    }
+    for (const [node, x, y] of saved) { node.scrollTop = y; node.scrollLeft = x; }
+    return failures;
+  })()`);
+const fits = async name => plain(`${name}: overflowing containers and clipped controls`, await faultsAt(), []);
+const minimumScreens = new Map([["welcome", "welcome"], ["settings", "settings"], ["edit", "edit"], ["close-warning", "dialog"], ["sync-choose", "sync"], ["import-start", "import"]]);
+async function minimumScreen(name) {
+  const [width, height] = running.window.getContentSize();
+  await sizeWindow(360, 336);
+  try {
+    await fits(name);
+    const shot = minimumScreens.get(name);
+    if (shot) await capture(`resp-360x336-en-dark-${shot}`);
+  } finally { await sizeWindow(width, height); }
+}
 const setting = async patch => {
   settings = { ...settings, ...patch }; await manager.settings.set(settings); await running.link.refresh(true);
   if (patch.theme) await poll(`theme ${patch.theme}`, async () => (await evaluate("document.documentElement.dataset.theme")) === patch.theme);
@@ -152,6 +213,7 @@ const setting = async patch => {
  * to spare the app's 240 calls a minute, which the many screens of this check would otherwise use up.
  */
 const shoot = async (name, quiet = true) => {
+  if (/^(welcome|create|restore|locked|recovery-key|close-warning|hello-password|edit|settings|import-|sync-|join-)/.test(name)) await minimumScreen(name);
   for (const mode of ["dark", "light"]) { if (quiet) await theme(mode); else await setting({ theme: mode }); await capture(`${name}-${mode}`); }
   if (quiet) await theme("dark"); else await setting({ theme: "dark" });
 };
@@ -192,7 +254,7 @@ const rowBounds = () => evaluate(`(() => {
 // The same row must keep the board's gutters, 14 px on both sides with 8 px between the field and the 36 px button, however it is used.
 const expectRow = async (state, extra = {}) => {
   const now = await rowBounds();
-  plain(`${state}: the row`, { left: now.left, gap: now.gap, right: now.right, add: now.add, height: now.search[1], aligned: now.aligned, spill: now.spill, reach: now.reach }, { left: 14, gap: 8, right: 14, add: [36, 36], height: 36, aligned: 0, spill: 0, reach: true });
+  plain(`${state}: the row`, { left: now.left, gap: now.gap, right: now.right, add: now.add, height: now.search[1], aligned: now.aligned, spill: now.spill, reach: now.reach }, { left: 16, gap: 8, right: 16, add: [36, 36], height: 36, aligned: 0, spill: 0, reach: true });
   check.ok(now.input >= 120, `${state}: the field keeps ${now.input} px to type in`);
   if (now.clear) check.ok(now.clear.inside >= 0 && now.clear.apart >= 0, `${state}: Clear sits inside the field (${JSON.stringify(now.clear)})`);
   for (const [name, value] of Object.entries(extra)) plain(`${state}: ${name}`, now[name], value);
@@ -231,7 +293,8 @@ const passes = async (name, language) => {
   const labels = await evaluate(`(() => {
     const parts = ${LAYER};
     const known = node => node.type === "radio" ? "radio:" + node.name : (node.getAttribute("aria-label") || node.closest("label")?.textContent.trim() || node.textContent.trim() || node.name || node.tagName).slice(0, 40);
-    const look = node => [node, node.nextElementSibling, node.closest(".choice, .input, .search")].map(part => { if (!part) return ""; const style = getComputedStyle(part); return style.outlineStyle + style.outlineWidth + style.boxShadow; }).join("|");
+    const look = node => [node, node.nextElementSibling, node.closest(".choice, .input, .search")].map(part => { if (!part) return ""; const style = getComputedStyle(part); return style.outlineStyle + style.outlineWidth + style.boxShadow; }).join("|")
+      + (node.matches('[role="separator"]') ? getComputedStyle(node, "::after").backgroundColor : "");
     const controls = parts.flatMap(part => [...part.querySelectorAll("button, input, select, textarea, a[href], [tabindex]")]).filter(node =>
       !node.disabled && node.tabIndex >= 0 && node.type !== "hidden" && !node.closest("[inert]") && node.getClientRects().length && getComputedStyle(node).visibility !== "hidden");
     window.__pass = { known, look, rest: new Map(controls.map(node => [known(node), look(node)])) };
@@ -245,7 +308,8 @@ const passes = async (name, language) => {
       // The ring is drawn on the control, the box beside it or the field around it, and the whole of it has to be inside the window, outline and offset included.
       const drawn = [node, node.nextElementSibling, node.closest(".choice, .input, .search")].find(part => { if (!part) return false; const style = getComputedStyle(part); return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 || style.boxShadow !== "none"; });
       const style = drawn ? getComputedStyle(drawn) : null, spread = style && style.outlineStyle !== "none" ? Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)) : 0;
-      const box = (drawn ?? node.closest(".checkbox, .choice") ?? node).getBoundingClientRect(), ring = Boolean(drawn) && look(node) !== rest.get(known(node));
+      const separatorLine = node.matches('[role="separator"]') && getComputedStyle(node, "::after").backgroundColor !== "rgba(0, 0, 0, 0)";
+      const box = (drawn ?? node.closest(".checkbox, .choice") ?? node).getBoundingClientRect(), ring = (Boolean(drawn) || separatorLine) && look(node) !== rest.get(known(node));
       const seen = { left: box.left - spread, top: box.top - spread, right: box.right + spread, bottom: box.bottom + spread };
       return { label: known(node), held: parts.some(part => part.contains(node)),
         ring, seen: [seen.left, seen.top, seen.right, seen.bottom].map(Math.round).join(","), inside: seen.left >= 0 && seen.top >= 0 && seen.right <= innerWidth && seen.bottom <= innerHeight };
@@ -395,7 +459,7 @@ async function importSection(core) {
     for (const [title, site, user, secret] of [["Zafiro A", "https://a.import.example", "ua", "pa-old"], ["Zafiro B", "https://b.import.example", "ub", "pb-old"], ["Zafiro C", "https://c.import.example", "uc", "pc"]]) await manager.entries.save(vaultLogin(title, site, user, secret), 0);
     saved.importFile = path.join(scratch, `import-${language}.csv`);
     fs.writeFileSync(saved.importFile, sheet([["Zafiro A", "https://a.import.example", "ua", "pa-new"], ["Zafiro B", "https://b.import.example", "ub", "pb-new"], ["Zafiro C", "https://c.import.example", "uc", "pc"], ["Zafiro D", "https://d.import.example", "ud", "pd"]]));
-    await setting({ language }); await showing(w.idleTitle, w.importTitle, w.importSettingLine);
+    await setting({ language }); await showing(w.idleTitle, w.importTitle, w.import);
     await click(w.import); await showing(w.importTitle, w.importIntro, w.importSourceLabel, w.importDrop); await look("import-start", language);
     // The source is chosen from its list with the arrow keys, and the file through the drop zone's button.
     await activate(`${w.importSourceLabel}: ${w.importSourceName("auto")}`); await poll("the source list", () => exists(".popover .menu-item"));
@@ -430,13 +494,378 @@ async function importSection(core) {
     await showing(w.importSummaryTitle, w.importUnmappedTitle(3), w.importWhy("state"), w.importWhy("attachment_missing")); await look("import-unmapped", language);
     await click(w.importStart); await showing(w.importDoneTitle, w.importAdded(12), w.importFiles(2)); await look("import-done-packed", language);
     plain("the packed attachment", (await manager.entries.list()).find(row => row.entry.title === "Contrato")?.entry.files.map(item => item.name), ["contract.pdf"]);
-    await click(w.importDone); await showing(w.idleTitle, w.importSettingLine);
+    await click(w.importDone); await showing(w.idleTitle, w.import);
     for (const row of await manager.entries.list()) if (importTitles.includes(row.entry.title) || packed.includes(row.entry.title)) await manager.entries.remove(row.entry.id, row.version);
   } });
   await setting({ language: "en" }); await showing("Lock after idle", "Set up");
   say("the import page also opens from the menu, and leaves no entry behind");
   await click("Menu"); await pick("Import"); await showing("Import passwords", "Drop the file here or choose one"); await click("Back to the list"); await showing("Lock after idle", "Set up");
   check.equal((await manager.entries.list()).filter(row => importTitles.includes(row.entry.title) || packed.includes(row.entry.title)).length, 0);
+}
+
+const separator = '.main [role="separator"]';
+const listWidth = () => evaluate('document.querySelector(".list").getBoundingClientRect().width');
+const widthIs = value => poll(`a ${value}px list and separator value`, () => evaluate(`document.querySelector(".list").offsetWidth === ${value} && Number(document.querySelector('${separator}').getAttribute("aria-valuenow")) === ${value}`));
+const displayed = selector => evaluate(`!!document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`);
+
+async function resizeList(width, language) {
+  const inspector = page().debugger, maximum = width - 320;
+  await focused(async () => {
+    const mouse = (type, x, y, count = 1) => inspector.sendCommand("Input.dispatchMouseEvent", {
+      type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: count,
+    });
+    const center = () => evaluate(`(() => { const r = document.querySelector('${separator}').getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + 40)]; })()`);
+    const drag = async x => {
+      const [start, y] = await center();
+      await mouse("mouseMoved", start, y); await mouse("mousePressed", start, y);
+      await inspector.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
+      await mouse("mouseReleased", x, y); await frame();
+    };
+    const key = async (keyCode, expected) => {
+      for (const type of ["keyDown", "keyUp"]) page().sendInputEvent({ type, keyCode });
+      await widthIs(expected);
+    };
+    plain("separator accessibility", await evaluate(`(() => { const n = document.querySelector('${separator}'); return [n.getAttribute("aria-label"), n.getAttribute("aria-orientation"), n.tabIndex, ...["min","max","now"].map(k => Number(n.getAttribute("aria-value"+k)))]; })()`),
+      [language === "en" ? "Resize list" : "Cambiar el ancho de la lista", "vertical", 0, 240, maximum, 300]);
+    await drag(12); await widthIs(240);
+    await drag(width - 3); await widthIs(maximum);
+    await evaluate(`document.querySelector('${separator}').focus()`);
+    await key("Home", 240); await key("Left", 240); await key("Right", 256); await key("Left", 240); await key("End", maximum); await key("Right", maximum);
+    plain("detail at maximum", await evaluate('document.querySelector(".detail").getBoundingClientRect().width'), 320);
+    const [x, y] = await center();
+    for (const count of [1, 2]) { await mouse("mousePressed", x, y, count); await mouse("mouseReleased", x, y, count); }
+    await widthIs(300); await inspector.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: width - 10, y: 45 });
+    await evaluate("document.activeElement.blur()");
+  });
+}
+
+async function responsiveMatrix(core) {
+  const title = "Northwind Mail", login = core.newEntry("login"); login.title = title;
+  for (const field of login.fields) field.value = ({ username: "alex.rivera", password: "synthetic-secret", website: "https://northwind.example" })[field.id] ?? "";
+  login.note = "Synthetic note for layout checks.";
+  let seeded = 1;
+  const samples = [["card", "Atlas Card"], ["note", "Home Wi-Fi"], ["custom", "Studio inventory"], ["key", "Build server"], ["doc", "Lease contract"], ["login", "Office account"], ["apikey", "Team archive"], ["note", "Travel notes"]];
+  for (const [quantity, total] of [["few", 3], ["many", 48]]) {
+    for (; seeded < total; seeded++) {
+      const index = seeded - 1, [kind, name] = samples[index % samples.length], record = core.newEntry(kind);
+      record.title = name + (index < samples.length ? "" : " " + (1 + Math.floor(index / samples.length)));
+      record.note = "A synthetic note."; await manager.entries.save(record, 0); await wait(300);
+    }
+    // Keep the open entry visible at the top in both data sets.
+    login.updatedAt = new Date().toISOString();
+    await manager.entries.save(login, quantity === "few" ? 0 : 1);
+    await evaluate("window.dispatchEvent(new Event('focus'))"); await poll(`${total} entries`, async () => (await count(".erow")) === total);
+    for (const language of ["en", "es"]) {
+      const w = words[language];
+      await setting({ language }); await poll("list redrawn", async () => (await count(".erow")) === total);
+      for (const [width, height] of [[480,640], [920,640], [1280,800], [1920,1080]]) {
+        await sizeWindow(width, height);
+        plain("unattended capture window", [running.window.getOpacity(), running.window.isFocused()], [0, false]);
+        if (width > 480) {
+          await choose(title);
+          plain("both panes visible", [await displayed(".list"), await displayed(".detail"), await displayed(separator), await displayed(".detail .back")], [true, true, true, false]);
+          await resizeList(width, language);
+        }
+        for (const mode of ["dark", "light"]) {
+          await theme(mode);
+          plain("capture language and theme", await evaluate("[document.documentElement.lang, document.documentElement.dataset.theme]"), [language, mode]);
+          const prefix = `resp-${width}x${height}-${language}-${mode}-${quantity}`;
+          if (width === 480) {
+            if (await displayed(".detail .back")) await click(w.back, 'document.querySelector(".detail")');
+            plain("full-width list", [await listWidth(), await displayed(".detail"), await displayed(separator)], [480, false, false]);
+            await fits(prefix + "-list"); await capture(prefix + "-list"); await choose(title);
+            plain("full-width entry", [await displayed(".list"), await displayed(".detail .back"), await evaluate('document.querySelector(".detail").offsetWidth')], [false, true, 480]);
+          }
+          plain("entry content fits", await evaluate('[...document.querySelectorAll(".entry .head, .entry .group, .entry .clip")].map(n => n.getBoundingClientRect().width <= 760)'), [true, true, true]);
+          const shot = width === 480 ? prefix + "-entry" : prefix;
+          await fits(shot); await capture(shot);
+          const writes = board.writes;
+          await copyRow(w.copyField(w.fieldLabel("username")));
+          await poll("one field row copy", () => board.writes > writes);
+          plain("the copied username", [board.writes - writes, board.text], [1, "alex.rivera"]);
+          await showing(w.copied(w.fieldLabel("username"))); await click(w.close, 'document.querySelector(".toast")');
+          if (width === 480) { await click(w.back, 'document.querySelector(".detail")'); plain("Back shows the list", await displayed(".list"), true); }
+        }
+      }
+    }
+  }
+  // This preference must survive a full Electron process exit. The second launch checks it before touching the splitter.
+  await sizeWindow(559, 640); plain("single column below the breakpoint", await displayed(separator), false);
+  await click(words.es.back, 'document.querySelector(".detail")');
+  const focusedRow = await evaluate(`(() => {
+    const row = document.querySelector(".erow"); row.focus({ focusVisible: true });
+    return row.dataset.id;
+  })()`);
+  plain("first row focus ring stays inside the scroller", await evaluate('getComputedStyle(document.activeElement).outlineOffset'), "-2px");
+  await sizeWindow(560, 640); plain("split at the breakpoint", await displayed(separator), true);
+  plain("the row keeps focus across the breakpoint", await evaluate('document.activeElement.dataset.id'), focusedRow);
+  await sizeWindow(920, 640);
+  await focused(async () => {
+    await evaluate(`document.querySelector('${separator}').focus()`);
+    for (const type of ["keyDown", "keyUp"]) page().sendInputEvent({ type, keyCode: "Right" });
+    await widthIs(316);
+  });
+}
+
+async function responsiveScenario({ core, startService, as }) {
+  service = await startService({ home }); manager = await as("vault-cli", "Vault CLI", "cosmic");
+  const first = process.env.VAULT_SMOKE === "responsive";
+  if (first) {
+    await manager.create(process.env.VAULT_SMOKE_PASSWORD); await manager.settings.set(settings);
+    const { createTour } = await import(pathToFileURL(path.join(root, "packages/app/dist/main/tour.js")).href);
+    await createTour(app.getPath("userData")).dismiss();
+  } else await manager.unlock(process.env.VAULT_SMOKE_PASSWORD);
+  running = await launch(); running.window.show(); await listShown();
+  // The prompt-only app stays alive after a person interacts with it.
+  for (const type of ["mouseDown", "mouseUp"]) page().sendInputEvent({ type, x: 90, y: 80, button: "left", clickCount: 1 });
+  if (first) await responsiveMatrix(core);
+  else { await widthIs(316); plain("persisted width on relaunch", Number(await evaluate(`document.querySelector('${separator}').getAttribute('aria-valuenow')`)), 316); }
+  await running.stop(); await manager.close(); await service.shutdown();
+  await new Promise(resolve => process.send({ checks, shots }, resolve));
+}
+
+// ---- the polish pass (VAULT_SMOKE=polish): every screen and dialog at five window sizes, in both themes, with none, three and forty-eight entries ----------------
+// One process for each language, each on a vault of its own. Every state is looked at the same way: the window's own checks (overflow, clipped controls),
+// a text audit (contrast, names, untranslated or informal words, tab order), and a screenshot named polish-<language>-<state>-<size>-<theme>.
+// VAULT_POLISH_ONLY keeps the states whose name matches it and VAULT_POLISH_SIZES the sizes named (such as 480x640,920x640); both are for looking at one thing.
+const POLISH_SIZES = [[360, 336], [480, 640], [920, 640], [1280, 800], [1920, 1080]], polishFindings = [];
+let polishLang = "en";
+const polishAudit = tag => evaluate(`(() => {
+  const found = [], parts = ${LAYER}, nodes = parts.flatMap(part => [part, ...part.querySelectorAll("*")]).filter(node => node instanceof HTMLElement && node.getClientRects().length && !node.closest("[inert]"));
+  const number = value => (value.match(/[\\d.]+/g) ?? []).map(Number), light = ([r, g, b]) => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  const mix = (top, under) => { const alpha = top.length > 3 ? top[3] : 1; return [0, 1, 2].map(i => top[i] * alpha + under[i] * (1 - alpha)); };
+  const behind = node => { const stack = []; for (let up = node; up; up = up.parentElement) { const c = number(getComputedStyle(up).backgroundColor); if (c.length === 3 || c[3] > 0) stack.push(c); if (c.length === 3 || c[3] === 1) break; } return stack.reduceRight((under, top) => mix(top, under), number(getComputedStyle(document.body).backgroundColor).slice(0, 3)); };
+  const dimmed = node => { for (let up = node; up; up = up.parentElement) if (Number(getComputedStyle(up).opacity) < 1 || up.disabled || up.getAttribute("aria-disabled") === "true") return true; return false; };
+  for (const node of nodes) {
+    const own = [...node.childNodes].filter(child => child.nodeType === 3 && child.textContent.trim()).map(child => child.textContent.trim()).join(" ");
+    if (own && !dimmed(node)) {
+      const style = getComputedStyle(node), under = behind(node), front = mix(number(style.color), under), a = light(front), b = light(under), ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      const large = parseFloat(style.fontSize) >= 24 || parseFloat(style.fontSize) >= 18.66 && Number(style.fontWeight) >= 700;
+      if (ratio < (large ? 3 : 4.5)) found.push("contrast " + ratio.toFixed(2) + ": " + own.slice(0, 40));
+    }
+    if (/[\\u2014\\u2013]/.test(own)) found.push("dash: " + own.slice(0, 40));
+    if (/computadora|ordenador/i.test(own)) found.push("word: " + own.slice(0, 40));
+    if (node.matches('button, input, select, textarea, [role="button"], [role="switch"], [role="radio"], [role="separator"], a[href]') && getComputedStyle(node).visibility !== "hidden") {
+      const labelled = (node.getAttribute("aria-labelledby") ?? "").split(" ").map(id => document.getElementById(id)?.textContent ?? "").join("");
+      const name = (node.getAttribute("aria-label") || labelled || node.labels?.[0]?.textContent || node.textContent || node.getAttribute("title") || node.getAttribute("placeholder") || "").trim();
+      if (!name && !node.closest("label")?.textContent.trim()) found.push("no name: " + (node.className || node.tagName));
+    }
+  }
+  const stops = nodes.filter(node => node.matches('button, input, select, textarea, a[href], [tabindex]') && node.tabIndex >= 0 && !node.disabled && node.type !== "hidden" && !node.closest("[hidden]"));
+  // Order is judged inside one part of the layer (a menu, a dialog or the title bar is another part) and one column of it (the list, then the open entry); the list's splitter spans the whole height.
+  let before = null, inPart = null;
+  for (const node of stops) { if (node.matches('[role="separator"]')) continue; const box = node.getBoundingClientRect(), part = node.closest(".popover, #modal, #overlay, #bar, #screen"); if (part !== inPart) { before = null; inPart = part; } if (before && box.top < before.top - 6 && box.bottom <= before.top && Math.abs(box.left - before.left) < 100) found.push("tab order goes up at: " + (node.getAttribute("aria-label") || node.textContent.trim() || node.name || node.className).slice(0, 30)); before = box; }
+  return found;
+})()`).then(found => { for (const item of found) polishFindings.push(`${polishLang} ${tag}: ${item}`); });
+// ---- the spacing audit (house rule of 2026-11-30): VAULT_SPACING=1 counts, per state and size, every computed gap, padding and margin of the dark theme --------
+// Scale 4, 8, 12, 16, 24, 32, 48, 64, 96; fixed dimensions are multiples of 4 (hairlines of 1 or 2 px and sizes that follow their content are exempt). Values are read
+// from the computed style map, so an automatic margin or a width that follows its content is not mistaken for a number. The raw counts go to VAULT_SPACING_OUT.
+const SPACING_SIZES = ["920x640", "360x336", "1920x1080"], spacingResults = {};
+const spacingAudit = (tag, size) => evaluate(`(() => {
+  const SCALE = [0, 4, 8, 12, 16, 24, 32, 48, 64, 96], parts = ${LAYER};
+  const nodes = parts.flatMap(part => [part, ...part.querySelectorAll("*")]).filter(node => node instanceof HTMLElement && node.getClientRects().length && !node.closest("[inert]") && !node.matches(".sr"));
+  const gaps = {}, paddings = {}, margins = {}, off = {}, fixed = {};
+  const name = node => { const parent = node.parentElement, own = node.tagName.toLowerCase() + (node.id ? "#" + node.id : "") + ([...node.classList].length ? "." + [...node.classList].join(".") : ""); return parent && parent.className ? (parent.tagName.toLowerCase() + "." + [...parent.classList].join(".") + " > " + own) : own; };
+  const note = (bucket, key, node) => { const slot = bucket[key] ?? (bucket[key] = { count: 0, on: [] }); slot.count++; const label = name(node); if (slot.on.length < 4 && !slot.on.includes(label)) slot.on.push(label); };
+  const count = (bucket, value) => { const key = value + "px"; bucket[key] = (bucket[key] ?? 0) + 1; };
+  for (const node of nodes) {
+    const map = node.computedStyleMap(), px = property => { const value = map.get(property); return value instanceof CSSUnitValue && value.unit === "px" ? value.value : null; };
+    const rowGap = px("row-gap"), columnGap = px("column-gap");
+    for (const [property, value] of rowGap === columnGap ? [["gap", rowGap]] : [["row-gap", rowGap], ["column-gap", columnGap]]) if (value) { count(gaps, value); if (!SCALE.includes(value)) note(off, property + " " + value + "px", node); }
+    for (const property of ["padding-top", "padding-right", "padding-bottom", "padding-left"]) { const value = px(property); if (value) { count(paddings, value); if (!SCALE.includes(value)) note(off, property + " " + value + "px", node); } }
+    for (const property of ["margin-top", "margin-right", "margin-bottom", "margin-left"]) { const value = px(property); if (value) { count(margins, value); if (!SCALE.includes(Math.abs(value))) note(off, property + " " + value + "px", node); } }
+    for (const property of ["width", "height", "min-width", "min-height", "max-width", "max-height"]) { const value = px(property); if (value && value > 2 && value % 4) note(fixed, property + " " + value + "px", node); }
+  }
+  const total = bucket => Object.values(bucket).reduce((sum, item) => sum + (item.count ?? 0), 0);
+  const distinct = Object.keys(gaps).length;
+  return { elements: nodes.length, gaps, paddings, margins, distinctGaps: distinct, moreThanThreeGaps: distinct > 3, offScale: off, offScaleCount: total(off), fixedNotMultipleOf4: fixed, fixedCount: total(fixed) };
+})()`).then(result => { (spacingResults[tag] ?? (spacingResults[tag] = {}))[size] = result; });
+/** One state, as it stands: audited once, then at each size and theme checked for what overflows and photographed. The window is left at 920 by 640 and dark. */
+async function polishShoot(tag, { again, after } = {}) {
+  if (process.env.VAULT_POLISH_ONLY && !new RegExp(process.env.VAULT_POLISH_ONLY).test(tag)) return;
+  const wanted = process.env.VAULT_POLISH_SIZES ? process.env.VAULT_POLISH_SIZES.split(",") : null;
+  await polishAudit(tag);
+  for (const [width, height] of POLISH_SIZES) {
+    if (wanted && !wanted.includes(`${width}x${height}`)) continue;
+    await sizeWindow(width, height); if (again) await again();
+    for (const mode of ["dark", "light"]) {
+      await theme(mode); const name = `polish-${polishLang}-${tag}-${width}x${height}-${mode}`;
+      if (process.env.VAULT_SPACING && mode === "dark" && SPACING_SIZES.includes(`${width}x${height}`)) await spacingAudit(tag, `${width}x${height}`);
+      for (const fault of await faultsAt()) polishFindings.push(`${polishLang} ${tag} ${width}x${height} ${mode}: ${fault}`);
+      await capture(name);
+    }
+    if (after) await after();
+  }
+  await theme("dark"); await sizeWindow(920, 640);
+}
+const reopen = open => async () => { if (!(await exists(".popover .menu-item"))) { await open(); await poll("the menu", () => exists(".popover .menu-item")); } };
+const polishKinds = ["login", "card", "doc", "note", "key", "apikey", "env", "custom"];
+// Synthetic entries of every kind: fields filled, names that differ, a mix of short and long.
+function polishEntry(core, kind, title, index) {
+  const entry = core.newEntry(kind); entry.title = title; entry.note = kind === "note" || kind === "doc" ? "Synthetic note for the layout checks. It runs over more than one line so that the wrapping can be seen." : "";
+  for (const field of entry.fields) field.value = field.secret ? "synthetic-secret-" + index : ({ username: "alex.rivera", website: "https://northwind.example", holder: "A. Rivera", expiry: "09/29", bank: "Atlas Bank", apps: "" })[field.id] ?? "Synthetic value";
+  if (kind === "env") entry.fields = ["DATABASE_URL", "API_TOKEN", "DEBUG"].map(name => ({ id: name, name, secret: true, value: "synthetic-" + name.toLowerCase() }));
+  if (kind === "custom") entry.fields = [{ id: "gate", name: "Gate code", secret: true, value: "1234" }, { id: "alarm", name: "Alarm room", secret: false, value: "Back hall, second door" }];
+  return entry;
+}
+const POLISH_NAMES = { login: ["Northwind Mail", "Office account", "Streaming", "Bank portal", "Forum", "Travel desk"], card: ["Atlas Card", "Travel card", "Fuel card", "Team card", "Backup card", "Studio card"], doc: ["Lease contract", "Passport scan", "Insurance", "Tax return", "Warranty", "Receipts"],
+  note: ["Home Wi-Fi", "Travel notes", "Garage code", "Recipes", "Reading list", "Meeting notes"], key: ["Build server", "Staging host", "Backup disk", "Licence key", "Deploy key", "Mail server"], apikey: ["Team archive", "Maps service", "Payments", "Search", "Analytics", "Chat bot"],
+  env: ["sprout", "forge", "harbor", "orchard", "meadow", "lantern"], custom: ["Studio inventory", "Gate code", "Locker", "Router", "Pet records", "Spare keys"] };
+async function polishScenario({ core, startService, as }) {
+  polishLang = process.env.VAULT_SMOKE_LANG; const w = words[polishLang], T = polishLang === "es" ? "es" : "en";
+  settings = { ...settings, language: polishLang, theme: "dark" };
+  service = await startService({ home, prompts: { waitMs: 4000 } }); manager = await as("vault-cli", "Vault CLI", "cosmic"); await manager.settings.set(settings);
+  const made = await core.createEnvelope(backupPassword);
+  fs.writeFileSync(saved.backup, JSON.stringify({ format: "vault-backup", version: 1, envelope: made.state, sealed: await core.encryptJson(made.key, { entries: [], chunks: [] }, "backup") }));
+  running = await launch(); running.window.show();
+  // A start for prompts closes itself when idle; a touch keeps it open for good.
+  for (const type of ["mouseDown", "mouseUp"]) page().sendInputEvent({ type, x: 90, y: 80, button: "left", clickCount: 1 });
+  await showing(w.welcomeTitle, w.createChoice, w.restoreChoice);
+  const radio = value => evaluate(`document.querySelector('input[type=radio][value=${value}]').click()`);
+  say(`polish ${polishLang}: welcome, join, restore and create`);
+  await polishShoot("welcome");
+  await radio("join"); await click(w.continue); await frame(); await polishShoot("join"); await click(w.back); await showing(w.welcomeTitle);
+  await radio("restore"); await click(w.continue); await showing(w.restoreTitle); await polishShoot("restore");
+  await click(w.restoreButton); await showing(w.backupFirst); await polishShoot("restore-error");
+  await click(w.back); await showing(w.welcomeTitle);
+  await radio("create"); await click(w.continue); await showing(w.createTitle); await polishShoot("create");
+  await type("password", password); await type("repeat", `${password}x`); await click(w.createButton); await showing(w.passwordMismatch); await polishShoot("create-mismatch");
+  await type("password", password); await type("repeat", password); await click(w.createButton); await showing(w.recoveryTitle, w.saveSheet); await polishShoot("recovery-key");
+  await evaluate("document.querySelector('.checkbox input').click()"); await click(w.openVault); await showing(w.emptyTitle);
+
+  say(`polish ${polishLang}: the tips, an empty vault, the Add menu and a new entry of every kind`);
+  await showing(w.tipsWelcome); await polishShoot("tour"); await click(w.more); await showing(w.tipsMore); await polishShoot("tour-more"); await click(w.done); await gone(w.tipsMore);
+  await polishShoot("list-0");
+  await click(w.addEntry); await poll("the Add menu", () => exists(".popover .menu-item")); await polishShoot("add-menu", { again: reopen(() => click(w.addEntry)) });
+  for (const kind of polishKinds) {
+    if (!(await exists(".popover .menu-item"))) await click(w.addEntry);
+    await pick(w.kindName(kind)); await showing(w.newTitle(kind)); await polishShoot(`new-${kind}`);
+    if (kind === "login") {
+      await click(w.save); await showing(w.needName); await polishShoot("new-login-error");
+      await click(w.generate); await poll("the generator", () => exists(".generator")); await polishShoot("generator", { again: async () => { if (!(await exists(".generator"))) { await click(w.generate); await poll("the generator", () => exists(".generator")); } } }); if (!(await exists(".generator"))) { await click(w.generate); await poll("the generator", () => exists(".generator")); } await click(w.useGenerated);
+    }
+    await click(w.cancel); await poll("the form closed", async () => !(await exists("form.formpane")));
+  }
+  await polishShoot("list-0-after");
+
+  say(`polish ${polishLang}: three entries`);
+  let index = 0; const saveEntry = async (kind, title) => { try { await manager.entries.save(polishEntry(core, kind, title, ++index), 0); } catch (error) { throw new Error(`${kind} ${title}: ${error?.code ?? error?.message}`); } await wait(300); };
+  for (const [kind, name] of [["login", "Northwind Mail"], ["card", "Atlas Card"], ["note", "Home Wi-Fi"]]) await saveEntry(kind, name);
+  await evaluate("window.dispatchEvent(new Event('focus'))"); await poll("3 entries", async () => (await count(".erow")) === 3);
+  await polishShoot("list-3"); await choose("Northwind Mail"); await polishShoot("entry-3");
+  await set('input[name="search"]', "zzz"); await showing(w.noMatches); await polishShoot("search-none"); await set('input[name="search"]', "");
+  await click(`${w.showLabel(w.filterName("all"))}`); await poll("the filter menu", () => exists(".popover .menu-item")); await polishShoot("filter-menu", { again: reopen(() => click(`${w.showLabel(w.filterName("all"))}`)) });
+  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the menu closed", async () => !(await exists(".popover")));
+
+  say(`polish ${polishLang}: forty-eight entries, each kind open and in its form`);
+  const made48 = new Set(["Northwind Mail", "Atlas Card", "Home Wi-Fi", "Passport scan"]);
+  {
+    const bytes = randomBytes(40), chunk = crypto.randomUUID(), { key: dataKey } = service.vault.key();
+    await service.vault.store.putChunk(chunk, await core.encrypt(dataKey, Uint8Array.from(bytes), `chunk:${chunk}`));
+    const filed = polishEntry(core, "doc", "Passport scan", ++index); filed.files = [{ id: crypto.randomUUID(), name: "passport.pdf", type: "application/pdf", size: 40, chunks: [chunk] }]; await manager.entries.save(filed, 0); await wait(300);
+  }
+  for (let round = 0; round < 6; round++) for (const kind of polishKinds) {
+    const title = POLISH_NAMES[kind][round]; if (made48.has(title) || index >= 48) continue;
+    made48.add(title); await saveEntry(kind, title);
+  }
+  await evaluate("window.dispatchEvent(new Event('focus'))"); await poll("48 entries", async () => (await count(".erow")) === 48, 120000);
+  await polishShoot("list-48");
+  for (const kind of polishKinds) {
+    const title = POLISH_NAMES[kind][0]; await choose(title); await polishShoot(`entry-${kind}`);
+    await click(w.edit); await poll("the form", () => exists("form.formpane")); await polishShoot(`edit-${kind}`);
+    if (kind === "login") { await set('input[name="title"]', `${title} 2`); await evaluate("[...document.querySelectorAll('.erow')].find(row => row.querySelector('.rname').textContent === 'Atlas Card').click()"); await showing(w.discardTitle); await polishShoot("discard"); await click(w.keepEditing, "document.querySelector('#modal')"); await gone(w.discardTitle); }
+    await click(w.cancel); await poll("the form closed", async () => !(await exists("form.formpane")));
+  }
+  await choose("Passport scan"); await click(w.edit); await click(w.deleteEntry); await showing(w.deleteFilesTitle("Passport scan")); await polishShoot("delete-doc");
+  await click(w.cancel, "document.querySelector('#modal')"); await gone(w.deleteFilesTitle("Passport scan")); await click(w.cancel);
+  await polishShoot("deleted-toast", { again: async () => { await choose("Receipts"); await click(w.edit); await click(w.deleteEntry); await showing(w.deleted("Receipts"), w.undo); }, after: async () => { await click(w.undo); await poll("the row back", async () => (await count(".erow")) === 48); } }); await poll("the row back", async () => (await count(".erow")) === 48);
+  await choose("Northwind Mail"); const writes = board.writes; await copyRow(w.copyField(w.fieldLabel("username"))); await poll("the copy", () => board.writes > writes); await showing(w.copied(w.fieldLabel("username"))); await polishShoot("copied-toast", { again: async () => { await choose("Northwind Mail"); const before = board.writes; await copyRow(w.copyField(w.fieldLabel("username"))); await poll("the copy", () => board.writes > before); await showing(w.copied(w.fieldLabel("username"))); } });
+  await click(w.close, 'document.querySelector(".toast")');
+  await choose("sprout"); await polishShoot("entry-env-hidden");
+  await choose("Gate code"); await polishShoot("entry-custom-hidden");
+
+  say(`polish ${polishLang}: the menu, settings, import and sync`);
+  await click(w.menu); await poll("the menu", () => exists(".popover .menu-item")); await polishShoot("menu", { again: reopen(() => click(w.menu)) });
+  await reopen(() => click(w.menu))(); await pick(w.menuSettings); await showing(w.settingsTitle); await polishShoot("settings");
+  await click(`${w.idleTitle}: ${w.idleChoice(15)}`); await poll("the idle menu", () => exists(".popover .menu-item")); await polishShoot("settings-select", { again: reopen(() => click(`${w.idleTitle}: ${w.idleChoice(15)}`)) });
+  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the menu closed", async () => !(await exists(".popover")));
+  await click(w.hello); await showing(w.helloOnTitle); await polishShoot("hello-dialog");
+  await click(w.cancel, "document.querySelector('#modal')"); await gone(w.helloOnTitle);
+  await click(w.setUp); await showing(w.syncPageTitle, w.viaAccount); await polishShoot("sync-choose");
+  await poll("the folder choice", () => evaluate("(() => { const radio = document.querySelector('input[type=radio][value=folder]'); if (!radio) return false; radio.click(); return true; })()")); await showing(w.folderLabel); await polishShoot("sync-folder");
+  await click(w.startSync); await showing(w.folderFirst); await polishShoot("sync-folder-error");
+  saved.folder = path.join(scratch, "polish-folder"); fs.mkdirSync(saved.folder, { recursive: true });
+  await click(w.choose); await poll("the folder", async () => (await evaluate("document.querySelector('input[name=folder]').value")) === saved.folder); await click(w.startSync); await showing(w.lastSynced, w.turnOff); await polishShoot("sync-on");
+  await click(w.turnOff); await showing(w.turnOffTitle); await polishShoot("sync-off"); await click(w.cancel, "document.querySelector('#modal')"); await gone(w.turnOffTitle);
+  await click(w.backToList); await showing(w.idleTitle);
+  await click(w.import); await showing(w.importTitle); await polishShoot("import");
+  await click(w.backToList); await poll("settings or the list", async () => (await exists(".main .search input")) || (await text()).includes(w.idleTitle));
+  if (!(await exists(".main .search input"))) await click(w.backToList);
+  await listShown();
+
+  say(`polish ${polishLang}: locked, an unlock request, a run request and a permission request`);
+  await click(w.lockNow); await showing(w.lockedTitle); await polishShoot("locked");
+  await type("password", wrong); await click(w.unlock); await showing(w.lockedError); await polishShoot("locked-error");
+  await click(w.useRecovery); await showing(w.recoveryUnlockTitle); await polishShoot("recovery-unlock"); await click(w.back); await showing(w.lockedTitle);
+  const asker = await as("field-notes", "Field Notes"); await manager.apps.allow("field-notes"); await asker.present();
+  const ticket = await asker.prompts.unlock("Open the notes"); await showing("Field Notes (field-notes)"); await polishShoot("locked-prompt");
+  await click(w.cancel); await asker.prompts.wait(ticket.id);
+  await wait(1100); await type("password", password); await click(w.unlock); await listShown();
+  const agent = await as("claude-code", "Claude Code", "agent"); await manager.apps.allow("claude-code");
+  const environment = { PATH: process.env.PATH, PATHEXT: process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD", SystemRoot: process.env.SystemRoot };
+  await agent.runs.submit({ project: "sprout", cwd: "C:\\Users\\alex\\code\\sprout", commands: [["npx", "prisma", "migrate", "deploy"], ["npm", "run", "db:seed"]], env: environment });
+  await showing("Claude Code"); await polishShoot("run-request"); await click(w.reject); await gone("Claude Code");
+  const permit = await asker.permissions.request(); await showing("Field Notes"); await polishShoot("permission-request"); await click(w.deny); await asker.prompts.wait(permit.id);
+  fs.mkdirSync(path.join(root, "build"), { recursive: true }); fs.writeFileSync(path.join(root, "build", `polish-findings-${polishLang}.json`), JSON.stringify([...new Set(polishFindings)], null, 1));
+  if (process.env.VAULT_SPACING) fs.writeFileSync(path.join(root, "build", `spacing-${polishLang}.json`), JSON.stringify(spacingResults, null, 1));
+  await running.stop(); await manager.close(); await service.shutdown();
+  await new Promise(resolve => process.send({ checks, shots, findings: [...new Set(polishFindings)] }, resolve));
+}
+// Merges the two languages' counts (the screens are the same; the Spanish text only lengthens them) into one file with a summary on top.
+function spacingReport(out) {
+  const languages = {}; for (const language of ["en", "es"]) { try { languages[language] = JSON.parse(fs.readFileSync(path.join(root, "build", `spacing-${language}.json`), "utf8")); } catch {} }
+  const summary = { screens: 0, states: 0, offScaleElements: 0, fixedElements: 0, statesOffScale: 0, statesWithMoreThanThreeGaps: 0, distinctOffScaleValues: new Set(), distinctFixed: new Set() };
+  for (const [language, tags] of Object.entries(languages)) for (const [tag, sizes] of Object.entries(tags)) for (const [size, result] of Object.entries(sizes)) {
+    summary.states++; if (language === "en") summary.screens++;
+    summary.offScaleElements += result.offScaleCount; summary.fixedElements += result.fixedCount;
+    if (result.offScaleCount) summary.statesOffScale++; if (result.moreThanThreeGaps) summary.statesWithMoreThanThreeGaps++;
+    for (const key of Object.keys(result.offScale)) summary.distinctOffScaleValues.add(key); for (const key of Object.keys(result.fixedNotMultipleOf4)) summary.distinctFixed.add(key);
+  }
+  summary.distinctOffScaleValues = [...summary.distinctOffScaleValues].sort(); summary.distinctFixed = [...summary.distinctFixed].sort();
+  fs.writeFileSync(out, JSON.stringify({ rule: "2026-11-30 spacing", scale: [4, 8, 12, 16, 24, 32, 48, 64, 96], theme: "dark", sizes: SPACING_SIZES, summary, languages }, null, 1));
+}
+async function polishProcesses() {
+  const all = [];
+  for (const language of ["en", "es"]) {
+    say(`polish ${language}`);
+    const result = await new Promise((resolve, reject) => {
+      const child = childProcess.spawn(process.execPath, [__filename], { windowsHide: true, stdio: ["ignore", "inherit", "inherit", "ipc"],
+        env: { ...process.env, VAULT_SMOKE: "polish-run", VAULT_SMOKE_LANG: language, VAULT_SMOKE_PROFILE: path.basename(scratch), VAULT_SMOKE_PASSWORD: password } });
+      let report;
+      child.on("message", message => { report = message; });
+      child.once("error", reject);
+      child.once("exit", code => code === 0 && report ? resolve(report) : reject(new Error(`polish ${language} exited with ${code}`)));
+    });
+    checks += result.checks; shots += result.shots; all.push(...result.findings);
+  }
+  if (process.env.VAULT_SPACING && process.env.VAULT_SPACING_OUT) spacingReport(process.env.VAULT_SPACING_OUT);
+  console.log(`  polish findings: ${all.length}`); for (const finding of all.slice(0, 60)) console.log(`    ${finding}`);
+  if (all.length && process.env.VAULT_POLISH_SOFT !== "1") throw new Error(`The polish pass found ${all.length} faults.`);
+}
+
+async function responsiveProcesses() {
+  for (const scenario of ["responsive", "responsive-relaunch"]) {
+    say(scenario);
+    const result = await new Promise((resolve, reject) => {
+      const child = childProcess.spawn(process.execPath, [__filename], { windowsHide: true, stdio: ["ignore", "inherit", "inherit", "ipc"],
+        env: { ...process.env, VAULT_SMOKE: scenario, VAULT_SMOKE_PROFILE: path.basename(scratch), VAULT_SMOKE_PASSWORD: password } });
+      let report;
+      child.on("message", message => { report = message; });
+      child.once("error", reject);
+      child.once("exit", code => code === 0 && report ? resolve(report) : reject(new Error(`${scenario} exited with ${code}`)));
+    });
+    checks += result.checks; shots += result.shots;
+  }
 }
 
 async function main() {
@@ -454,6 +883,15 @@ async function main() {
   };
   fs.mkdirSync(scratch, { recursive: true });
   await learn();
+  if (responsiveChild) return process.env.VAULT_SMOKE === "polish-run" ? polishScenario({ core, startService, as }) : responsiveScenario({ core, startService, as });
+  if (process.env.VAULT_SMOKE === "polish") {
+    await polishProcesses();
+    console.log(`Vault polish smoke: ${checks} checks passed, ${shots} screenshots in ${path.relative(root, screens)}.`); return;
+  }
+  if (process.env.VAULT_SMOKE === "responsive") {
+    await responsiveProcesses();
+    console.log(`Vault responsive smoke: ${checks} checks passed, ${shots} screenshots in ${path.relative(root, screens)}.`); return;
+  }
   if (process.env.VAULT_SMOKE === "join") return joinScenario({ connect, startService, core, tokens, as });
   if (process.env.VAULT_SMOKE === "import") {
     service = await startService({ home }); manager = await as("vault-cli", "Vault CLI", "cosmic"); await manager.settings.set(settings); await manager.create(password);
@@ -488,11 +926,11 @@ async function main() {
 
   say("the window and the page are locked down");
   const win = running.window, wc = page();
-  plain("the content size", win.getContentSize(), [920, 640]); plain("the minimum size", win.getMinimumSize(), [920, 640]); plain("the menu bar", win.isMenuBarVisible(), false);
+  plain("the content size", win.getContentSize(), [920, 640]); plain("the minimum size", win.getMinimumSize(), [360, 336]); plain("the menu bar", win.isMenuBarVisible(), false);
   { const { screen } = require("electron"), displays = screen.getAllDisplays(); plain("the display the window is on", displays.length > 1 && screen.getDisplayMatching(win.getBounds()).id === screen.getPrimaryDisplay().id, false); }
   check.equal(wc.getURL(), "app://vault/"); check.equal(win.getTitle(), "Vault");
   check.deepEqual(await evaluate("[typeof require, typeof process, typeof module, typeof Buffer, typeof ipcRenderer, typeof window.electron]"), ["undefined", "undefined", "undefined", "undefined", "undefined", "undefined"]);
-  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["allowImport", "allowImportWithHello", "approveRun", "approveRunWithHello", "cancelClose", "chooseBackup", "close", "confirmClose", "create", "disableHello", "dismissPrompt", "dismissTour", "enableHello", "entries", "entryAttach", "entryAttachDropped", "entryCode", "entryCopy", "entryCopyCode", "entryDiscard", "entryDownload", "entryFavorite", "entryOpen", "entryOpenSite", "entryRemove", "entryReveal", "entrySave", "entryUndo", "finishSetup", "importCancel", "importChoose", "importCommit", "importDetail", "importDropped", "importPreview", "interact", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "lock", "minimize", "onState", "printRecoverySheet", "recover", "restoreBackup", "retry", "saveRecoverySheet", "saveSettings", "state", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "syncCancel", "syncChooseFolder", "syncJoin", "syncLeave", "syncMove", "syncNow", "syncSetup", "syncSignIn", "syncSignOut", "syncStatus", "syncWait", "toggleMaximize", "unlock", "unlockWithHello"]);
+  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["allowImport", "allowImportWithHello", "approveRun", "approveRunWithHello", "cancelClose", "chooseBackup", "close", "confirmClose", "create", "disableHello", "dismissPrompt", "dismissTour", "enableHello", "entries", "entryAttach", "entryAttachDropped", "entryCode", "entryCopy", "entryCopyCode", "entryCopySelection", "entryDiscard", "entryDownload", "entryFavorite", "entryOpen", "entryOpenSite", "entryRemove", "entryReveal", "entrySave", "entryUndo", "finishSetup", "importCancel", "importChoose", "importCommit", "importDetail", "importDropped", "importPreview", "interact", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "lock", "minimize", "onState", "printRecoverySheet", "recover", "restoreBackup", "retry", "saveRecoverySheet", "saveSettings", "setListWidth", "state", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "syncCancel", "syncChooseFolder", "syncJoin", "syncLeave", "syncMove", "syncNow", "syncSetup", "syncSignIn", "syncSignOut", "syncStatus", "syncWait", "toggleMaximize", "unlock", "unlockWithHello"]);
   check.equal(await evaluate("Object.isFrozen(window.vault)"), true);
   check.equal(await evaluate("(() => { try { window.vault.create = () => 0; } catch {} return typeof window.vault.create; })()"), "function");
   check.equal(await evaluate("typeof window.vault.invoke"), "undefined");
@@ -522,7 +960,7 @@ async function main() {
 
   say("welcome, in both themes and in Spanish");
   check.equal(await evaluate("window.getComputedStyle(document.body).backgroundColor"), "rgb(22, 26, 32)");
-  await shoot("welcome");
+  plain("the starting choices carry no line", await count(".choice .line"), 0); await shoot("welcome");
   await setting({ language: "es" }); await showing("Bienvenido a Vault", "Crear una bóveda nueva", "Continuar"); await capture("welcome-es-dark"); await setting({ language: "en" }); await showing("Welcome to Vault");
 
   say("restore a backup: the screen, a wrong password, and back");
@@ -745,7 +1183,9 @@ async function main() {
 
   say("the kinds menu offers the eight kinds, each with what it is for");
   await click("Add an entry");
-  await showing("Login", "A website or app account", "Card", "A payment card", "Document", "A file, kept encrypted", "Note", "Private text", "Key", "An SSH key or a licence", "API key", "A key for any service's API", "Environment", "Values a project loads in the terminal", "Custom", "Fields you name yourself");
+  await showing("Login", "Card", "Document", "Note", "Key", "API key", "Environment", "Custom");
+  // An option is its name alone: the Add menu carries no line under any kind.
+  check.equal(await count(".popover .menu-item .line"), 0);
   check.equal(await count(".popover .menu-item"), 8); await shoot("add-open", true);
 
   say("a login: the generator's length and switches, then Save");
@@ -865,11 +1305,11 @@ async function main() {
     const inspector = wc.debugger, move = async (x, y) => { await inspector.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }); await frame(); };
     const tab = async () => { for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode: "Tab" }); await frame(); };
     const middle = selector => evaluate(`(() => { const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)]; })()`);
-    const sized = (width, height) => { win.setContentSize(width, height); return poll(`the window at ${width} by ${height}`, async () => (await evaluate("innerWidth + 'x' + innerHeight")) === `${width}x${height}`); };
+    // The list follows the window through a resize observer, one frame after the page is told its new size, so a measurement waits for that frame.
+    const sized = async (width, height) => { win.setContentSize(width, height); await poll(`the window at ${width} by ${height}`, async () => (await evaluate("innerWidth + 'x' + innerHeight")) === `${width}x${height}`); await frame(); };
     // A list drawn again for a language reads its entries once more and closes any menu while it paints, so a menu is opened only after that. The call below is answered after the one the list made.
     const settled = async () => { await evaluate("window.vault.entries().then(() => true)"); await frame(); };
-    // The window opens at its smallest size, and asking for less leaves it there.
-    win.setContentSize(600, 400); await wait(300); plain("the smallest size", win.getContentSize(), [920, 640]);
+    win.setContentSize(300, 300); await wait(300); plain("the smallest size", win.getContentSize(), [360, 336]);
     inspector.attach("1.3");
     try {
       await inspector.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -899,7 +1339,7 @@ async function main() {
             await set(field, typed); await evaluate("document.querySelector('.add').click()"); await poll("the Add menu", () => exists(".popover .menu-item"));
             await expectRow(`${tag}, Add menu open${typed ? " with Clear" : ""}`, { open: "true" });
             plain(`${tag}: the Add menu`, await evaluate(`(() => { const box = document.querySelector(".popover").getBoundingClientRect(), add = document.querySelector(".add").getBoundingClientRect(); return { left: Math.round((box.left - add.left) * 100) / 100, below: Math.round((box.top - add.bottom) * 100) / 100, width: box.width, inside: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight, items: document.querySelectorAll(".popover .menu-item").length }; })()`),
-              { left: 0, below: 6, width: 300, inside: true, items: 8 });
+              { left: 0, below: 8, width: 220, inside: true, items: 8 });
             if (typed || !smallest) await capture(`${name}-menu${typed ? "" : "-empty"}`);
             await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the Add menu to close", async () => !(await exists(".popover")));
             await expectRow(`${tag}, Add menu closed`, { open: "false", focus: "add" });
@@ -941,18 +1381,68 @@ async function main() {
   await shoot("list", true);
 
   say("reveal shows one value until the entry closes; copy puts it on the clipboard and clears it when the time is up, only if it is still there");
+  check.equal(await evaluate("[...document.querySelectorAll('.entry .frow button')].some(node => (node.getAttribute('aria-label') || '').startsWith('Copy '))"), false);
+  check.equal(await evaluate("[...document.querySelectorAll('.entry .frow.copyable')].every(node => node.tabIndex === 0 && getComputedStyle(node).cursor === 'pointer')"), true);
+  const beforeReveal = board.writes;
   await click("Reveal"); await poll("the revealed password", async () => (await evaluate("document.querySelector('.entry .frow:nth-child(2) .value').textContent")) === generated);
   check.equal(await evaluate("[...document.querySelectorAll('.entry button')].some(node => node.getAttribute('aria-label') === 'Hide' && node.getAttribute('aria-pressed') === 'true')"), true);
-  const written = board.writes; await click("Copy password");
+  check.equal(board.writes, beforeReveal);
+  const written = board.writes; await copyRow("Copy password");
   await showing("Password copied. It clears in 30 seconds."); check.equal(board.text, generated); check.equal(board.writes, written + 1);
   await shoot("revealed", true);
   await poll("the clipboard to clear", async () => board.text === "", 10000); check.ok(board.clears >= 1);
-  const cleared = board.clears; await click("Copy username"); await poll("the username copied", async () => board.text === loginName); board.text = "something the person copied";
+  const cleared = board.clears; await copyRow("Copy username"); await poll("the username copied", async () => board.text === loginName); board.text = "something the person copied";
   await wait(CLIPBOARD_MS + 700); check.equal(board.text, "something the person copied"); check.equal(board.clears, cleared);
-  await click("Copy one-time code"); await poll("the code copied", async () => /^\d{6}$/.test(board.text)); await poll("the code to clear", async () => board.text === "", 10000);
-  await click("Hide"); await poll("the value hidden again", async () => (await evaluate("document.querySelector('.entry .frow:nth-child(2) .value').textContent")) === "••••••••••••••");
+  await copyRow("Copy one-time code"); await poll("the code copied", async () => /^\d{6}$/.test(board.text)); await poll("the code to clear", async () => board.text === "", 10000);
+  const beforeHide = board.writes;
+  await evaluate(`document.querySelector('.entry button[aria-label="Hide"] svg').dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }))`);
+  await poll("the value hidden again", async () => (await evaluate("document.querySelector('.entry .frow:nth-child(2) .value').textContent")) === "••••••••••••••");
+  await wait(250); check.equal(board.writes, beforeHide, "hiding through the icon does not copy the password");
   await click("Open website"); await poll("the website", async () => opened.length === 1); plain("the opened address", opened, ["https://northwind.example/"]);
-  await choose("Build server"); await click("Reveal"); await poll("the key", async () => (await evaluate("document.querySelector('.value.block')?.textContent")) === keyText); await click("Copy key"); await poll("the key copied", async () => board.text === keyText);
+  await choose("Build server"); await click("Reveal"); await poll("the key", async () => (await evaluate("document.querySelector('.value.block')?.textContent")) === keyText); await copyRow("Copy key"); await poll("the key copied", async () => board.text === keyText);
+  // Task 031: the whole row is the copy target. At a larger window, in both languages, on an entry with few fields and one with many: the row under the
+  // pointer, the row with keyboard focus, and the confirmation after Enter copies it.
+  await focused(async () => {
+    const win = running.window, wc = page();
+    win.setContentSize(1400, 900); await poll("the window at 1400 by 900", async () => (await evaluate("innerWidth + 'x' + innerHeight")) === "1400x900");
+    for (const language of ["en", "es"]) {
+      await setting({ language });
+      for (const [title, tag] of [["Northwind Mail", "few"], ["Atlas Card", "many"]]) {
+        await choose(title); await poll("the rows", async () => (await count(".entry .frow.copyable")) > 0);
+        const box = await evaluate("(() => { const r = document.querySelectorAll('.entry .frow.copyable')[0].getBoundingClientRect(); return [Math.round(r.left + r.width / 3), Math.round(r.top + r.height / 2)]; })()");
+        wc.sendInputEvent({ type: "mouseMove", x: box[0], y: box[1] }); await poll("the row under the pointer", () => evaluate("document.querySelectorAll('.entry .frow.copyable')[0].matches(':hover')"));
+        await shoot(`031-hover-${tag}-${language}`, true);
+        wc.sendInputEvent({ type: "mouseMove", x: 5, y: 5 });
+        const rows = await count(".entry .frow.copyable");
+        await evaluate(`document.querySelectorAll('.entry .frow.copyable')[${rows - 1}].focus({ focusVisible: true })`);
+        const before = board.writes;
+        for (const type of ["keyDown", "char", "keyUp"]) wc.sendInputEvent({ type, keyCode: "Enter" });
+        await poll("the keyboard copy", async () => board.writes === before + 1);
+        await poll("the focus ring", () => evaluate("document.activeElement.matches('.frow.copyable:focus-visible')"));
+        await poll("the confirmation", () => evaluate("!!document.querySelector('[class*=toast]')"));
+        await evaluate("(() => { const live = document.querySelector('.toast'); window.__toastCopy = [live.cloneNode(true), live.parentElement]; return true; })()");
+        check.equal(await evaluate("(() => { const t = document.querySelector('.toast .text'); return t.scrollWidth <= t.clientWidth && t.scrollHeight <= t.clientHeight + 1; })()"), true, "the whole confirmation shows");
+        check.equal(await evaluate("(() => { const r = document.activeElement, g = r.closest('.group'); return getComputedStyle(r).borderBottomLeftRadius === '9px' && getComputedStyle(g).borderBottomLeftRadius === '10px'; })()"), true, "the last row's ring follows the card");
+        await shoot(`031-keyboard-${tag}-${language}`, true);
+        if (language === "es" && tag === "many") {
+          // The longest field label the app has, in the confirmation at this size and at the smallest window: a copy of the toast held while it is measured.
+          const longest = "Copiado: clave del código de un solo uso. Se borra en 30 segundos.";
+          const fits = `(() => { const t = document.getElementById("031-long").querySelector(".text"); return t.textContent === ${JSON.stringify(longest)} && t.scrollWidth <= t.clientWidth && t.scrollHeight <= t.clientHeight + 1; })()`;
+          await evaluate(`(() => { document.getElementById("031-long")?.remove(); const [copy, host] = window.__toastCopy; host.querySelectorAll(".toast").forEach(n => n.remove()); copy.id = "031-long"; copy.querySelector(".text").textContent = ${JSON.stringify(longest)}; host.append(copy); })()`);
+          check.equal(await evaluate(fits), true, "the longest confirmation shows whole at 1400 by 900");
+          await shoot("031-toast-longest-es-1400", true);
+          win.setContentSize(920, 640); await poll("the window at 920 by 640", async () => (await evaluate("innerWidth + 'x' + innerHeight")) === "920x640");
+          check.equal(await evaluate(fits), true, "the longest confirmation shows whole at 920 by 640");
+          await shoot("031-toast-longest-es-920", true);
+          await evaluate(`document.getElementById("031-long")?.remove()`);
+          win.setContentSize(1400, 900); await poll("the window at 1400 by 900", async () => (await evaluate("innerWidth + 'x' + innerHeight")) === "1400x900");
+        }
+      }
+    }
+    await setting({ language: "en" }); board.text = ""; win.setContentSize(920, 640); await poll("the window at 920 by 640", async () => (await evaluate("innerWidth + 'x' + innerHeight")) === "920x640");
+  });
+  // The block above spends much of the service's 240 calls a minute; the next steps wait for a fresh minute.
+  await wait(61000);
   await choose("Home Wi-Fi"); await click("Reveal"); await poll("the text", async () => (await evaluate("document.querySelector('.value.block')?.textContent")) === wifiText);
   await choose("Gate code"); check.equal((await text()).includes(gate), true); check.equal((await text()).includes(spare), false);
   await choose("forge"); {
@@ -1014,7 +1504,9 @@ async function main() {
 
   say("the menu: Apps and Export say where they are; Import, Settings and the tips work");
   await click("Menu"); await poll("the menu", () => exists(".popover .menu-item"));
-  await showing("Apps", "In the command line for now: vault apps", "Import", "From another manager or a browser", "Export", "In the command line for now: vault export", "Settings", "Locking, Windows Hello, language, theme", "Show the tips again", "The first-open tour");
+  await showing("Apps", "In the command line for now: vault apps", "Import", "Export", "In the command line for now: vault export", "Settings", "Show the tips again");
+  // Only a line that gives a state stays: the two entries that exist only in the command line say so, and nothing else carries one.
+  plain("the menu lines that stay", await evaluate("[...document.querySelectorAll('.popover .menu-item')].filter(node => node.querySelector('.line')).map(node => node.querySelector('.name').textContent)"), ["Apps", "Export"]);
   plain("the menu lines", await evaluate("[...document.querySelectorAll('.popover .menu-item')].map(node => [node.querySelector('.name').textContent, node.getAttribute('aria-disabled')])"),
     [["Apps", "true"], ["Import", null], ["Export", "true"], ["Settings", null], ["Show the tips again", null]]);
   await evaluate("[...document.querySelectorAll('.popover .menu-item')][0].click()"); check.equal(await exists(".popover"), true); check.equal(await exists(".main"), true);
@@ -1125,10 +1617,12 @@ async function main() {
   await running.stop(); await manager.close().catch(() => undefined);
   for (const api of [asker, other, agent]) await api.close().catch(() => undefined);
   await service.shutdown();
+  await responsiveProcesses();
+  await polishProcesses();
   console.log(`Vault app smoke: ${checks} checks passed, ${shots} screenshots in ${path.relative(root, screens)}.`);
 }
 
-const watchdog = setTimeout(() => { console.error(`Vault app smoke timed out at "${step}".`); finish(2); }, 900000);
+const watchdog = setTimeout(() => { console.error(`Vault app smoke timed out at "${step}".`); finish(2); }, 3600000);
 // Anything that closes the app before this check is done is a failure, even a quiet one.
 let finished = false; const exit = app.exit.bind(app);
 app.exit = code => { if (finished) exit(code); else { console.error(`The app closed before the check finished (${step}).`); exit(3); } };
@@ -1136,8 +1630,8 @@ function finish(code) {
   finished = true; clearTimeout(watchdog);
   // The browser's files are held until the process ends, so a detached command removes the folder a moment after it.
   try { fs.rmSync(path.join(scratch, "home"), { recursive: true, force: true }); } catch {}
-  if (process.platform === "win32" && /^[A-Za-z]:[\\/][\w .\\/-]+$/.test(scratch)) childProcess.spawn("cmd.exe", ["/d", "/s", "/c", `"ping -n 8 127.0.0.1 >nul & rmdir /s /q "${scratch}""`], { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true }).unref();
-  else try { fs.rmSync(scratch, { recursive: true, force: true }); } catch {}
+  // No console program here: a detached cmd opens its own window on the user's screen. Leftovers are swept by the next run.
+  try { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
   app.exit(code);
 }
 if (launch) main().then(() => finish(0), async error => {
