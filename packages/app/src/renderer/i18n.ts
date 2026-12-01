@@ -13,7 +13,7 @@ export type Dictionary = EntriesDictionary & SyncDictionary & ImportDictionary &
   back: string; cancel: string; reveal: string; hide: string; masterPassword: string; repeatIt: string; passwordRange: string; passwordShort: string; passwordMismatch: string;
   unavailable: string; busy: string; limited: string;
   // First run
-  welcomeTitle: string; welcomeBody: string; createChoice: string; createChoiceLine: string; restoreChoice: string; restoreChoiceLine: string; continue: string;
+  welcomeTitle: string; welcomeBody: string; createChoice: string; restoreChoice: string; continue: string;
   createTitle: string; createBody: string; createNotice: string; createButton: string;
   recoveryTitle: string; recoveryBody: string; saveSheet: string; printSheet: string; sheetSaved: string; sheetSaveFailed: string; sheetExists: string; sheetPrintFailed: string; sheetChecked: string; openVault: string; notRestored: string;
   restoreTitle: string; restoreBody: string; backupFile: string; noFile: string; choose: string; backupPassword: string; restoreNotice: string; restoreButton: string; backupWrong: string; backupInvalid: string; backupFirst: string;
@@ -40,7 +40,7 @@ export const en: Dictionary = {
   back: "Back", cancel: "Cancel", reveal: "Reveal", hide: "Hide", masterPassword: "Master password", repeatIt: "Repeat it", passwordRange: "15 to 128 characters.", passwordShort: "Use 15 to 128 characters.", passwordMismatch: "The two passwords are not the same.",
   unavailable: "Vault could not be reached. Try again.", busy: "Vault is busy. Try again in a moment.", limited: "Too many attempts. Wait a moment and try again.",
   welcomeTitle: "Welcome to Vault", welcomeBody: "Vault keeps your passwords encrypted on this computer and shares them only with the Cosmic apps you allow.",
-  createChoice: "Create a new vault", createChoiceLine: "Start empty and import later from a browser or another manager.", restoreChoice: "Restore a backup", restoreChoiceLine: "Open an encrypted Vault backup with its password.", continue: "Continue",
+  createChoice: "Create a new vault", restoreChoice: "Restore a backup", continue: "Continue",
   createTitle: "Choose a master password", createBody: "It unlocks Vault in every app. A long phrase you can remember works best.", createNotice: "Nobody can recover this password for you. The recovery key on the next step can.", createButton: "Create vault",
   recoveryTitle: "Your recovery key", recoveryBody: "It opens Vault if you forget the master password. It is shown only now, so save or print the recovery sheet.", saveSheet: "Save recovery sheet", printSheet: "Print",
   sheetSaved: "Recovery sheet saved.", sheetSaveFailed: "The recovery sheet could not be saved.", sheetExists: "That file already exists. Choose another name.", sheetPrintFailed: "The recovery sheet could not be printed.", sheetChecked: "I saved or printed the recovery sheet", openVault: "Open Vault",
@@ -70,7 +70,7 @@ export const es: Dictionary = {
   back: "Atrás", cancel: "Cancelar", reveal: "Mostrar", hide: "Ocultar", masterPassword: "Contraseña maestra", repeatIt: "Repetirla", passwordRange: "De 15 a 128 caracteres.", passwordShort: "Debe tener de 15 a 128 caracteres.", passwordMismatch: "Las dos contraseñas no coinciden.",
   unavailable: "No se pudo conectar con Vault. Volver a intentar.", busy: "Vault está ocupado. Volver a intentar en un momento.", limited: "Demasiados intentos. Esperar un momento y volver a intentar.",
   welcomeTitle: "Bienvenido a Vault", welcomeBody: "Vault guarda las contraseñas cifradas en este dispositivo y las comparte solo con las apps de Cosmic autorizadas.",
-  createChoice: "Crear una bóveda nueva", createChoiceLine: "Empezar vacía e importar después desde un navegador u otro administrador.", restoreChoice: "Restaurar una copia", restoreChoiceLine: "Abrir una copia cifrada de Vault con su contraseña.", continue: "Continuar",
+  createChoice: "Crear una bóveda nueva", restoreChoice: "Restaurar una copia", continue: "Continuar",
   createTitle: "Elegir una contraseña maestra", createBody: "Desbloquea Vault en todas las apps. Lo mejor es una frase larga y fácil de recordar.", createNotice: "Nadie puede recuperar esta contraseña. La clave de recuperación del paso siguiente sí puede.", createButton: "Crear bóveda",
   recoveryTitle: "La clave de recuperación", recoveryBody: "Abre Vault si se olvida la contraseña maestra. Se muestra solo ahora, por eso conviene guardar o imprimir la hoja de recuperación.", saveSheet: "Guardar hoja de recuperación", printSheet: "Imprimir",
   sheetSaved: "Hoja de recuperación guardada.", sheetSaveFailed: "No se pudo guardar la hoja de recuperación.", sheetExists: "Ese archivo ya existe. Elegir otro nombre.", sheetPrintFailed: "No se pudo imprimir la hoja de recuperación.", sheetChecked: "Guardé o imprimí la hoja de recuperación", openVault: "Abrir Vault",

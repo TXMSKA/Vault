@@ -54,7 +54,7 @@ function generatorPanel(t: Dictionary, use: (password: string) => void): HTMLEle
     div("row", h("strong", { class: "strong" }, t.generate), div("fill"), iconButton("refreshCw", t.makeAnother, again)),
     preview,
     div("fg", div("row", h("span", { class: "label" }, t.lengthLabel), div("fill"), length), slider),
-    div("row gap18", option(t.symbolsLabel, "symbols"), option(t.numbersLabel, "numbers"), option(t.uppercaseLabel, "uppercase")),
+    div("row gap16", option(t.symbolsLabel, "symbols"), option(t.numbersLabel, "numbers"), option(t.uppercaseLabel, "uppercase")),
     div("row", div("fill"), button(t.useGenerated, { primary: true, onclick: () => use(current) })));
 }
 /**
@@ -145,7 +145,7 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
     ],
     key: () => [
       slotFor({ target: "title", label: t.formName, placeholder: t.fieldPlaceholder("keyName") }),
-      slotFor({ target: "field", id: "key", label: t.fieldLabel("key"), placeholder: t.fieldPlaceholder("key"), secret: true, mono: true, tall: 150, part: "f:key" }),
+      slotFor({ target: "field", id: "key", label: t.fieldLabel("key"), placeholder: t.fieldPlaceholder("key"), secret: true, mono: true, tall: 152, part: "f:key" }),
       slotFor({ target: "field", id: "passphrase", label: t.fieldLabel("passphrase"), placeholder: t.fieldPlaceholder("passphrase"), secret: true, mono: true, part: "f:passphrase" }),
     ],
     env: () => [

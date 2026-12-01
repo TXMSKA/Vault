@@ -13,11 +13,11 @@ import type { Context } from "./ui.ts";
 function mainMenu({ t }: Context): MenuItem[] {
   return [
     { label: t.menuApps, line: t.inCommandLine("vault apps"), glyph: "layoutGrid", disabled: true },
-    { label: t.menuImport, line: t.importMenuLine, glyph: "download", run: () => { openImport(); } },
+    { label: t.menuImport, glyph: "download", run: () => { openImport(); } },
     { label: t.menuExport, line: t.inCommandLine("vault export"), glyph: "upload", disabled: true },
-    { label: t.menuSettings, line: t.menuSettingsLine, glyph: "settings2", run: () => { session.page = "settings"; session.mode = "view"; view.redraw(); } },
+    { label: t.menuSettings, glyph: "settings2", run: () => { session.page = "settings"; session.mode = "view"; view.redraw(); } },
     "rule",
-    { label: t.menuTips, line: t.menuTipsLine, glyph: "lightbulb", run: () => { if (session.page !== "list") { session.page = "list"; session.tips = 1; view.redraw(); } else view.tips(); } },
+    { label: t.menuTips, glyph: "lightbulb", run: () => { if (session.page !== "list") { session.page = "list"; session.tips = 1; view.redraw(); } else view.tips(); } },
   ];
 }
 /** The title bar: the app mark and name, Lock and the menu while the vault is open (not at setup, and not while locked), then minimise, maximise and close. */

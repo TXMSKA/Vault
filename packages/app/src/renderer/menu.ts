@@ -18,7 +18,7 @@ export function openPopover(anchor: HTMLElement, content: HTMLElement, options: 
   const box = anchor.getBoundingClientRect(), width = options.width;
   const left = options.align === "right" ? box.right - width : box.left;
   root.style.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`;
-  root.style.top = `${Math.min(box.bottom + 6, Math.max(8, window.innerHeight - root.offsetHeight - 8))}px`;
+  root.style.top = `${Math.min(box.bottom + 8, Math.max(8, window.innerHeight - root.offsetHeight - 8))}px`;
   anchor.setAttribute("aria-expanded", "true"); anchor.classList.add("open");
   let closed = false;
   const outside = (event: Event) => { if (!root.contains(event.target as Node) && !anchor.contains(event.target as Node)) close(); };

@@ -33,7 +33,7 @@ const dots = "••••••••";
 
 /** The Import row of the settings page. */
 export function importSetting(t: Dictionary): HTMLElement {
-  return div("setting", div("scopy", h("strong", { class: "strong" }, t.importTitle), h("span", { class: "line" }, t.importSettingLine)), div("synccontrol", button(t.import, { glyph: "download", onclick: () => { openImport(); } })));
+  return div("setting", div("scopy", h("strong", { class: "strong" }, t.importTitle)), div("synccontrol", button(t.import, { glyph: "download", onclick: () => { openImport(); } })));
 }
 
 /** The list of what did not come across, by name and why: a few at first, every one when the person asks. */
@@ -72,12 +72,12 @@ export function importScreen(context: Context): HTMLElement {
 
   function startView(): HTMLElement {
     const label = h("span", { class: "grow" }, sourceName(progress.source));
-    const line = h("span", { class: "hint" }, t.importSourceLine(progress.source));
+    const line = h("span", { class: "hint" }, t.importSourceLine(progress.source)); line.hidden = !line.textContent;
     const select = h("button", { class: "select wide", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": `${t.importSourceLabel}: ${sourceName(progress.source)}` }, label, icon("chevronDown", 16));
     select.addEventListener("click", () => {
       if (opened(select)) { closePopovers(); return; }
       openMenu(select, SOURCES.map(source => ({ label: sourceName(source), on: source === progress.source, run: () => {
-        progress.source = source; label.textContent = sourceName(source); line.textContent = t.importSourceLine(source); select.setAttribute("aria-label", `${t.importSourceLabel}: ${sourceName(source)}`);
+        progress.source = source; label.textContent = sourceName(source); line.textContent = t.importSourceLine(source); line.hidden = !line.textContent; select.setAttribute("aria-label", `${t.importSourceLabel}: ${sourceName(source)}`);
       } })), { width: 360, align: "left", choose: true, label: t.importSourceLabel });
     });
     const choose = async (file?: File) => {

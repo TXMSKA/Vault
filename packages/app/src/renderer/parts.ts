@@ -59,11 +59,11 @@ export function checkbox(text: string, checked: boolean, onchange: (checked: boo
   input.checked = checked;
   return { root: h("label", { class: "checkbox" }, input, div("box", icon("check", 14, 3)), h("span", {}, text)), input };
 }
-/** A radio row of the board: a ring, filled in the accent when chosen, the name and a line under it. */
-export function choice(group: string, value: string, title: string, line: string, on: boolean, onchange: () => void): { root: HTMLElement; input: HTMLInputElement } {
+/** A radio row of the board: a ring, filled in the accent when chosen, the name, and a line under it only when it gives a fact the name does not. */
+export function choice(group: string, value: string, title: string, line: string | undefined, on: boolean, onchange: () => void): { root: HTMLElement; input: HTMLInputElement } {
   const input = h("input", { type: "radio", class: "sr", name: group, value, checked: on, onchange });
   input.checked = on;
-  const root = h("label", { class: `choice${on ? " on" : ""}` }, input, div("ring", div("dot")), div("copy", h("strong", { class: "strong" }, title), h("span", { class: "line" }, line)));
+  const root = h("label", { class: `choice${on ? " on" : ""}` }, input, div("ring", div("dot")), div("copy", h("strong", { class: "strong" }, title), line ? h("span", { class: "line" }, line) : null));
   return { root, input };
 }
 /** Disables everything in `root` while `work` runs, so a second click or a keystroke cannot repeat it. */

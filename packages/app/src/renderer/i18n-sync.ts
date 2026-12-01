@@ -4,7 +4,7 @@ export type SyncDictionary = {
   viaAccount: string; viaAccountLine: string; viaFolder: string; viaFolderLine: string; folderLabel: string; noFolder: string; folderFirst: string;
   signIn: string; startSync: string; signingTitle: string; signingBody: string; openAgain: string;
   signedIn: string; otherAccount: string; startBody: string; startNotice: string; takenAlert: string; takenBody: string; signOut: string;
-  joinTitle: string; joinChoiceLine: string; joinBody: string; joinFolderBody: string; joinPlaceholder: string; joinRecovery: string; joinUseRecovery: string; joinUsePassword: string;
+  joinTitle: string; joinBody: string; joinFolderBody: string; joinPlaceholder: string; joinRecovery: string; joinUseRecovery: string; joinUsePassword: string;
   join: string; joinWrong: string; joinWrongRecovery: string; joinEmpty: string;
   lastSynced: string; lastSyncedLine(ago: string): string; notYet: string; ago(minutes: number): string; syncNow: string; storage: string; storageLine(used: number, pool: number | null): string;
   computers: string; thisComputer: string; otherComputer: string; turnOff: string; moveToAccount: string;
@@ -24,8 +24,8 @@ const minutes = (value: number) => Math.max(0, Math.floor(Number(value) || 0));
 export const enSync: SyncDictionary = {
   setUp: "Set up", manage: "Manage", syncOn: origin => origin === "folder" ? "On, folder" : "On, Cosmic account", syncPageTitle: "Sync",
   syncIntro: "Entries leave this computer encrypted with the vault's own key. Neither Cosmic nor any service that syncs the folder can read them.",
-  viaAccount: "Cosmic account", viaAccountLine: "Sign in once; every computer signed in to the same account shares this vault. Needs a Cosmic plan that includes Vault sync.",
-  viaFolder: "Folder", viaFolderLine: "A folder on this computer, or one kept in step by a sync service of choice. Vault writes only its own encrypted files there.",
+  viaAccount: "Cosmic account", viaAccountLine: "Needs a Cosmic plan that includes Vault sync.",
+  viaFolder: "Folder", viaFolderLine: "Vault writes only its own encrypted files there.",
   folderLabel: "Folder", noFolder: "No folder chosen", folderFirst: "Choose a folder first.",
   signIn: "Sign in", startSync: "Start sync", signingTitle: "Continue in the browser", signingBody: "The Cosmic sign-in page opened in the browser. Vault continues here once the sign-in is done.", openAgain: "Open the page again",
   signedIn: "Signed in", otherAccount: "Use another account",
@@ -34,7 +34,7 @@ export const enSync: SyncDictionary = {
   takenAlert: "This account already holds a vault from another computer, and it is not this one. Two vaults cannot share one account.",
   takenBody: "This vault stays on this computer unchanged. To move to the account's vault instead, first save an encrypted backup of this vault and check that it restores; then join the account's vault and import the backup into it.",
   signOut: "Sign out",
-  joinTitle: "Join a synced vault", joinChoiceLine: "Use the vault another computer already syncs, through the Cosmic account or a folder.",
+  joinTitle: "Join a synced vault",
   joinBody: "This account holds a vault from another computer. Its master password opens it here.", joinFolderBody: "The master password of the vault in this folder opens it here.",
   joinPlaceholder: "The master password of that vault", joinRecovery: "Recovery key", joinUseRecovery: "Use the recovery key instead", joinUsePassword: "Use the master password instead",
   join: "Join", joinWrong: "That is not the master password of that vault.", joinWrongRecovery: "That recovery key does not open that vault.",
@@ -63,8 +63,8 @@ export const enSync: SyncDictionary = {
 export const esSync: SyncDictionary = {
   setUp: "Configurar", manage: "Administrar", syncOn: origin => origin === "folder" ? "Activa, carpeta" : "Activa, cuenta Cosmic", syncPageTitle: "Sincronización",
   syncIntro: "Las entradas salen de este dispositivo cifradas con la clave propia de la bóveda. Ni Cosmic ni ningún servicio que sincronice la carpeta pueden leerlas.",
-  viaAccount: "Cuenta Cosmic", viaAccountLine: "Se inicia sesión una vez; cada dispositivo con la misma cuenta comparte esta bóveda. Requiere un plan de Cosmic que incluya la sincronización de Vault.",
-  viaFolder: "Carpeta", viaFolderLine: "Una carpeta de este dispositivo, o una que mantiene al día un servicio de sincronización a elección. Vault solo escribe en ella sus propios archivos cifrados.",
+  viaAccount: "Cuenta Cosmic", viaAccountLine: "Requiere un plan de Cosmic que incluya la sincronización de Vault.",
+  viaFolder: "Carpeta", viaFolderLine: "Vault solo escribe en ella sus propios archivos cifrados.",
   folderLabel: "Carpeta", noFolder: "Ninguna carpeta elegida", folderFirst: "Primero, elegir una carpeta.",
   signIn: "Iniciar sesión", startSync: "Iniciar la sincronización", signingTitle: "Continuar en el navegador",
   signingBody: "La página de inicio de sesión de Cosmic se abrió en el navegador. Vault continúa en esta ventana cuando termina el inicio de sesión.", openAgain: "Abrir la página otra vez",
@@ -74,7 +74,7 @@ export const esSync: SyncDictionary = {
   takenAlert: "Esta cuenta ya tiene una bóveda de otro dispositivo, y no es esta. Dos bóvedas no pueden compartir una cuenta.",
   takenBody: "Esta bóveda queda en este dispositivo sin cambios. Para pasar a la bóveda de la cuenta, primero se guarda una copia cifrada de esta bóveda y se comprueba que se restaura; después se une la bóveda de la cuenta y se importa la copia en ella.",
   signOut: "Cerrar sesión",
-  joinTitle: "Unirse a una bóveda sincronizada", joinChoiceLine: "Usar la bóveda que otro dispositivo ya sincroniza, mediante la cuenta Cosmic o una carpeta.",
+  joinTitle: "Unirse a una bóveda sincronizada",
   joinBody: "Esta cuenta tiene una bóveda de otro dispositivo. Su contraseña maestra la abre en este dispositivo.", joinFolderBody: "La contraseña maestra de la bóveda de esta carpeta la abre en este dispositivo.",
   joinPlaceholder: "La contraseña maestra de esa bóveda", joinRecovery: "Clave de recuperación", joinUseRecovery: "Usar la clave de recuperación", joinUsePassword: "Usar la contraseña maestra",
   join: "Unirse", joinWrong: "No es la contraseña maestra de esa bóveda.", joinWrongRecovery: "Esa clave de recuperación no abre esa bóveda.",

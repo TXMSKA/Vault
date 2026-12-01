@@ -13,6 +13,8 @@ export const session = {
   search: "",
   filter: "all" as Filter,
   selected: undefined as string | undefined,
+  /** The person opened the entry or form, rather than the desktop preview selecting the first row. */
+  detailOpen: false,
   mode: "view" as "view" | "edit" | "new",
   kind: undefined as Kind | undefined,
   /** Whether the first list was already shown, so that the first entry opens by itself once and not after the person closed it. */
@@ -24,5 +26,5 @@ export const session = {
 };
 export function resetSession() {
   session.page = "list"; session.entries = []; session.loaded = false; session.search = ""; session.filter = "all"; session.selected = undefined;
-  session.mode = "view"; session.kind = undefined; session.started = false; session.tips = 0;
+  session.mode = "view"; session.kind = undefined; session.detailOpen = false; session.started = false; session.tips = 0;
 }

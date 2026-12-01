@@ -59,7 +59,7 @@ export function settingsScreen(context: Context): HTMLElement {
     knob.addEventListener("click", () => { const value = knob.getAttribute("aria-checked") !== "true"; knob.classList.toggle("on", value); knob.setAttribute("aria-checked", String(value)); flip(value); });
     return knob;
   }
-  const setting = (title: string, line: string, control: HTMLElement, extra?: HTMLElement) => div("setting", div("scopy", h("strong", { class: "strong" }, title), h("span", { class: "line" }, line), extra), control);
+  const setting = (title: string, line: string | undefined, control: HTMLElement, extra?: HTMLElement) => div("setting", div("scopy", h("strong", { class: "strong" }, title), line ? h("span", { class: "line" }, line) : null, extra), control);
   const lastApp = toggle(t.lastAppTitle, current.lockWithLastApp, false, on => { void change("lockWithLastApp", on, () => { lastApp.classList.toggle("on", !on); lastApp.setAttribute("aria-checked", String(!on)); }); });
   const hello: HTMLButtonElement = toggle(t.hello, state.hello, !state.hello && !state.helloAvailable, on => {
     const back = () => { hello.classList.toggle("on", !on); hello.setAttribute("aria-checked", String(!on)); };
@@ -73,12 +73,12 @@ export function settingsScreen(context: Context): HTMLElement {
   const back = iconButton("arrowLeft", t.backToList, () => { session.page = "list"; view.redraw(); }, 18);
   return div("view page", div("sectionhead", back, h("h1", { class: "h h18" }, t.settingsTitle)),
     div("settings",
-      setting(t.idleTitle, t.idleLine, select("idleMinutes", t.idleTitle, IDLE_CHOICES, t.idleChoice)),
-      setting(t.lastAppTitle, t.lastAppLine, lastApp),
+      setting(t.idleTitle, undefined, select("idleMinutes", t.idleTitle, IDLE_CHOICES, t.idleChoice)),
+      setting(t.lastAppTitle, undefined, lastApp),
       setting(t.hello, t.helloLine, hello, unset),
-      setting(t.languageTitle, t.languageLine, select("language", t.languageTitle, LANGUAGE_CHOICES, t.languageChoice)),
-      setting(t.themeTitle, t.themeLine, select("theme", t.themeTitle, THEME_CHOICES, t.themeChoice)),
+      setting(t.languageTitle, undefined, select("language", t.languageTitle, LANGUAGE_CHOICES, t.languageChoice)),
+      setting(t.themeTitle, undefined, select("theme", t.themeTitle, THEME_CHOICES, t.themeChoice)),
       syncSetting(t),
       importSetting(t),
-      status));
+      status, state.version ? h("p", { class: "line about" }, `Vault ${state.version}`) : null));
 }
