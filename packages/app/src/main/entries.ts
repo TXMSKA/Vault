@@ -100,6 +100,7 @@ export function createEntries(options: EntriesOptions) {
     }),
     reveal: (id: string, name: string) => run(async service => ({ value: found(part((await service.entries.get(id)).entry, name)) })),
     copy: (id: string, name: string) => run(async service => { await options.clipboard.copy(found(part((await service.entries.get(id)).entry, name))); return {}; }),
+    copySelection: (value: string) => run(async () => { await options.clipboard.copy(found(value)); return {}; }),
     code: (id: string) => run(async service => {
       const entry = (await service.entries.get(id)).entry; if (!entry.totp) throw { code: "not_found" };
       const key = parseKey(entry.totp); if (!key) throw { code: "invalid_code_key" };
@@ -151,10 +152,14 @@ export function createEntries(options: EntriesOptions) {
         } catch (error) { for (let i = 0; i < uploaded.length; i += 64) await service.chunks.remove(uploaded.slice(i, i + 64)).catch(() => undefined); throw error; }
       }); } finally { for (const [id, file] of used) { file.bytes.fill(0); pending.delete(id); } }
     },
-    download: (entryId: string, fileId: string, target: string) => run(async service => {
-      const entry = (await service.entries.get(entryId)).entry, file = entry.files.find(file => file.id === fileId);
+    download: (entryId: string, fileId: string, choose: (name: string) => Promise<string | undefined>) => run(async service => {
+      const ticket = generation, entry = (await service.entries.get(entryId)).entry, file = entry.files.find(file => file.id === fileId);
+      if (ticket !== generation) throw { code: "locked" };
       if (!file) throw { code: "not_found" };
-      const temporary = `${target}.${randomUUID()}.tmp`, ticket = generation; let size = 0;
+      const target = await choose(file.name);
+      if (ticket !== generation) throw { code: "locked" };
+      if (!target) throw { code: "cancelled" };
+      const temporary = `${target}.${randomUUID()}.tmp`; let size = 0;
       try {
         const handle = await open(temporary, "wx", 0o600);
         try {
@@ -167,6 +172,7 @@ export function createEntries(options: EntriesOptions) {
           }
           if (size !== file.size || ticket !== generation) throw { code: ticket !== generation ? "locked" : "invalid" };
         } finally { await handle.close(); }
+        if (ticket !== generation) throw { code: "locked" };
         await rename(temporary, target); return {};
       } finally { await rm(temporary, { force: true }); }
     }),

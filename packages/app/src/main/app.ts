@@ -1,14 +1,16 @@
-import { app, clipboard, dialog, Menu, nativeTheme, protocol, session, shell } from "electron";
+import { app, clipboard, ClipboardItem, dialog, Menu, nativeTheme, protocol, session, shell } from "electron";
 import type { BrowserWindow, WebContents } from "electron";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, resolveHome } from "vault-client";
 import { filename } from "vault-core";
+import { readVersion } from "./version.js";
 import type { AppState, ImportChoice, ImportMapping, ImportSource, Result } from "../shared/api.js";
 import { parseArgs } from "./args.ts";
-import { createClipboard } from "./clipboard.ts";
+import { createClipboard, windowsClipboard } from "./clipboard.ts";
 import type { ClipboardPort } from "./clipboard.ts";
 import { createEntries } from "./entries.ts";
 import { createImports } from "./imports.ts";
@@ -17,6 +19,7 @@ import { kitName, readBackup, writeKit } from "./files.ts";
 import { registerIpc, STATE_CHANNEL } from "./ipc.ts";
 import type { Handlers } from "./ipc.ts";
 import { createLink, IDENTITY } from "./link.ts";
+import { loadListWidth } from "./list-width.ts";
 import type { Link } from "./link.ts";
 import { dataFolder } from "./paths.ts";
 import { SCHEME } from "./protocol.ts";
@@ -27,6 +30,19 @@ import { createUpdates } from "./update.ts";
 import type { UpdaterPort } from "./update.ts";
 import { createWindow, secureSession } from "./window.ts";
 export const PARTITION = "vault-app";
+function nativeHelper() {
+  const root = app.isPackaged ? join(dirname(process.execPath), "lib") : fileURLToPath(new URL("../../..", import.meta.url));
+  return join(root, "helper", "bin", "vault-helper.exe");
+}
+function clearWindowsClipboard(marker: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const helper = execFile(nativeHelper(), ["clipboard-clear"], { windowsHide: true, timeout: 60000, maxBuffer: 128 }, error => {
+      if (error) reject(new Error("clipboard unavailable")); else resolve();
+    });
+    helper.stdin?.on("error", () => {});
+    helper.stdin?.end(`${JSON.stringify({ marker })}\n`);
+  });
+}
 /** What the app asks of the operating system's dialogs and printers; a test replaces them, since nobody is there to answer. */
 export type Platform = {
   saveFile(window: BrowserWindow): Promise<string | undefined>;
@@ -65,7 +81,9 @@ export const systemPlatform: Platform = {
     const answer = await dialog.showOpenDialog(window, { properties: ["openDirectory", "createDirectory"] });
     return answer.canceled ? undefined : answer.filePaths[0];
   },
-  clipboard: { readText: () => clipboard.readText(), writeText: text => clipboard.writeText(text), clear: () => clipboard.clear() },
+  clipboard: process.platform === "win32"
+    ? windowsClipboard(formats => clipboard.write([new ClipboardItem(formats)]), clearWindowsClipboard)
+    : { readText: () => clipboard.readText(), writeText: text => clipboard.writeText(text), clear: () => clipboard.clear() },
   openUrl: url => shell.openExternal(url),
   print: contents => new Promise(done => contents.print({ silent: false, printBackground: true, pageSize: "A4", margins: { marginType: "none" } }, (printed, reason) => done(printed ? { ok: true } : { ok: false, code: /cancel/i.test(reason) ? "cancelled" : "print_failed" }))),
 };
@@ -100,6 +118,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   const handle = () => { const bytes = window.getNativeWindowHandle(); return (bytes.length >= 8 ? bytes.readBigUInt64LE(0) : BigInt(bytes.readUInt32LE(0))).toString(); };
   const link = createLink({ connect: () => connect({ app: IDENTITY, home }), handle });
   const tour = createTour(app.getPath("userData")); await tour.load();
+  const listWidth = await loadListWidth(app.getPath("userData")), versionText = await readVersion(join(here, "..", "..", "package.json"));
   const copied = createClipboard(platform.clipboard, clipboardMs === undefined ? {} : { ms: clipboardMs });
   const entries = createEntries({ service: () => link.service(), clipboard: copied, openUrl: platform.openUrl });
   const imports = createImports({ service: () => link.service() });
@@ -119,12 +138,15 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   });
   const reveal = () => { if (window.isDestroyed()) return; if (window.isMinimized()) window.restore(); window.show(); window.focus(); void updates.start(); };
   let sent = "", background = "", closing = false, force = false, open = false;
+  // Before the Windows setting is available, wait out the maximum Windows double-click interval.
+  const maxWindowsDoubleClickMs = 5000;
+  let doubleClickMs = process.platform === "win32" ? maxWindowsDoubleClickMs : 500;
   const compose = (): AppState => {
     const snapshot = link.snapshot();
     return {
       phase: snapshot.phase, problem: snapshot.problem, created: snapshot.created, unlocked: snapshot.unlocked, hello: snapshot.hello, helloAvailable: snapshot.helloAvailable, settings: snapshot.settings,
-      tour: tour.pending(), closing, prompt: snapshot.prompt,
-      language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: resolveTheme(snapshot.settings.theme, nativeTheme.shouldUseDarkColors), computer: hostname(), maximized: window.isMaximized(),
+      tour: tour.pending(), listWidth: listWidth.get(), doubleClickMs, closing, prompt: snapshot.prompt,
+      language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: resolveTheme(snapshot.settings.theme, nativeTheme.shouldUseDarkColors), computer: hostname(), version: versionText, maximized: window.isMaximized(),
     };
   };
   const push = () => {
@@ -133,10 +155,23 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     if (BACKGROUNDS[state.theme].surface !== background) { background = BACKGROUNDS[state.theme].surface; window.setBackgroundColor(background); }
     if (key !== sent) { sent = key; if (!window.webContents.isLoading()) window.webContents.send(STATE_CHANNEL, state); }
   };
+  let readingMouseSettings = false;
+  const refreshMouseSettings = () => {
+    if (process.platform !== "win32" || readingMouseSettings) return;
+    readingMouseSettings = true;
+    const helper = execFile(nativeHelper(), ["double-click-time"], { windowsHide: true, timeout: 60000, maxBuffer: 128 }, (error, stdout) => {
+      readingMouseSettings = false;
+      const ms = Number(/^\{"ms":([1-9]\d{0,3})\}\n$/.exec(stdout)?.[1]);
+      if (!error && ms >= 1 && ms <= maxWindowsDoubleClickMs) { doubleClickMs = ms; push(); }
+    });
+    helper.stdin?.on("error", () => {});
+    helper.stdin?.end("{}\n");
+  };
+  refreshMouseSettings();
   // Nothing deleted can be put back, and no list is kept, once the vault is locked.
   link.onChange(snapshot => { if (open && !snapshot.unlocked) { entries.forget(); imports.forget(); } open = snapshot.unlocked; push(); }); link.onArrival(reveal);
   nativeTheme.on("updated", push); window.on("maximize", push); window.on("unmaximize", push);
-  window.on("focus", () => { sync.foreground(true); void link.refresh(); }); window.on("blur", () => { sync.foreground(false); });
+  window.on("focus", () => { sync.foreground(true); refreshMouseSettings(); void link.refresh(); }); window.on("blur", () => { sync.foreground(false); });
   app.on("second-instance", () => { idle?.interact(); reveal(); });
   // Closing while the recovery key is on screen and was neither saved nor printed asks first; the window shows the question and answers it.
   // A close the person confirmed passes once.
@@ -187,6 +222,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     entryCopy: ({ id, part }) => read(entries.copy(id, part)),
     entryCode: ({ id }) => read(entries.code(id)),
     entryCopyCode: ({ id }) => read(entries.copyCode(id)),
+    entryCopySelection: ({ text }) => link.snapshot().unlocked ? read(entries.copySelection(text)) : { ok: false, code: "locked" },
     entryOpenSite: ({ id }) => read(entries.openSite(id)),
     entryFavorite: ({ id, favorite }) => read(entries.favorite(id, favorite)),
     entrySave: ({ entry, expected }) => read(entries.save(entry, expected)),
@@ -198,11 +234,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
       return link.snapshot().unlocked ? read(entries.attach(path)) : { ok: false, code: "locked" };
     },
     entryAttachDropped: ({ path }) => link.snapshot().unlocked ? read(entries.attach(path)) : { ok: false, code: "locked" },
-    entryDownload: async ({ id, file }) => {
-      const opened = await read(entries.open(id)); if (!opened.ok) return opened;
-      const found = opened.entry.files.find(item => item.id === file); if (!found) return { ok: false, code: "not_found" };
-      const target = await platform.saveAttachment(window, found.name); return target ? read(entries.download(id, file, target)) : { ok: false, code: "cancelled" };
-    },
+    entryDownload: ({ id, file }) => read(entries.download(id, file, name => platform.saveAttachment(window, name))),
     entryDiscard: () => entries.discard(),
     importChoose: async () => {
       if (!link.snapshot().unlocked) return { ok: false, code: "locked" };
@@ -229,6 +261,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     syncAcceptanceWait: () => read(sync.acceptanceWait()),
     syncAcceptanceOpen: () => read(sync.openAcceptance()),
     saveSettings: next => link.saveSettings(next),
+    setListWidth: async ({ width }) => { const saved = listWidth.save(width); push(); await saved; return { ok: true }; },
     enableHello: ({ password }) => link.enableHello(password),
     disableHello: () => link.disableHello(),
     dismissTour: async () => { await tour.dismiss(); push(); return { ok: true }; },
@@ -242,9 +275,9 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   };
   const unregister = registerIpc(() => window.isDestroyed() ? undefined : window.webContents, handlers);
   let stopping: Promise<void> | undefined;
-  const stop = () => stopping ??= (async () => { idle?.interact(); updates.stop(); unregister(); await copied.flush(); entries.forget(); imports.forget(); await link.stop(); })();
+  const stop = () => stopping ??= (async () => { idle?.interact(); updates.stop(); unregister(); await Promise.all([copied.close(), listWidth.flush()]); entries.forget(); imports.forget(); await link.stop(); })();
   // Quitting leaves the service first, so Vault locks as its settings say when this was the last app.
-  app.on("before-quit", event => { if (stopping) return; event.preventDefault(); void stop().finally(() => app.exit(0)); });
+  app.on("before-quit", event => { event.preventDefault(); void stop().finally(() => app.exit(0)); });
   window.on("closed", () => app.quit()); app.on("window-all-closed", () => app.quit());
   window.once("ready-to-show", () => { if (!promptsOnly) reveal(); });
   await window.loadURL(`app://vault/`);

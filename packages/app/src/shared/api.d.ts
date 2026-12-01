@@ -65,7 +65,12 @@ export type AppState = {
   language: Language;
   theme: Theme;
   computer: string;
+  /** The version of the app as the person reads it, such as "1.0.0 beta (build 1)"; empty when it cannot be read. */
+  version: string;
   maximized: boolean;
+  /** The preferred list width in pixels before fitting it to the current window. */
+  listWidth: number;
+  doubleClickMs: number;
   /** The first-open tips were never dismissed. */
   tour: boolean;
   /** Closing the window was asked while the recovery key is on screen and not yet saved or printed; the window asks first. */
@@ -110,6 +115,8 @@ export interface VaultBridge {
   /** The one-time code now, and the seconds until it changes. */
   entryCode(input: { id: string }): Promise<Result<{ code: string; remaining: number }>>;
   entryCopyCode(input: { id: string }): Promise<Result>;
+  /** Puts text the person selected inside a revealed field on the clipboard, the same way a row copy does. */
+  entryCopySelection(input: { text: string }): Promise<Result>;
   entryOpenSite(input: { id: string }): Promise<Result>;
   entryFavorite(input: { id: string; favorite: boolean }): Promise<Result<{ version: number }>>;
   /** `expected` is the version the window saw, or 0 for a new entry. An entry that changed meanwhile answers `conflict`. */
@@ -150,6 +157,7 @@ export interface VaultBridge {
   /** Opens the same account page again, without starting another acceptance. */
   syncAcceptanceOpen(): Promise<Result>;
   saveSettings(input: SettingsView): Promise<Result>;
+  setListWidth(input: { width: number }): Promise<Result>;
   enableHello(input: { password: string }): Promise<Result>;
   disableHello(): Promise<Result>;
   dismissTour(): Promise<Result>;

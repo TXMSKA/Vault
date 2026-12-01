@@ -1,11 +1,13 @@
 import type { EntryView, FieldView } from "../shared/api.js";
+import { copyTarget, DOUBLE_CLICK_MS } from "./copy-target.ts";
 import { div, h } from "./dom.ts";
 import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
 import { fieldTitle, ordered } from "./kinds.ts";
 import { button, iconButton, notice } from "./parts.ts";
+import { protectSelectionCopy } from "./selection-copy.ts";
 import { codeGroups, initial } from "./text.ts";
-import { bridge } from "./ui.ts";
+import { bridge, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
 export type EntryHooks = {
   edit(): void;
@@ -28,6 +30,7 @@ type Row = { label: string; part?: string; secret: boolean; text?: string; mono?
  */
 export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): EntryPane {
   let disposed = false, timer: number | undefined;
+  const doubleClickMs = () => view.state().doubleClickMs ?? DOUBLE_CLICK_MS;
   const copy = async (label: string, part: string) => {
     const result = await bridge.entryCopy({ id: entry.id, part });
     if (result.ok) hooks.toast(t.copied(label)); else hooks.failed(result.code);
@@ -38,6 +41,7 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     const paint = () => {
       value.textContent = shown ?? (spec.secret ? DOTS : spec.text ?? "");
       value.className = `value selectable${spec.mono || spec.secret ? " mono" : ""}${spec.block && shown !== undefined ? " block" : ""}`;
+      if (spec.secret && shown !== undefined) value.setAttribute("data-protected", ""); else value.removeAttribute("data-protected");
     };
     if (spec.secret && spec.part) {
       const part = spec.part, eye = iconButton("eye", t.reveal, async () => {
@@ -48,9 +52,10 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
       eye.setAttribute("aria-pressed", "false"); actions.push(eye);
     }
     if (spec.site) actions.push(iconButton("externalLink", t.openWebsite, async () => { const result = await bridge.entryOpenSite({ id: entry.id }); if (!result.ok) hooks.failed(result.code); }));
-    if (spec.part) { const part = spec.part; actions.push(iconButton("copy", t.copyField(spec.label), () => { void copy(spec.label, part); })); }
     paint();
-    return div("frow", div("fcopy", h("span", { class: "label" }, spec.label), value), ...actions);
+    const row = div("frow", div("fcopy", h("span", { class: "label" }, spec.label), value), ...actions);
+    if (spec.part) { const part = spec.part; copyTarget(row, t.copyField(spec.label), () => copy(spec.label, part), doubleClickMs); }
+    return row;
   };
   const fieldRow = (field: FieldView, mono = false): Row => ({ label: fieldTitle(t, entry.kind, field), part: `f:${field.id}`, secret: field.secret, text: field.value ?? "", mono: mono || field.id === "key", block: field.id === "key", site: field.id === "website" });
   const rows: HTMLElement[] = [];
@@ -82,11 +87,12 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     void fetchCode();
     // Once a second the seconds go down; at zero the next code is asked for.
     timer ??= window.setInterval(() => { if (code) { paint(); if (!fetching && Date.now() >= expires) void fetchCode(); } }, 1000);
+    value.setAttribute("data-protected", "");
     const label = t.oneTimeCode;
-    return div("frow", div("fcopy", h("span", { class: "label" }, label), value), seconds, iconButton("copy", t.copyField(label), async () => {
+    return copyTarget(div("frow", div("fcopy", h("span", { class: "label" }, label), value), seconds), t.copyField(label), async () => {
       const result = await bridge.entryCopyCode({ id: entry.id });
       if (result.ok) hooks.toast(t.copied(label)); else hooks.failed(result.code);
-    }));
+    }, doubleClickMs);
   }
   const star = iconButton("star", entry.favorite ? t.removeFavourite : t.addFavourite, () => hooks.favourite(!entry.favorite));
   star.classList.toggle("on", entry.favorite); star.setAttribute("aria-pressed", String(entry.favorite));
@@ -109,5 +115,6 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     rows.length ? div("group", ...rows) : null,
     apps,
     div("clip", icon("clock", 14), h("span", {}, t.clipboardNote)));
-  return { root, dispose() { disposed = true; if (timer !== undefined) clearInterval(timer); timer = undefined; } };
+  const unprotect = protectSelectionCopy(document, root, async text => { const result = await bridge.entryCopySelection({ text }); if (disposed) return; if (result.ok) hooks.toast(t.copiedSelection); else hooks.failed(result.code); });
+  return { root, dispose() { unprotect(); disposed = true; if (timer !== undefined) clearInterval(timer); timer = undefined; } };
 }

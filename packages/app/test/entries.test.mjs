@@ -5,7 +5,8 @@ import { mkdtemp, mkdir, open, readFile, readdir, rm, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CHUNK_BYTES, MAX_FILE_BYTES, newEntry } from "vault-core";
-import { createClipboard, CLIPBOARD_MS } from "../dist/main/clipboard.js";
+import * as clipboardModule from "../dist/main/clipboard.js";
+const { createClipboard, CLIPBOARD_MS } = clipboardModule;
 import { createEntries, detailOf, merge, summarize, viewOf, UNDO_MS } from "../dist/main/entries.js";
 import { dataFolder, SERVICE_FOLDERS } from "../dist/main/paths.js";
 import { DEFAULTS, IDLE_MINUTES, isSettings, LANGUAGES, THEMES, toService } from "../dist/main/settings.js";
@@ -54,10 +55,19 @@ try {
     const stored = rows.get(input.id).entry.files[0]; check.equal(stored.chunks.length, 65);
     check.deepEqual(await entries.save({ ...input, files: [attached.file.id] }, 1), { ok: true, version: 2 }); check.deepEqual(puts, [64, 1]);
     check.deepEqual(await entries.save(input, 2), { ok: true, version: 3 }); check.equal(rows.get(input.id).entry.files[0].id, attached.file.id);
-    await writeFile(target, "replace this"); check.deepEqual(await entries.download(input.id, attached.file.id, target), { ok: true }); check.deepEqual(gets, [64, 1]);
+    const chooseTarget = async () => target;
+    await writeFile(target, "replace this"); check.deepEqual(await entries.download(input.id, attached.file.id, chooseTarget), { ok: true }); check.deepEqual(gets, [64, 1]);
     const downloaded = await readFile(target); try { check.equal(createHash("sha256").update(downloaded).digest("hex") === createHash("sha256").update(bytes).digest("hex"), true); } finally { downloaded.fill(0); }
-    check.deepEqual(await entries.download(input.id, randomUUID(), target), { ok: false, code: "not_found" });
-    failGet = true; check.deepEqual(await entries.download(input.id, attached.file.id, target), { ok: false, code: "unavailable" }); failGet = false;
+    check.deepEqual(await entries.download(input.id, randomUUID(), chooseTarget), { ok: false, code: "not_found" });
+    failGet = true; check.deepEqual(await entries.download(input.id, attached.file.id, chooseTarget), { ok: false, code: "unavailable" }); failGet = false;
+    const readEntry = client.entries.get;
+    client.entries.get = async id => { const row = await readEntry(id); entries.forget(); return row; };
+    await writeFile(target, "keep this");
+    try { check.deepEqual(await entries.download(input.id, attached.file.id, chooseTarget), { ok: false, code: "locked" }); }
+    finally { client.entries.get = readEntry; }
+    check.deepEqual(await entries.download(input.id, attached.file.id, async () => { entries.forget(); return target; }), { ok: false, code: "locked" });
+    check.deepEqual(await entries.download(input.id, attached.file.id, async () => undefined), { ok: false, code: "cancelled" });
+    check.equal(await readFile(target, "utf8"), "keep this"); await writeFile(target, bytes);
     check.equal((await readdir(scratch)).some(name => name.endsWith(".tmp")), false); check.equal((await readFile(target)).equals(bytes), true);
     const second = await entries.attach(source); check.equal(second.ok, true);
     check.deepEqual(await entries.save({ ...input, files: [second.file.id, attached.file.id] }, 3), { ok: true, version: 4 }); check.deepEqual(rows.get(input.id).entry.files.map(file => file.id), [second.file.id, attached.file.id]);
@@ -152,6 +162,40 @@ try {
     const port = () => { const state = { text: "mine", writes: [], clears: 0, broken: false }; return { state, port: { async readText() { if (state.broken) throw new Error("x"); return state.text; }, async writeText(text) { state.text = text; state.writes.push(text); }, clear() { state.clears++; state.text = ""; } } }; };
     check.equal(CLIPBOARD_MS, 30000);
     {
+      check.equal(typeof clipboardModule.windowsClipboard === "function", true, "Windows copies require a protected clipboard adapter");
+      const clock = timers(), writes = [], clears = [];
+      let busy = true;
+      const board = clipboardModule.windowsClipboard(async formats => { writes.push(formats); }, async marker => {
+        clears.push(marker);
+        if (busy) throw new Error("clipboard busy");
+      });
+      const clip = createClipboard(board, { timers: clock.api });
+      await clip.copy("sample text");
+      const native = name => `electron application/osclipboard;format="${name}"`;
+      const written = writes[0], marker = await written[native("ExcludeClipboardContentFromMonitorProcessing")].text();
+      check.equal(writes.length === 1 && written["text/plain"] === "sample text" && /^[0-9a-f]{32}$/.test(marker), true);
+      for (const name of ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]) {
+        const bytes = new Uint8Array(await written[native(name)].arrayBuffer());
+        check.equal(bytes.length === 4 && bytes.every(byte => byte === 0), true);
+      }
+      [...clock.set.values()][0].run(); await wait(5);
+      check.equal(clip.pending() && clears[0] === marker && clock.set.size === 1, true, "expiry retries a busy clipboard");
+      busy = false;
+      [...clock.set.values()][0].run(); await wait(5);
+      check.equal(!clip.pending() && clears.length === 2 && clears[1] === marker, true);
+    }
+    {
+      const clock = timers(), board = port(), clip = createClipboard(board.port, { timers: clock.api });
+      let release;
+      board.port.writeText = async text => { await new Promise(done => { release = done; }); board.state.text = text; };
+      const write = clip.copy("queued");
+      await wait(5);
+      const flush = clip.flush();
+      release();
+      await Promise.all([write, flush]);
+      check.equal(board.state.text === "" && !clip.pending(), true, "quit waits for a copy already in progress");
+    }
+    {
       const clock = timers(), board = port(), clip = createClipboard(board.port, { timers: clock.api });
       await clip.copy("first"); check.deepEqual([board.state.text, clock.set.size, [...clock.set.values()][0].ms, clip.pending()], ["first", 1, 30000, true]);
       [...clock.set.values()][0].run(); await wait(5); check.deepEqual([board.state.text, board.state.clears, clip.pending()], ["", 1, false]);
@@ -176,6 +220,16 @@ try {
       await clip.flush(); check.equal(board.state.clears, 1);
       await clip.copy("other"); board.state.text = "changed"; await clip.flush(); check.deepEqual([board.state.text, board.state.clears], ["changed", 1]);
       await clip.copy("again"); board.state.broken = true; await clip.flush(); check.equal(board.state.clears, 1);
+    }
+    {
+      const clock = timers(), board = port(), write = board.port.writeText;
+      board.port.writeText = text => text === "failed" ? Promise.reject(new Error("clipboard unavailable")) : write(text);
+      const clip = createClipboard(board.port, { timers: clock.api });
+      await Promise.all(["first", "second", "last"].map(value => clip.copy(value)));
+      await assert.rejects(clip.copy("failed"), /clipboard unavailable/);
+      check.deepEqual([board.state.text, clock.set.size], ["last", 1], "A failed copy preserves the previous expiry");
+      [...clock.set.values()][0].run(); await wait(5);
+      check.deepEqual([board.state.text, board.state.clears], ["", 1]);
     }
     {
       // With the real timer: a short time, as the test option of the main process sets it.
@@ -215,6 +269,8 @@ try {
     check.deepEqual(await entries.reveal(blank.id, "note"), { ok: false, code: "not_found" }); check.deepEqual(await entries.reveal(blank.id, "f:password"), { ok: false, code: "not_found" }); rows.delete(blank.id);
     const copied = await entries.copy(one.id, "f:password");
     check.deepEqual(copied, { ok: true }); check.equal(board.text, canary); clean(copied, "copy"); await wait(120); check.deepEqual([board.text, board.clears], ["", 1]);
+    // Part of a revealed value, selected in the window, goes through the same clipboard and the same 30 second clear.
+    const partial = await entries.copySelection("part of a value"); check.deepEqual(partial, { ok: true }); check.equal(board.text, "part of a value"); clean(partial, "copy selection"); await wait(120); check.deepEqual([board.text, board.clears], ["", 2]);
     // The code is made here from the stored key; only the code and its seconds come out.
     now = 59000; const code = await entries.code(one.id);
     check.deepEqual(code, { ok: true, code: totp(Buffer.from("12345678901234567890"), 59000).code, remaining: 1 }); clean(code, "code"); check.equal(code.code, "287082");
@@ -276,6 +332,7 @@ try {
       for (const part of ["", "f:", "f", "name", "note ", "F:password", `f:${"x".repeat(101)}`, "f:a\0b", 5, null, ["note"]]) check.equal(accepts(call, { id, part }), false, String(part));
       check.equal(accepts(call, { id }), false); check.equal(accepts(call, { part: "note" }), false); check.equal(accepts(call, { id, part: "note", extra: 1 }), false);
     }
+    check.equal(accepts("entryCopySelection", { text: "part" }), true); for (const text of ["", "x".repeat(32001), "a b", 5, null]) check.equal(accepts("entryCopySelection", { text }), false); check.equal(accepts("entryCopySelection", { text: "p", extra: 1 }), false); check.equal(accepts("entryCopySelection", {}), false);
     check.equal(accepts("entryFavorite", { id, favorite: true }), true); check.equal(accepts("entryFavorite", { id, favorite: "yes" }), false); check.equal(accepts("entryFavorite", { id }), false);
     for (const call of ["entryRemove"]) { check.equal(accepts(call, { id, expected: 3 }), true); for (const expected of [-1, 1.5, "3", null, Infinity, 2 ** 60]) check.equal(accepts(call, { id, expected }), false, String(expected)); }
     check.equal(accepts("entrySave", { entry, expected: 0 }), true); check.equal(accepts("entrySave", { entry, expected: 7 }), true); check.equal(accepts("entrySave", { entry }), false); check.equal(accepts("entrySave", { entry, expected: 0, extra: 1 }), false);
@@ -298,7 +355,7 @@ try {
     check.equal(accepts("importCommit", { session, rest: "keep", items: { 0: "both", 12: "replace" } }), true); check.equal(accepts("importCommit", { session, rest: "keep", items: {} }), true);
     for (const bad of [{ session, rest: "nope", items: {} }, { session, rest: "keep", items: { 0: "nope" } }, { session, rest: "keep", items: { x: "keep" } }, { session, rest: "keep", items: [] }, { session, rest: "keep", items: Object.fromEntries(Array.from({ length: 10001 }, (_, n) => [n, "keep"])) }, { session, rest: "keep" }]) check.equal(accepts("importCommit", bad), false);
     check.equal(accepts("importCancel", { session }), true); check.equal(accepts("importCancel", { session: "x" }), false);
-    check.equal(Object.keys(SHAPES).length, 66);
+    check.equal(Object.keys(SHAPES).length, 68);
   }
 
   // ---- the settings the window offers are the ones the service takes ------------------------------------------------------------------------------------

@@ -39,7 +39,17 @@ static class VaultHelper {
   [DllImport("combase.dll", PreserveSig = false)] static extern void WindowsDeleteString(IntPtr value);
   [DllImport("combase.dll", PreserveSig = false)] static extern void RoGetActivationFactory(IntPtr name, ref Guid iid, [MarshalAs(UnmanagedType.IInspectable)] out object factory);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetDoubleClickTime();
   [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wparam, string lparam, uint flags, uint timeout, out UIntPtr result);
+  [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")] static extern bool CloseClipboard();
+  [DllImport("user32.dll")] static extern bool EmptyClipboard();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+  [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
+  [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
+  [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr memory);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr memory);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr memory);
 
   [STAThread]
   static int Main(string[] args) {
@@ -62,12 +72,38 @@ static class VaultHelper {
       case "dpapi-protect": return Seal(Request("data")["data"], true);
       case "dpapi-unprotect": return Seal(Request("data")["data"], false);
       case "foreground-window": Request(); return "{\"hwnd\":" + Quote(Foreground()) + "}";
+      case "double-click-time": Request(); return "{\"ms\":" + GetDoubleClickTime().ToString(CultureInfo.InvariantCulture) + "}";
+      case "clipboard-clear": ClearClipboard(Request("marker")["marker"]); return "{\"ok\":true}";
       case "protect-folder": ProtectFolder(Absolute(Request("path")["path"])); return "{\"ok\":true}";
       case "check-file": CheckFile(Absolute(Request("path")["path"])); return "{\"ok\":true}";
       case "user-path-add": return "{\"changed\":" + (ChangeUserPath(Absolute(Request("path")["path"]), true) ? "true" : "false") + "}";
       case "user-path-remove": return "{\"changed\":" + (ChangeUserPath(Absolute(Request("path")["path"]), false) ? "true" : "false") + "}";
       default: throw new Refused();
     }
+  }
+
+  // Compare and empty under one clipboard lock so a copy from another application stays intact.
+  static void ClearClipboard(string marker) {
+    if (marker.Length != 32) throw new Refused();
+    foreach (char c in marker) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) throw new Refused();
+    uint format = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+    if (format == 0) throw new Refused();
+    for (int attempt = 0; !OpenClipboard(IntPtr.Zero); attempt++) {
+      if (attempt == 49) throw new Refused();
+      Thread.Sleep(20);
+    }
+    try {
+      if (!IsClipboardFormatAvailable(format)) return;
+      IntPtr memory = GetClipboardData(format);
+      if (memory == IntPtr.Zero) throw new Refused();
+      if (GlobalSize(memory).ToUInt64() < (ulong)marker.Length) return;
+      IntPtr bytes = GlobalLock(memory);
+      if (bytes == IntPtr.Zero) throw new Refused();
+      try {
+        for (int i = 0; i < marker.Length; i++) if (Marshal.ReadByte(bytes, i) != marker[i]) return;
+      } finally { GlobalUnlock(memory); }
+      if (!EmptyClipboard()) throw new Refused();
+    } finally { CloseClipboard(); }
   }
 
   // Windows Hello.
