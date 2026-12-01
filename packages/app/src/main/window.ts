@@ -19,10 +19,10 @@ export function lockDown(contents: WebContents) {
   contents.setZoomFactor(1); void contents.setVisualZoomLevelLimits(1, 1);
   contents.on("before-input-event", (event, input) => { if (input.type === "keyDown" && (input.control || input.meta) && ["+", "-", "=", "0"].includes(input.key)) event.preventDefault(); });
 }
-/** The frameless window: 920 by 640 at the least, its own colours from the first paint, and a page that can reach nothing but the bridge. */
+/** The frameless window starts at 920 by 640 and can narrow to a single pane. */
 export function createWindow(options: { preload: string; partition: string; background: string; icon?: string }) {
   const window = new BrowserWindow({
-    width: WIDTH, height: HEIGHT, minWidth: WIDTH, minHeight: HEIGHT, frame: false, show: false, title: "Vault", backgroundColor: options.background,
+    width: WIDTH, height: HEIGHT, minWidth: 360, minHeight: 336, frame: false, show: false, title: "Vault", backgroundColor: options.background,
     ...options.icon ? { icon: options.icon } : {},
     webPreferences: {
       preload: options.preload, partition: options.partition, contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,

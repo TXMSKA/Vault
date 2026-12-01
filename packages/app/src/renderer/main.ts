@@ -19,6 +19,7 @@ import type { Context } from "./ui.ts";
 
 const bar = document.getElementById("bar")!, screen = document.getElementById("screen")!, overlay = document.getElementById("overlay")!, sheet = document.getElementById("sheet")!, modal = document.getElementById("modal")!;
 let current: AppState | undefined, received = false, shown = { bar: "", screen: "", overlay: "", closing: false }, dialog: Dialog | undefined, leavers: (() => void)[] = [], watchers: ((state: AppState) => void)[] = [], closingDialog: HTMLElement | undefined;
+let modalOpener: HTMLElement | undefined;
 
 /** The screen for the state of the service and the place the person has reached in a flow. */
 function pick(context: Context): { id: string; build: () => HTMLElement } {
@@ -90,9 +91,14 @@ if (!window.vault) {
   view.state = () => current!;
   // A dialog over the whole window holds everything else still until it is answered.
   view.modal = page => {
+    if (page && !modal.childElementCount && document.activeElement instanceof HTMLElement) modalOpener = document.activeElement;
     modal.replaceChildren(...page ? [page] : []);
     const held = modal.childElementCount > 0;
     for (const part of [bar, screen, overlay]) part.toggleAttribute("inert", held || part === screen && Boolean(current?.prompt && current.prompt.kind !== "unlock" && current.created));
+    if (!held) {
+      if (modalOpener?.isConnected && modalOpener.getClientRects().length) modalOpener.focus({ preventScroll: true });
+      modalOpener = undefined;
+    }
   };
   bridge.onState(state => { received = true; apply(state); });
   void bridge.state().then(state => { if (!received) apply(state); });
