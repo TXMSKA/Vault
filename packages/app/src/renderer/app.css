@@ -275,6 +275,8 @@ form.card { margin: 0; }
 .tips .actions { justify-content: flex-end; flex-wrap: wrap; }
 .tips .actions .fill { display: none; }
 .tiphead { display: flex; align-items: center; }
+.fcopy .label.flagged { display: inline-flex; align-items: center; align-self: flex-start; }
+.short-mark { display: inline-flex; flex: none; padding-left: 4px; color: var(--primary); }
 .tiphead .hint { flex: none; }
 .tip { display: flex; flex-direction: column; gap: 8px; }
 .tt { font: 600 14px/20px var(--sans); color: var(--title); }

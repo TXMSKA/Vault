@@ -22,7 +22,7 @@ export type EntryPane = { root: HTMLElement; dispose(): void };
 const DOTS = "•".repeat(14);
 /** The tile of an entry: its first letter on a quiet square. */
 export const tile = (title: string, size: 32 | 48) => div(`tile s${size}`, h("span", {}, initial(title)));
-type Row = { label: string; part?: string; secret: boolean; text?: string; mono?: boolean; block?: boolean; site?: boolean };
+type Row = { label: string; part?: string; secret: boolean; text?: string; mono?: boolean; block?: boolean; site?: boolean; short?: boolean };
 /**
  * An open entry, as the board draws it: its head with the favourite star and Edit, its fields in one bordered group, and a line about the clipboard. A secret field
  * shows dots until the person reveals it, which fetches the value for that one field; copying never shows it. A login's one-time code is asked for as
@@ -57,7 +57,7 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     if (spec.part) { const part = spec.part; copyTarget(row, t.copyField(spec.label), () => copy(spec.label, part), doubleClickMs); }
     return row;
   };
-  const fieldRow = (field: FieldView, mono = false): Row => ({ label: fieldTitle(t, entry.kind, field), part: `f:${field.id}`, secret: field.secret, text: field.value ?? "", mono: mono || field.id === "key", block: field.id === "key", site: field.id === "website" });
+  const fieldRow = (field: FieldView, mono = false): Row => ({ label: fieldTitle(t, entry.kind, field), part: `f:${field.id}`, secret: field.secret, text: field.value ?? "", mono: mono || field.id === "key", block: field.id === "key", site: field.id === "website", short: field.short });
   const rows: HTMLElement[] = [];
   const shownFields = ordered(entry).filter(field => field.filled && !(entry.kind === "apikey" && field.id === "apps"));
   for (const field of shownFields) {

@@ -7,8 +7,10 @@ import { icon } from "./icons.ts";
 import { tile } from "./entry.ts";
 import { KIND_GLYPH, KNOWN_FIELDS } from "./kinds.ts";
 import { closePopovers, openPopover, opened } from "./menu.ts";
+import { shortValues } from "./overlays.ts";
 import { busy, button, checkbox, field, iconButton, notice, reason } from "./parts.ts";
-import { bridge } from "./ui.ts";
+import { shortNames } from "./text.ts";
+import { bridge, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
 import type { Dictionary } from "./i18n.ts";
 export type FormHooks = {
@@ -63,7 +65,7 @@ function generatorPanel(t: Dictionary, use: (password: string) => void): HTMLEle
  */
 export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryView; hooks: FormHooks }): FormPane {
   const { kind, entry, hooks } = options, known = new Map((entry?.fields ?? []).map(item => [item.id, item]));
-  let dirty = false, disposed = false;
+  let dirty = false, disposed = false, confirming = false;
   const slots: Slot[] = [], rows: VRow[] = [], status = div("slot"), body = div("fields");
   let files: FileView[] = [...entry?.files ?? []], attaching = false;
   const fileList = div("filelist");
@@ -256,8 +258,19 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
     return { id: entry?.id ?? crypto.randomUUID(), kind, title: result.title, favorite: entry?.favorite ?? false, fields: result.fields, ...kind === "doc" ? { files: files.map(file => file.id) } : {}, ...result.note !== undefined ? { note: result.note } : {}, ...result.totp !== undefined ? { totp: result.totp } : {} };
   }
   root.addEventListener("submit", async event => {
-    event.preventDefault(); if (attaching || root.hasAttribute("aria-busy")) return; const input = collect(); if (!input) return;
-    const result = await busy(root, async () => { const result = await bridge.entrySave({ entry: input, expected: entry?.version ?? 0 }); await bridge.entryDiscard(); return result; });
+    event.preventDefault(); if (attaching || confirming || root.hasAttribute("aria-busy")) return; const input = collect(); if (!input) return;
+    // Values the person typed in this edit that are under 8 characters are asked about before saving; a value left as it was is not measured.
+    const short = kind === "env" && view.state().shortNotice ? shortNames(input.fields.flatMap(item => item.value === undefined ? [] : [{ name: item.name, value: item.value }])) : [];
+    let shortNotice: "confirm" | "hide" | undefined;
+    if (short.length) {
+      confirming = true;
+      const answer = await shortValues(t, short);
+      confirming = false;
+      if (disposed) return;
+      if (!answer.save) { queueMicrotask(() => rows.find(row => !row.gone && short.includes(row.name.value.trim()))?.value.focus()); return; }
+      shortNotice = answer.hide ? "hide" : "confirm";
+    }
+    const result = await busy(root, async () => { const result = await bridge.entrySave({ entry: input, expected: entry?.version ?? 0, ...shortNotice ? { shortNotice } : {} }); await bridge.entryDiscard(); return result; });
     if (disposed) return;
     if (result.ok) { hooks.saved(input.id); return; }
     files = files.filter(file => entry?.files.some(old => old.id === file.id)); paintFiles();

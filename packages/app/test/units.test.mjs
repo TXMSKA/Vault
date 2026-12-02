@@ -48,6 +48,15 @@ try {
   for (const files of [null, "x", ["x"], Array(51).fill(other)]) check.equal(accepts("entrySave", { entry: { ...document, files }, expected: 0 }), false);
   // ---- the bridge's arguments: exactly the keys of the call, each one within its cap -------------------------------------------------------
   const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowImport", "allowImportWithHello", "dismissPrompt", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCopySelection", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "close", "syncStatus", "syncSignIn", "syncWait", "syncCancel", "syncChooseFolder", "syncSetup", "syncJoin", "syncMove", "syncNow", "syncLeave", "syncSignOut", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage"];
+  const envInput = { ...document, kind: "env", fields: [{ id: "EXAMPLE", name: "EXAMPLE", secret: true, value: "é".repeat(7) }] };
+  check.equal(accepts("entrySave", { entry: envInput, expected: 0, shortNotice: "hide" }), true, "A short environment save can carry the notice preference");
+  check.equal(accepts("entrySave", { entry: envInput, expected: 0, shortNotice: "confirm" }), true);
+  for (const value of [undefined, "é".repeat(8), ""]) {
+    check.equal(accepts("entrySave", { entry: { ...envInput, fields: [{ ...envInput.fields[0], value }] }, expected: 0, shortNotice: "hide" }), false);
+  }
+  check.equal(accepts("entrySave", { entry: document, expected: 0, shortNotice: "hide" }), false);
+  check.equal(accepts("entrySave", { entry: envInput, expected: 0, shortNotice: "other" }), false);
+  check.equal(accepts("hideShortNotice", undefined), false);
   const preload = await readFile(new URL("../dist/preload/preload.cjs", import.meta.url), "utf8");
   let exposed, filePath = "", invoked = [];
   const dropped = {};

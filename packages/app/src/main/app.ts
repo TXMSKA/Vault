@@ -25,6 +25,7 @@ import { dataFolder } from "./paths.ts";
 import { SCHEME } from "./protocol.ts";
 import { quitWhenIdle } from "./quit.ts";
 import { BACKGROUNDS, resolveLanguage, resolveTheme } from "./theme.ts";
+import { createShortNotice, hasShortEnvironmentValue } from "./short-notice.ts";
 import { createTour } from "./tour.ts";
 import { createUpdates } from "./update.ts";
 import type { UpdaterPort } from "./update.ts";
@@ -119,6 +120,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   const link = createLink({ connect: () => connect({ app: IDENTITY, home }), handle });
   const tour = createTour(app.getPath("userData")); await tour.load();
   const listWidth = await loadListWidth(app.getPath("userData")), versionText = await readVersion(join(here, "..", "..", "package.json"));
+  const shortNotice = createShortNotice(app.getPath("userData")); await shortNotice.load();
   const copied = createClipboard(platform.clipboard, clipboardMs === undefined ? {} : { ms: clipboardMs });
   const entries = createEntries({ service: () => link.service(), clipboard: copied, openUrl: platform.openUrl });
   const imports = createImports({ service: () => link.service() });
@@ -225,7 +227,12 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     entryCopySelection: ({ text }) => link.snapshot().unlocked ? read(entries.copySelection(text)) : { ok: false, code: "locked" },
     entryOpenSite: ({ id }) => read(entries.openSite(id)),
     entryFavorite: ({ id, favorite }) => read(entries.favorite(id, favorite)),
-    entrySave: ({ entry, expected }) => read(entries.save(entry, expected)),
+    entrySave: async ({ entry, expected, shortNotice: consent }) => {
+      if (shortNotice.shows() && !consent && hasShortEnvironmentValue(entry)) return { ok: false, code: "invalid" };
+      const result = await read(entries.save(entry, expected));
+      if (result.ok && consent === "hide") { await shortNotice.hide(); push(); }
+      return result;
+    },
     entryRemove: ({ id, expected }) => read(entries.remove(id, expected)),
     entryUndo: ({ id }) => read(entries.undo(id)),
     entryAttach: async () => {
@@ -275,7 +282,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   };
   const unregister = registerIpc(() => window.isDestroyed() ? undefined : window.webContents, handlers);
   let stopping: Promise<void> | undefined;
-  const stop = () => stopping ??= (async () => { idle?.interact(); updates.stop(); unregister(); await Promise.all([copied.close(), listWidth.flush()]); entries.forget(); imports.forget(); await link.stop(); })();
+  const stop = () => stopping ??= (async () => { idle?.interact(); updates.stop(); unregister(); await Promise.all([copied.close(), listWidth.flush(), shortNotice.flush()]); entries.forget(); imports.forget(); await link.stop(); })();
   // Quitting leaves the service first, so Vault locks as its settings say when this was the last app.
   app.on("before-quit", event => { event.preventDefault(); void stop().finally(() => app.exit(0)); });
   window.on("closed", () => app.quit()); app.on("window-all-closed", () => app.quit());

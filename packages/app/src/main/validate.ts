@@ -2,6 +2,7 @@ import type { EntryInput, FieldInput, Kind } from "../shared/api.js";
 import type { Settings } from "vault-client";
 import { isSettings } from "./settings.ts";
 import { isListWidth } from "./list-width.ts";
+import { hasShortEnvironmentValue } from "./short-notice.ts";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type Check<T = unknown> = (value: unknown) => value is T;
 const text = (min: number, max: number): Check<string> => (value): value is string => typeof value === "string" && value.length >= min && value.length <= max && !value.includes("\0");
@@ -71,7 +72,7 @@ export const SHAPES = {
   entryCopySelection: { text: text(1, 32000) },
   entryOpenSite: { id: promptId },
   entryFavorite: { id: promptId, favorite: yes },
-  entrySave: { entry, expected: version },
+  entrySave,
   entryRemove: { id: promptId, expected: version },
   entryUndo: { id: promptId },
   entryAttach: null,

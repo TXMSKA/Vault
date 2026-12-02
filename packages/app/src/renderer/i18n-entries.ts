@@ -14,6 +14,7 @@ export type EntriesDictionary = {
   save: string; deleteEntry: string; fieldPlaceholder(key: string): string; projectHint: string; unchangedHint: string;
   dropFile: string; keptEncrypted: string; downloadFile(name: string): string; removeFile(name: string): string; fileSaved: string; fileTooLarge: string;
   generate: string; makeAnother: string; lengthLabel: string; symbolsLabel: string; numbersLabel: string; uppercaseLabel: string; useGenerated: string;
+  shortTitle(count: number): string; shortBody(names: string[]): string; shortMark: string; dontShowAgain: string;
   valuesLabel: string; addValue: string; removeValue: string; fieldsLabel: string; addField: string; fieldNameHolder: string; valueHolder: string; hiddenOn: string; hiddenOff: string; formName: string;
   // Questions
   deleteFilesTitle(title: string): string; deleteFilesBody: string; deleteButton: string; discardTitle: string; discardBody: string; discard: string; keepEditing: string;
@@ -27,6 +28,8 @@ export type EntriesDictionary = {
   tipLockTitle: string; tipLockLine: string; tipAppsTitle: string; tipAppsLine: string; tipRecoveryTitle: string; tipRecoveryLine: string; gotIt: string; more: string; done: string;
 };
 const pick = (table: Record<string, string>, key: unknown) => Object.hasOwn(table, String(key)) ? table[String(key)] : String(key);
+/** Names in a sentence: "A", "A and B", "A, B and C". */
+const list = (names: string[], and: string) => { const all = [names].flat().map(String); return all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} ${and} ${all[all.length - 1]}`; };
 const low = (value: unknown) => String(value).toLowerCase();
 const plural = (n: number, one: string, many: string) => n === 1 ? one : many;
 
@@ -63,6 +66,8 @@ export const enEntries: EntriesDictionary = {
   needName: "A name is needed.", badName: name => `${name} is not a valid name.`, sameName: name => `${name} appears twice.`, kb: size => size < 1024 ? `${size} B` : size < 1048576 ? `${Math.round(size / 1024)} KB` : `${(size / 1048576).toFixed(1)} MB`,
   save: "Save", deleteEntry: "Delete entry", fieldPlaceholder: key => pick(enHolder, key), projectHint: "The name a run asks for: vault run --project sprout.", unchangedHint: "Unchanged. Type to replace it.",
   generate: "Generate a password", makeAnother: "Make another", lengthLabel: "Length", symbolsLabel: "Symbols", numbersLabel: "Numbers", uppercaseLabel: "Uppercase", useGenerated: "Use this password",
+  shortTitle: count => count === 1 ? "Value under 8 characters" : "Values under 8 characters", shortMark: "Value under 8 characters", dontShowAgain: "Don't show again",
+  shortBody: names => `Vault cannot guarantee that ${list(names, "and")} ${[names].flat().length === 1 ? "is" : "are"} hidden in command output.`,
   valuesLabel: "Values", addValue: "Add value", removeValue: "Remove value", fieldsLabel: "Fields", addField: "Add field", fieldNameHolder: "Field name", valueHolder: "Value", hiddenOn: "Hidden", hiddenOff: "Shown", formName: "Name",
   deleteFilesTitle: title => `Delete ${title}?`, deleteFilesBody: "Its files are deleted with it and cannot be restored.", deleteButton: "Delete", discardTitle: "Discard the changes?", discardBody: "Nothing has been saved yet.", discard: "Discard", keepEditing: "Keep editing",
   closeKeyTitle: "Close without saving the recovery key?", closeKeyBody: "The recovery key is shown only once. Without it, a forgotten master password cannot be recovered.", goBack: "Go back", closeAnyway: "Close anyway",
@@ -112,6 +117,8 @@ export const esEntries: EntriesDictionary = {
   needName: "Falta el nombre.", badName: name => `${name} no es un nombre válido.`, sameName: name => `${name} está repetido.`, kb: size => size < 1024 ? `${size} B` : size < 1048576 ? `${Math.round(size / 1024)} KB` : `${(size / 1048576).toFixed(1)} MB`,
   save: "Guardar", deleteEntry: "Eliminar entrada", fieldPlaceholder: key => pick(esHolder, key), projectHint: "El nombre que pide una ejecución: vault run --project sprout.", unchangedHint: "Sin cambios. Escribir para reemplazarlo.",
   generate: "Generar una contraseña", makeAnother: "Generar otra", lengthLabel: "Longitud", symbolsLabel: "Símbolos", numbersLabel: "Números", uppercaseLabel: "Mayúsculas", useGenerated: "Usar esta contraseña",
+  shortTitle: count => count === 1 ? "Valor menor a 8 caracteres" : "Valores menores a 8 caracteres", shortMark: "Valor menor a 8 caracteres", dontShowAgain: "No volver a mostrar",
+  shortBody: names => `Vault no puede garantizar que ${list(names, "y")} se ${[names].flat().length === 1 ? "oculte" : "oculten"} en la salida de los comandos.`,
   valuesLabel: "Valores", addValue: "Agregar valor", removeValue: "Quitar valor", fieldsLabel: "Campos", addField: "Agregar campo", fieldNameHolder: "Nombre del campo", valueHolder: "Valor", hiddenOn: "Oculto", hiddenOff: "Visible", formName: "Nombre",
   deleteFilesTitle: title => `¿Eliminar ${title}?`, deleteFilesBody: "Sus archivos se eliminan con ella y no se pueden restaurar.", deleteButton: "Eliminar", discardTitle: "¿Descartar los cambios?", discardBody: "Todavía no se guardó nada.", discard: "Descartar", keepEditing: "Seguir editando",
   closeKeyTitle: "¿Cerrar sin guardar la clave de recuperación?", closeKeyBody: "La clave se muestra una sola vez. Sin ella, una contraseña maestra olvidada no se puede recuperar.", goBack: "Volver", closeAnyway: "Cerrar de todos modos",

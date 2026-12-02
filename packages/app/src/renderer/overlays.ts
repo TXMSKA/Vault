@@ -2,7 +2,7 @@ import { div, h } from "./dom.ts";
 import type { Child } from "./dom.ts";
 import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
-import { button, heading, iconButton } from "./parts.ts";
+import { button, checkbox, heading, iconButton } from "./parts.ts";
 import { view } from "./ui.ts";
 import type { Dictionary } from "./i18n.ts";
 let counter = 0;
@@ -22,6 +22,21 @@ export function confirm(t: Dictionary, options: { title: string; body: string; y
     const finish = (answer: boolean) => { view.modal(undefined); done(answer); };
     const { root, dialog } = dialogBox({ title: options.title, onescape: () => finish(false) }, [h("p", { class: "lead" }, options.body)],
       [button(options.no ?? t.cancel, { onclick: () => finish(false) }), button(options.yes, { primary: !options.danger, danger: options.danger, type: "submit" })]);
+    dialog.addEventListener("submit", () => finish(true));
+    view.modal(root); queueMicrotask(() => dialog.focus());
+  });
+}
+/**
+ * Asks before an environment entry is saved with values under 8 characters, which Vault cannot guarantee to hide in command output. Cancel returns to the form;
+ * Save goes on, and with the box ticked `hide` says the question is not asked again on this device.
+ */
+export function shortValues(t: Dictionary, names: string[]): Promise<{ save: boolean; hide: boolean }> {
+  return new Promise(done => {
+    let hide = false;
+    const finish = (save: boolean) => { view.modal(undefined); done({ save, hide: save && hide }); };
+    const again = checkbox(t.dontShowAgain, false, on => { hide = on; });
+    const { root, dialog } = dialogBox({ title: t.shortTitle(names.length), onescape: () => finish(false) }, [h("p", { class: "lead" }, t.shortBody(names)), again.root],
+      [button(t.cancel, { onclick: () => finish(false) }), button(t.save, { primary: true, type: "submit" })]);
     dialog.addEventListener("submit", () => finish(true));
     view.modal(root); queueMicrotask(() => dialog.focus());
   });

@@ -21,7 +21,8 @@ export type KeyUsage = { entry: string; app: string; lastRead: string };
 /** One line of the list. `detail` is a username, a website's host, a bank or a file type: never a secret. `search` is the text a search looks through. */
 export type EntrySummary = { id: string; kind: Kind; title: string; favorite: boolean; version: number; updatedAt: string; detail: string; count: number; search: string };
 /** A field of an open entry. A secret field has no value here, only whether it holds one. */
-export type FieldView = { id: string; name: string; secret: boolean; filled: boolean; value: string | null };
+/** `short` is true for an environment value under 8 characters; the value itself never goes with it. */
+export type FieldView = { id: string; name: string; secret: boolean; filled: boolean; short: boolean; value: string | null };
 export type FileView = { id: string; name: string; type: string; size: number };
 export type EntryView = {
   id: string; kind: Kind; title: string; favorite: boolean; version: number; updatedAt: string;
@@ -120,7 +121,7 @@ export interface VaultBridge {
   entryOpenSite(input: { id: string }): Promise<Result>;
   entryFavorite(input: { id: string; favorite: boolean }): Promise<Result<{ version: number }>>;
   /** `expected` is the version the window saw, or 0 for a new entry. An entry that changed meanwhile answers `conflict`. */
-  entrySave(input: { entry: EntryInput; expected: number }): Promise<Result<{ version: number }>>;
+  entrySave(input: { entry: EntryInput; expected: number; shortNotice?: "confirm" | "hide" }): Promise<Result<{ version: number }>>;
   /** `undo` says whether the entry can be put back (a document with files cannot). */
   entryRemove(input: { id: string; expected: number }): Promise<Result<{ undo: boolean }>>;
   entryUndo(input: { id: string }): Promise<Result>;

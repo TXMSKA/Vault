@@ -7,6 +7,7 @@ import type { Client, Entry, Field } from "vault-client";
 import type { EntryInput, EntrySummary, EntryView, FileView, Result } from "../shared/api.js";
 import type { Clipboard } from "./clipboard.ts";
 import { codeOf } from "./link.ts";
+import { isShortValue } from "./short-notice.ts";
 import { parseKey, totp } from "./totp.ts";
 /** How long a deleted entry can be put back. The window's toast stays up for less than this. */
 export const UNDO_MS = 15000;
@@ -33,7 +34,7 @@ export function summarize(entry: Entry, version: number): EntrySummary {
 export function viewOf(entry: Entry, version: number): EntryView {
   return {
     id: entry.id, kind: entry.kind, title: entry.title, favorite: entry.favorite, version, updatedAt: entry.updatedAt,
-    fields: entry.fields.map(field => ({ id: field.id, name: field.name, secret: field.secret, filled: field.value.length > 0, value: field.secret ? null : field.value })),
+    fields: entry.fields.map(field => ({ id: field.id, name: field.name, secret: field.secret, filled: field.value.length > 0, short: entry.kind === "env" && isShortValue(field.value), value: field.secret ? null : field.value })),
     note: { filled: entry.note.length > 0 }, totp: entry.totp.length > 0, files: entry.files.map(file => ({ id: file.id, name: file.name, type: file.type, size: file.size })),
   };
 }

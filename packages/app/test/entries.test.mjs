@@ -12,6 +12,7 @@ import { dataFolder, SERVICE_FOLDERS } from "../dist/main/paths.js";
 import { DEFAULTS, IDLE_MINUTES, isSettings, LANGUAGES, THEMES, toService } from "../dist/main/settings.js";
 import { base32, hotp, parseKey, totp } from "../dist/main/totp.js";
 import { createTour } from "../dist/main/tour.js";
+import { createShortNotice } from "../dist/main/short-notice.js";
 import { SHAPES, accepts } from "../dist/main/validate.js";
 import { IDLE_CHOICES, LANGUAGE_CHOICES, THEME_CHOICES, withChoice } from "../dist/renderer/choices.js";
 import { counts as entryCounts, FILTERS, visible } from "../dist/renderer/filter.js";
@@ -105,6 +106,11 @@ try {
     const shown = viewOf(odd, 1);
     check.deepEqual(shown.fields.map(field => [field.value, field.filled]), [["public-1234", true], [null, true], [null, false]]); check.equal(JSON.stringify([shown, summarize(odd, 1)]).includes("hidden-5678"), false); check.equal(summarize(odd, 1).search.includes("public-1234"), true);
     check.deepEqual([summarize(odd, 1).count, detailOf(odd)], [3, ""]);
+    // An environment value under 8 characters is flagged for the window, as a boolean and nothing else; no other kind and no empty value is.
+    const shorts = newEntry("env"); shorts.title = "sprout"; shorts.fields = [{ id: "DATABASE_URL", name: "DATABASE_URL", secret: true, value: "postgres://x" }, { id: "PORT", name: "PORT", secret: true, value: "80" }, { id: "DEBUG", name: "DEBUG", secret: true, value: "1234567" }, { id: "EDGE", name: "EDGE", secret: true, value: "12345678" }, { id: "EMPTY", name: "EMPTY", secret: true, value: "" }];
+    check.deepEqual(viewOf(shorts, 1).fields.map(field => [field.id, field.short]), [["DATABASE_URL", false], ["PORT", true], ["DEBUG", true], ["EDGE", false], ["EMPTY", false]]);
+    check.equal(JSON.stringify(viewOf(shorts, 1)).includes('"80"'), false);
+    check.deepEqual(viewOf(odd, 1).fields.map(field => field.short), [false, false, false]); check.equal(viewOf(login(), 1).fields.some(field => field.short), false);
     // A username kept secret by its flag is not a username to show; the card shows its bank, never the digits that end its number.
     const hiddenName = login(); hiddenName.fields[0].secret = true; check.equal(detailOf(hiddenName), "northwind.example");
     const card = newEntry("card"); card.title = "Atlas Card"; card.fields = [{ id: "bank", name: "", secret: false, value: "Riverbank" }, { id: "number", name: "", secret: true, value: "4111 1111 1111 zz48" }]; card.fields.push({ id: "holder", name: "", secret: false, value: "A. Rivera" });
@@ -282,14 +288,14 @@ try {
     check.deepEqual(await entries.openSite(one.id), { ok: true }); check.deepEqual(opened, ["https://northwind.example/login"]);
     for (const site of ["javascript:alert(1)", "file:///c:/windows/win.ini", "ftp://x.example", "https://user:pw@x.example/", "not a url", ""]) { const odd = login(); odd.fields[2].value = site; rows.set(odd.id, { entry: odd, version: 1 }); check.deepEqual(await entries.openSite(odd.id), { ok: false, code: "invalid" }, site); rows.delete(odd.id); }
     check.equal(opened.length, 1);
+    // A failure to read the entry says what happened (gone, locked, too many calls), never "invalid", which is kept for an address that is not a web address.
+    check.deepEqual(await entries.openSite(randomUUID()), { ok: false, code: "not_found" });
     // A favourite changes that and nothing else.
     check.deepEqual(await entries.favorite(one.id, true), { ok: true, version: 5 }); check.deepEqual([rows.get(one.id).entry.favorite, rows.get(one.id).entry.updatedAt, rows.get(one.id).entry.fields[1].value], [true, "2026-10-09T10:00:00.000Z", canary]);
     check.deepEqual(await entries.favorite(one.id, true), { ok: true, version: 5 });
 
     // Saving: a new entry, then changes against the version that was seen.
     const created = { id: "5c1f0e3a-8a39-4b6d-9d57-3a1f2d6b7c10", kind: "note", title: "Home Wi-Fi", favorite: false, fields: [], note: "network and key" };
-    // A failure to read the entry says what happened (gone, locked, too many calls), never "invalid", which is kept for an address that is not a web address.
-    check.deepEqual(await entries.openSite(randomUUID()), { ok: false, code: "not_found" });
     check.deepEqual(await entries.save(created, 0), { ok: true, version: 1 }); check.equal(rows.get(created.id).entry.note, "network and key"); check.equal(rows.get(created.id).entry.updatedAt, "2026-10-09T12:00:00.000Z");
     check.deepEqual(await entries.save(created, 0), { ok: false, code: "conflict" });
     const edit = { id: one.id, kind: "login", title: "Northwind Mail", favorite: true, fields: [{ id: "username", name: "Username", secret: false, value: "alex.r" }, { id: "password", name: "Password", secret: true }, { id: "website", name: "Website", secret: false, value: "https://northwind.example" }] };
@@ -418,6 +424,17 @@ try {
     check.deepEqual(visible(list, "env", "   ").map(entry => entry.title), ["Sprout"]);
     const number = entryCounts(list); check.deepEqual(number, { all: 5, favourites: 2, login: 2, card: 1, doc: 0, note: 1, key: 0, apikey: 0, env: 1, custom: 0 }); check.deepEqual(Object.keys(number), [...FILTERS]);
     check.deepEqual([initial("northwind"), initial("  élan"), initial(""), initial("😀 smile"), initial("ß")], ["N", "É", "?", "😀", "SS"]);
+  }
+
+  // ---- the short-value dialog: "Don't show again" is kept on this device, in the app's own folder -------------------------------------------------------------
+  {
+    const folder = join(scratch, "home", "app-short"), notice = createShortNotice(folder);
+    await notice.load(); check.equal(notice.shows(), true); await notice.hide(); check.equal(notice.shows(), false);
+    check.equal(JSON.parse(await readFile(join(folder, "short-notice.json"), "utf8")).hidden, true);
+    const again = createShortNotice(folder); check.equal(again.shows(), true); await again.load(); check.equal(again.shows(), false);
+    await writeFile(join(folder, "short-notice.json"), "not json"); const broken = createShortNotice(folder); await broken.load(); check.equal(broken.shows(), true);
+    await writeFile(join(folder, "short-notice.json"), JSON.stringify({ hidden: "yes" })); await broken.load(); check.equal(broken.shows(), true);
+    await writeFile(join(scratch, "file-short"), "x"); const stuck = createShortNotice(join(scratch, "file-short", "app")); await stuck.load(); await stuck.hide(); check.equal(stuck.shows(), false);
   }
 
   // ---- the first-open tips: dismissed once, kept in the app's own folder ----------------------------------------------------------------------------------

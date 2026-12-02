@@ -704,7 +704,7 @@ const polishKinds = ["login", "card", "doc", "note", "key", "apikey", "env", "cu
 function polishEntry(core, kind, title, index) {
   const entry = core.newEntry(kind); entry.title = title; entry.note = kind === "note" || kind === "doc" ? "Synthetic note for the layout checks. It runs over more than one line so that the wrapping can be seen." : "";
   for (const field of entry.fields) field.value = field.secret ? "synthetic-secret-" + index : ({ username: "alex.rivera", website: "https://northwind.example", holder: "A. Rivera", expiry: "09/29", bank: "Atlas Bank", apps: "" })[field.id] ?? "Synthetic value";
-  if (kind === "env") entry.fields = ["DATABASE_URL", "API_TOKEN", "DEBUG"].map(name => ({ id: name, name, secret: true, value: "synthetic-" + name.toLowerCase() }));
+  if (kind === "env") entry.fields = ["DATABASE_URL", "API_TOKEN", "DEBUG"].map(name => ({ id: name, name, secret: true, value: name === "DEBUG" ? "1" : "synthetic-" + name.toLowerCase() }));
   if (kind === "custom") entry.fields = [{ id: "gate", name: "Gate code", secret: true, value: "1234" }, { id: "alarm", name: "Alarm room", secret: false, value: "Back hall, second door" }];
   return entry;
 }
@@ -806,7 +806,30 @@ async function pin(titles, on) {
   await polishShoot("deleted-toast", { again: async () => { await choose("Receipts"); await click(w.edit); await click(w.deleteEntry); await showing(w.deleted("Receipts"), w.undo); }, after: async () => { await click(w.undo); await poll("the row back", async () => (await count(".erow")) === 48); } }); await poll("the row back", async () => (await count(".erow")) === 48);
   await choose("Northwind Mail"); const writes = board.writes; await copyRow(w.copyField(w.fieldLabel("username"))); await poll("the copy", () => board.writes > writes); await showing(w.copied(w.fieldLabel("username"))); await polishShoot("copied-toast", { again: async () => { await choose("Northwind Mail"); const before = board.writes; await copyRow(w.copyField(w.fieldLabel("username"))); await poll("the copy", () => board.writes > before); await showing(w.copied(w.fieldLabel("username"))); } });
   await click(w.close, 'document.querySelector(".toast")');
-  await choose("sprout"); await polishShoot("entry-env-hidden");
+  await choose("sprout"); await showing("DEBUG");
+  // The open environment entry marks the value under 8 characters after its name, with a tooltip and an accessible name; the other rows have no mark.
+  plain("the mark on DEBUG only", await evaluate(`[...document.querySelectorAll(".frow .label")].map(label => [label.textContent, !!label.querySelector(".short-mark")])`), [["DATABASE_URL", false], ["API_TOKEN", false], ["DEBUG", true]]);
+  plain("the mark's name and tooltip", await evaluate(`[document.querySelector(".short-mark").getAttribute("aria-label"), document.querySelector(".short-mark").title, document.querySelector(".short-mark svg").getAttribute("width")]`), [w.shortMark, w.shortMark, "12"]);
+  await polishShoot("entry-env-hidden");
+  say(`polish ${polishLang}: saving an environment entry with values under 8 characters asks first`);
+  const typeValue = (index, value) => evaluate(`(() => { const input = document.querySelectorAll('input[name="field-value"]')[${index}]; input.focus(); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  const modalScope = "document.querySelector('#modal')";
+  await click(w.edit); await poll("the form", () => exists("form.formpane"));
+  await typeValue(2, "12"); await click(w.save); await showing(w.shortTitle(1), w.shortBody(["DEBUG"])); await polishShoot("short-value-one");
+  await click(w.cancel, modalScope); await gone(w.shortTitle(1)); check.equal(await exists("form.formpane"), true);
+  const stored = async id => (await rowOf("sprout")).entry.fields.find(field => field.id === id).value;
+  plain("nothing saved after Cancel", await stored("DEBUG"), "1");
+  await typeValue(1, "80"); await click(w.save); await showing(w.shortTitle(2), w.shortBody(["API_TOKEN", "DEBUG"])); await polishShoot("short-value-two");
+  await click(w.cancel, modalScope); await gone(w.shortTitle(2)); check.equal(await exists("form.formpane"), true);
+  // Save saves; the box ticked keeps the dialog away from then on, on this device.
+  check.equal((await running.compose()).shortNotice, true);
+  await click(w.save); await showing(w.shortTitle(2)); await evaluate("document.querySelector('#modal .checkbox input').click()"); await click(w.save, modalScope);
+  await gone(w.shortTitle(2)); await poll("the entry saved", async () => !(await exists("form.formpane")));
+  plain("Save saved both values", [await stored("API_TOKEN"), await stored("DEBUG")], ["80", "12"]);
+  await poll("the choice kept", async () => (await running.compose()).shortNotice === false);
+  await click(w.edit); await poll("the form", () => exists("form.formpane")); await typeValue(0, "7"); await click(w.save); await poll("saved without asking", async () => !(await exists("form.formpane")));
+  check.equal(await exists("#modal .dialog"), false);
+  await choose("sprout"); await showing("DATABASE_URL");
   await choose("Gate code"); await polishShoot("entry-custom-hidden");
 
   say(`polish ${polishLang}: the menu, settings, import and sync`);
@@ -1540,6 +1563,14 @@ async function main() {
   await click("Menu"); await pick("Show the tips again"); await showing("Welcome to Vault", "1 of 2", "Add or import"); await click("Got it"); await gone("Welcome to Vault");
 
   say("the settings: each choice is saved when it is made and applied at once");
+  // The starred entry leads the list with its star and one line after it, stays in view, and goes back to its place by date when the star is removed.
+  plain("the starred row first, its star, then the line", [(await rowsText())[0][0], await count(".erow .pin"), await evaluate("document.querySelector('.rows > .erow:first-child + .pinline') !== null")], ["Northwind Mail", 1, true]);
+  plain("the star's name", await evaluate("document.querySelector('.erow .pin').getAttribute('aria-label')"), "Favourite");
+  plain("the open row is in view", await evaluate("(() => { const row = document.querySelector('.erow.on').getBoundingClientRect(), box = document.querySelector('.rows').getBoundingClientRect(); return row.top >= box.top - 1 && row.bottom <= box.bottom + 1; })()"), true);
+  await click("Remove from favourites"); await poll("the star gone", async () => (await count(".erow .pin")) === 0);
+  plain("no line without a favourite", await count(".pinline"), 0);
+  plain("back in place by date", (await rowsText()).map(row => row[0]), (await evaluate("window.vault.entries()")).entries.map(entry => entry.title));
+  await click("Add to favourites"); await poll("the star back", async () => (await count(".erow .pin")) === 1);
   await click("Menu"); await pick("Settings"); await showing("Settings", "Lock after idle", "Lock when the last app closes", "Windows Hello", "Language", "Theme", "Sync", "Keep this vault the same on every computer, encrypted before it leaves.", "Set up");
   check.equal(await exists(".main"), false);
   plain("the controls", await evaluate("[...document.querySelectorAll('.select, .toggle')].map(node => node.getAttribute('aria-label') + '|' + (node.getAttribute('aria-checked') ?? ''))"),
@@ -1563,14 +1594,6 @@ async function main() {
 
   const { fakeQuantum } = await import(pathToFileURL(path.join(root, "packages", "service", "test", "fake-quantum.mjs")).href), modalScope = "document.querySelector('#modal')";
   await focused(async () => { for (const language of ["en", "es"]) {
-  // The starred entry leads the list with its star and one line after it, stays in view, and goes back to its place by date when the star is removed.
-  plain("the starred row first, its star, then the line", [(await rowsText())[0][0], await count(".erow .pin"), await evaluate("document.querySelector('.rows > .erow:first-child + .pinline') !== null")], ["Northwind Mail", 1, true]);
-  plain("the star's name", await evaluate("document.querySelector('.erow .pin').getAttribute('aria-label')"), "Favourite");
-  plain("the open row is in view", await evaluate("(() => { const row = document.querySelector('.erow.on').getBoundingClientRect(), box = document.querySelector('.rows').getBoundingClientRect(); return row.top >= box.top - 1 && row.bottom <= box.bottom + 1; })()"), true);
-  await click("Remove from favourites"); await poll("the star gone", async () => (await count(".erow .pin")) === 0);
-  plain("no line without a favourite", await count(".pinline"), 0);
-  plain("back in place by date", (await rowsText()).map(row => row[0]), (await evaluate("window.vault.entries()")).entries.map(entry => entry.title));
-  await click("Add to favourites"); await poll("the star back", async () => (await count(".erow .pin")) === 1);
     const w = words[language], spoken = language === "en" ? "English" : "Spanish";
     say(`sync in ${spoken}, by keyboard at the smallest window: a folder starts sync, shows it on and turns it off; no storage provider is named`);
     await setting({ language }); await showing(w.idleTitle, w.setUp); saved.folder = path.join(scratch, `sync-folder-${language}`); fs.mkdirSync(saved.folder, { recursive: true });
