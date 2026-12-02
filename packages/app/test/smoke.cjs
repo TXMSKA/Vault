@@ -713,6 +713,18 @@ const POLISH_NAMES = { login: ["Northwind Mail", "Office account", "Streaming", 
   env: ["sprout", "forge", "harbor", "orchard", "meadow", "lantern"], custom: ["Studio inventory", "Gate code", "Locker", "Router", "Pet records", "Spare keys"] };
 async function polishScenario({ core, startService, as }) {
   polishLang = process.env.VAULT_SMOKE_LANG; const w = words[polishLang], T = polishLang === "es" ? "es" : "en";
+// The pinned frames show the list at every size: in one column the open entry covers it, so it is closed there and opened again when the window is wide.
+const listView = w => async () => {
+  if (await evaluate("innerWidth < 560")) { if (await exists(".main.entry-open")) { await click(w.back); await poll("the list", async () => !(await exists(".main.entry-open"))); } }
+  else if (!(await exists(".entry"))) { await evaluate("document.querySelector('.erow').click()"); await poll("an entry open", () => exists(".entry")); }
+  await evaluate("document.querySelector('.rows').scrollTop = 0");
+};
+// Marks or unmarks entries as favourites through the service, the way another app would, and waits for the list to show it.
+async function pin(titles, on) {
+  for (const title of titles) { const row = await rowOf(title); await manager.entries.save({ ...row.entry, favorite: on }, row.version); }
+  await evaluate("window.dispatchEvent(new Event('focus'))");
+  await poll("the favourites", () => evaluate(`${JSON.stringify(titles)}.every(title => { const row = [...document.querySelectorAll(".erow")].find(item => item.querySelector(".rname").textContent === title); return !!row && !!row.querySelector(".pin") === ${on}; })`), 20000);
+}
   settings = { ...settings, language: polishLang, theme: "dark" };
   service = await startService({ home, prompts: { waitMs: 4000 } }); manager = await as("vault-cli", "Vault CLI", "cosmic"); await manager.settings.set(settings);
   const made = await core.createEnvelope(backupPassword);
@@ -752,7 +764,9 @@ async function polishScenario({ core, startService, as }) {
   let index = 0; const saveEntry = async (kind, title) => { try { await manager.entries.save(polishEntry(core, kind, title, ++index), 0); } catch (error) { throw new Error(`${kind} ${title}: ${error?.code ?? error?.message}`); } await wait(300); };
   for (const [kind, name] of [["login", "Northwind Mail"], ["card", "Atlas Card"], ["note", "Home Wi-Fi"]]) await saveEntry(kind, name);
   await evaluate("window.dispatchEvent(new Event('focus'))"); await poll("3 entries", async () => (await count(".erow")) === 3);
-  await polishShoot("list-3"); await choose("Northwind Mail"); await polishShoot("entry-3");
+  await polishShoot("list-3");
+  await pin(["Atlas Card"], true); plain("the pinned row first, then one line", [(await rowsText()).map(row => row[0]), await count(".pinline")], [["Atlas Card", "Home Wi-Fi", "Northwind Mail"], 1]); await polishShoot("list-3-pinned", { again: listView(w) }); await pin(["Atlas Card"], false);
+  await choose("Northwind Mail"); await polishShoot("entry-3");
   await set('input[name="search"]', "zzz"); await showing(w.noMatches); await polishShoot("search-none"); await set('input[name="search"]', "");
   await click(`${w.showLabel(w.filterName("all"))}`); await poll("the filter menu", () => exists(".popover .menu-item")); await polishShoot("filter-menu", { again: reopen(() => click(`${w.showLabel(w.filterName("all"))}`)) });
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the menu closed", async () => !(await exists(".popover")));
@@ -775,6 +789,17 @@ async function polishScenario({ core, startService, as }) {
     await click(w.edit); await poll("the form", () => exists("form.formpane")); await polishShoot(`edit-${kind}`);
     if (kind === "login") { await set('input[name="title"]', `${title} 2`); await evaluate("[...document.querySelectorAll('.erow')].find(row => row.querySelector('.rname').textContent === 'Atlas Card').click()"); await showing(w.discardTitle); await polishShoot("discard"); await click(w.keepEditing, "document.querySelector('#modal')"); await gone(w.discardTitle); }
     await click(w.cancel); await poll("the form closed", async () => !(await exists("form.formpane")));
+  {
+    const filterTo = async (from, to) => { await click(w.showLabel(w.filterName(from))); await poll("the filter menu", () => exists(".popover .menu-item")); await pick(w.filterName(to)); await poll("the filter", async () => (await read(".filter span")) === w.filterName(to)); };
+    await pin(["Home Wi-Fi", "Atlas Card", "Build server"], true);
+    plain("three pinned rows lead, then one line", [(await rowsText()).slice(0, 3).map(row => row[0]).sort(), await evaluate("[...document.querySelectorAll('.rows > *')].map(node => node.className).slice(0, 5).join('|')")], [["Atlas Card", "Build server", "Home Wi-Fi"], "erow|erow|erow|pinline|erow"]);
+    await polishShoot("list-48-pinned", { again: listView(w) });
+    await pin(["Office account"], true); await filterTo("all", "login");
+    plain("the Logins filter leads with its favourite", [(await rowsText())[0][0], await count(".pinline")], ["Office account", 1]); await polishShoot("filter-login-pinned", { again: listView(w) });
+    await filterTo("login", "favourites");
+    plain("the Favourites filter has stars and no line", [await count(".erow"), await count(".erow .pin"), await count(".pinline")], [4, 4, 0]); await polishShoot("filter-favourites", { again: listView(w) });
+    await filterTo("favourites", "all"); await pin(["Home Wi-Fi", "Atlas Card", "Build server", "Office account"], false); await poll("48 rows", async () => (await count(".erow")) === 48);
+  }
   }
   await choose("Passport scan"); await click(w.edit); await click(w.deleteEntry); await showing(w.deleteFilesTitle("Passport scan")); await polishShoot("delete-doc");
   await click(w.cancel, "document.querySelector('#modal')"); await gone(w.deleteFilesTitle("Passport scan")); await click(w.cancel);
@@ -1538,6 +1563,14 @@ async function main() {
 
   const { fakeQuantum } = await import(pathToFileURL(path.join(root, "packages", "service", "test", "fake-quantum.mjs")).href), modalScope = "document.querySelector('#modal')";
   await focused(async () => { for (const language of ["en", "es"]) {
+  // The starred entry leads the list with its star and one line after it, stays in view, and goes back to its place by date when the star is removed.
+  plain("the starred row first, its star, then the line", [(await rowsText())[0][0], await count(".erow .pin"), await evaluate("document.querySelector('.rows > .erow:first-child + .pinline') !== null")], ["Northwind Mail", 1, true]);
+  plain("the star's name", await evaluate("document.querySelector('.erow .pin').getAttribute('aria-label')"), "Favourite");
+  plain("the open row is in view", await evaluate("(() => { const row = document.querySelector('.erow.on').getBoundingClientRect(), box = document.querySelector('.rows').getBoundingClientRect(); return row.top >= box.top - 1 && row.bottom <= box.bottom + 1; })()"), true);
+  await click("Remove from favourites"); await poll("the star gone", async () => (await count(".erow .pin")) === 0);
+  plain("no line without a favourite", await count(".pinline"), 0);
+  plain("back in place by date", (await rowsText()).map(row => row[0]), (await evaluate("window.vault.entries()")).entries.map(entry => entry.title));
+  await click("Add to favourites"); await poll("the star back", async () => (await count(".erow .pin")) === 1);
     const w = words[language], spoken = language === "en" ? "English" : "Spanish";
     say(`sync in ${spoken}, by keyboard at the smallest window: a folder starts sync, shows it on and turns it off; no storage provider is named`);
     await setting({ language }); await showing(w.idleTitle, w.setUp); saved.folder = path.join(scratch, `sync-folder-${language}`); fs.mkdirSync(saved.folder, { recursive: true });

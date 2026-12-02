@@ -235,6 +235,8 @@ form.card { margin: 0; }
 .ib.on { color: var(--primary); }
 .ib.on svg { fill: currentColor; }
 .group { border: 1px solid var(--line); border-radius: 10px; }
+.erow .pin { flex: none; margin-left: auto; color: var(--primary); fill: currentColor; }
+.pinline { flex: none; pointer-events: none; height: 1px; margin: 0; border: 0; background: var(--line); }
 .frow { display: flex; align-items: center; gap: 8px; min-height: 64px; padding: 8px 16px; }
 .frow + .frow { border-top: 1px solid var(--line); }
 .frow.copyable { cursor: pointer; }

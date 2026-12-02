@@ -410,7 +410,8 @@ try {
   {
     const row = (title, kind, extra = {}) => ({ id: title, kind, title, favorite: false, version: 1, updatedAt: "", detail: "", count: 0, search: title.toLowerCase(), ...extra });
     const list = [row("Northwind Mail", "login", { favorite: true, search: "northwind mail\nalex.rivera@northwind.example" }), row("Northside Gym", "login", { search: "northside gym\nalex.rivera" }), row("Atlas Card", "card"), row("Home Wi-Fi", "note", { favorite: true }), row("Sprout", "env")];
-    check.deepEqual(visible(list, "all", "").map(entry => entry.title), list.map(entry => entry.title));
+    // Favourites are pinned at the top; each group keeps the order received.
+    check.deepEqual(visible(list, "all", "").map(entry => entry.title), ["Northwind Mail", "Home Wi-Fi", "Northside Gym", "Atlas Card", "Sprout"]);
     check.deepEqual(visible(list, "favourites", "").map(entry => entry.title), ["Northwind Mail", "Home Wi-Fi"]); check.deepEqual(visible(list, "card", "").map(entry => entry.title), ["Atlas Card"]); check.deepEqual(visible(list, "doc", ""), []);
     // A search looks through every entry, whatever the filter, over names, usernames and websites, word by word.
     check.deepEqual(visible(list, "card", "north").map(entry => entry.title), ["Northwind Mail", "Northside Gym"]); check.deepEqual(visible(list, "all", "  NORTH  alex.rivera@ ").map(entry => entry.title), ["Northwind Mail"]); check.deepEqual(visible(list, "all", "zzz"), []);

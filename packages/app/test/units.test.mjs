@@ -265,3 +265,22 @@ try {
     check.match(css, /\.dialog:focus-visible \{ outline: none; \}/);
   }
 } finally { await rm(scratch, { recursive: true, force: true }); }
+  // Favourites stay at the top of every result; each group keeps the order received (newest first), and the split is stable between two reloads.
+  {
+    const row = (id, kind, favorite, text = id) => ({ id, kind, favorite, search: text });
+    const rows = [row("a", "login", false), row("b", "card", true), row("c", "login", true), row("d", "note", false), row("e", "login", false)];
+    const ids = result => result.map(entry => entry.id);
+    check.deepEqual(ids(visibleEntries(rows, "all", "")), ["b", "c", "a", "d", "e"]); check.equal(pinnedCount(visibleEntries(rows, "all", "")), 2);
+    check.deepEqual(ids(visibleEntries(visibleEntries(rows, "all", ""), "all", "")), ["b", "c", "a", "d", "e"]);
+    const plain = rows.map(entry => ({ ...entry, favorite: false })); check.deepEqual(ids(visibleEntries(plain, "all", "")), ids(plain)); check.equal(pinnedCount(visibleEntries(plain, "all", "")), 0);
+    const every = rows.map(entry => ({ ...entry, favorite: true })); check.deepEqual(ids(visibleEntries(every, "all", "")), ids(every)); check.equal(pinnedCount(visibleEntries(every, "all", "")), every.length);
+    check.deepEqual(ids(visibleEntries(rows, "login", "")), ["c", "a", "e"]); check.equal(pinnedCount(visibleEntries(rows, "login", "")), 1);
+    check.deepEqual(ids(visibleEntries(rows, "all", "a")), ["a"]);
+    check.deepEqual(ids(visibleEntries([row("x", "login", false, "mail north"), row("y", "card", true, "north card"), row("z", "note", false, "none")], "all", " North ")), ["y", "x"]);
+    check.deepEqual(ids(visibleEntries(rows, "favourites", "")), ["b", "c"]); check.equal(pinnedCount(visibleEntries(rows, "favourites", "")), 2);
+    const afterDelete = rows.filter(entry => entry.id !== "c");
+    check.deepEqual(ids(visibleEntries(afterDelete, "all", "")), ["b", "a", "d", "e"]);
+    check.equal(pinnedCount(visibleEntries(afterDelete, "login", "")), 0);
+    check.deepEqual([pinnedCount([]), ids(visibleEntries([], "all", ""))], [0, []]);
+    check.deepEqual([en.favourite, es.favourite], ["Favourite", "Favorita"]);
+  }

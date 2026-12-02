@@ -2,7 +2,7 @@ import type { EntryView, Kind } from "../shared/api.js";
 import { div, h } from "./dom.ts";
 import { entryPane, tile } from "./entry.ts";
 import type { EntryPane } from "./entry.ts";
-import { counts, FILTERS, visible } from "./filter.ts";
+import { counts, FILTERS, pinnedCount, visible } from "./filter.ts";
 import type { Filter } from "./filter.ts";
 import { formPane } from "./form.ts";
 import type { FormPane } from "./form.ts";
@@ -65,13 +65,22 @@ export function listScreen(context: Context): HTMLElement {
     filterRow.hidden = session.loaded && session.entries.length === 0;
     const current = document.activeElement;
     const focusedId = current instanceof HTMLElement && rows.contains(current) ? current.dataset.id : undefined;
-    rows.replaceChildren(...shown.length ? shown.map(entry => {
+    const pinned = pinnedCount(shown);
+    rows.replaceChildren(...shown.length ? shown.flatMap((entry, at) => {
       const on = entry.id === session.selected && session.mode !== "new";
       const row = h("button", { class: `erow${on ? " on" : ""}`, type: "button", "aria-current": on ? "true" : undefined, "data-id": entry.id, onclick: () => { void guard(() => select(entry.id)); } },
         tile(entry.title, 32), div("rt", h("span", { class: "rname" }, entry.title || "…"), h("span", { class: "rsub" }, t.sub(entry.kind, entry.detail, entry.count))));
-      return row;
+      if (entry.favorite) { const star = icon("star", 16); star.classList.add("pin"); star.setAttribute("role", "img"); star.setAttribute("aria-label", t.favourite); star.removeAttribute("aria-hidden"); row.append(star); }
+      // The line between the pinned rows and the rest is drawn only when both are shown. It is decoration, no row and no stop: the arrow keys pass over it.
+      return at === pinned - 1 && pinned < shown.length && entry.favorite ? [row, div("pinline")] : [row];
     }) : session.loaded && session.entries.length ? [h("p", { class: "none" }, t.noMatches)] : session.loaded && narrow.matches ? [empty()] : []);
     if (focusedId) rows.querySelector<HTMLElement>(`.erow[data-id="${focusedId}"]`)?.focus({ preventScroll: true });
+  }
+  /** After a star moves the open row, the list follows it: only the list scrolls, and only as far as the row needs. A refresh never does this, so a list the person scrolled stays put. */
+  function keepInView() {
+    const row = rows.querySelector<HTMLElement>(".erow.on"); if (!row) return;
+    const box = rows.getBoundingClientRect(), at = row.getBoundingClientRect();
+    if (at.top < box.top) rows.scrollTop -= box.top - at.top; else if (at.bottom > box.bottom) rows.scrollTop += at.bottom - box.bottom;
   }
   function chooseKind(anchor: HTMLElement) {
     if (opened(anchor)) { closePopovers(); return; }
@@ -115,7 +124,7 @@ export function listScreen(context: Context): HTMLElement {
     if (session.mode === "edit") { clearToast(root); form = formPane(context, { kind: entry.kind, entry, hooks: formHooks }); set(form.root); return; }
     pane = entryPane(context, entry, {
       edit: () => { session.mode = "edit"; session.detailOpen = true; root.classList.add("entry-open"); void paintDetail(); },
-      favourite: async favorite => { const answer = await bridge.entryFavorite({ id: entry.id, favorite }); if (answer.ok) await load(); else failure(answer.code); },
+      favourite: async favorite => { const answer = await bridge.entryFavorite({ id: entry.id, favorite }); if (answer.ok) { await load(); keepInView(); } else failure(answer.code); },
       toast: (text, glyph) => toast(text, glyph ?? "check"),
       failed: failure,
       changed: () => { void load(); },
