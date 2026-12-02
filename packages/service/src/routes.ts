@@ -39,26 +39,30 @@ async function waiting(c: Context) {
 }
 // The values are read only after the person's proof, and from then on only the service holds them.
 async function approve(c: Context, batchId: unknown, proof: () => Promise<unknown>) {
-  const batch = c.runs.pending(batchId); await proof();
+  const batch = c.runs.pending(batchId), ticket = c.vault.memory.ticket(); await proof();
   let values: Record<string, string>;
   try { values = await c.vault.environment(c.app!, batch.project); }
   catch (error) { if (error instanceof ServiceError && ["not_found", "conflict"].includes(error.code)) c.runs.fail(batch.id, error.code); throw error; }
-  c.runs.start(batch.id, values); return { ok: true };
+  c.vault.memory.get(ticket); c.runs.start(batch.id, values); return { ok: true };
 }
 // A permission is recorded only after the same proof that unlocks Vault, so an app cannot give itself one without it.
 // vault-app and vault-cli may name the app that receives it, after their own proof; any other caller can only prove for itself.
 async function permit(c: Context, proof: () => Promise<unknown>) {
   const named = Object.hasOwn(c.body, "app"); if (named && !manages(c.app!)) throw new ServiceError("forbidden", 403);
   const target = named ? text(c.body.app, 40) : c.app!.id; if (!appIdPattern.test(target)) throw new ServiceError("invalid");
-  await proof(); const app = await c.apps.grant(target, "import"); c.prompts.granted(target); return app;
+  let requestId: string | undefined;
+  if (Object.hasOwn(c.body, "requestId")) { onlyApp(c); requestId = c.prompts.permissionPending(c.body.requestId, target); }
+  const ticket = c.vault.memory.ticket(); await proof(); c.vault.memory.get(ticket);
+  const grant = async () => { const app = await c.apps.grant(target, "import"); c.prompts.granted(target); return app; };
+  return requestId === undefined ? grant() : c.prompts.grantPermission(requestId, target, grant);
 }
 async function approveKey(c: Context, proof: () => Promise<unknown>) {
-  const prompt = c.prompts.keyPending(c.body.id); await proof(); c.prompts.keyPending(prompt.id);
+  const prompt = c.prompts.keyPending(c.body.id), ticket = c.vault.memory.ticket(); await proof(); c.prompts.keyPending(prompt.id);
   const app = c.apps.list().find(app => app.id === prompt.app.id); if (!app || app.status !== "granted") throw new ServiceError("not_found", 404);
   const { entry, label } = prompt.key!;
   try { await c.vault.keyApproval(app, entry, label); }
   catch (error) { if (error instanceof ServiceError && error.code === "not_pending") c.prompts.keyRevoked(app.id, entry); throw error; }
-  c.prompts.keyPending(prompt.id);
+  c.vault.memory.get(ticket); c.prompts.keyPending(prompt.id);
   const permission = `key:${entry.toLowerCase()}` as const; await c.apps.grant(app.id, permission);
   try { c.prompts.keyGranted(prompt.id); } catch (error) { await c.apps.revoke(app.id, permission); throw error; } return { ok: true };
 }
@@ -143,8 +147,8 @@ export const routes: Route[] = [
   { method: "POST", path: "/v1/restore/file", access: "manage", keys: "password,path", handle: c => c.vault.restoreFromFile(c.app!, text(c.body.path, 4096), text(c.body.password, 128)) },
   { method: "GET", path: "/v1/apps", access: "manage", keys: "", handle: c => c.apps.list() },
   { method: "GET", path: "/v1/apps/self", access: "granted", keys: "", handle: c => { active(c); return c.apps.list().find(app => app.id === c.app!.id); } },
-  { method: "POST", path: "/v1/apps/permissions/import", access: "granted", keys: "password|app,password", handle: c => { active(c); return permit(c, () => c.vault.auth.unlock(text(c.body.password, 128))); } },
-  { method: "POST", path: "/v1/apps/permissions/import/hello", access: "granted", keys: "hwnd|app,hwnd", handle: c => { active(c); const hwnd = windowHandle(c.body.hwnd); return permit(c, () => c.hello.unlock(hwnd)); } },
+  { method: "POST", path: "/v1/apps/permissions/import", access: "granted", keys: "password|app,password|app,password,requestId", handle: c => { active(c); return permit(c, () => c.vault.auth.unlock(text(c.body.password, 128))); } },
+  { method: "POST", path: "/v1/apps/permissions/import/hello", access: "granted", keys: "hwnd|app,hwnd|app,hwnd,requestId", handle: c => { active(c); const hwnd = windowHandle(c.body.hwnd); return permit(c, () => c.hello.unlock(hwnd)); } },
   { method: "POST", path: "/v1/apps/permissions/import/request", access: "granted", keys: "", handle: c => { active(c); return c.prompts.permission(c.app!, manages(c.app!) || c.app!.permissions.includes("import")); } },
   { method: "GET", path: "/v1/settings", access: "manage", keys: "", handle: c => c.settings.get() },
   // The choices apply to the running service at once: the idle time to the key in memory, the last-app rule to the presences.

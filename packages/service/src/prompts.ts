@@ -16,10 +16,11 @@ const iso = (time: number) => new Date(time).toISOString();
  */
 export class Prompts {
   asked = new Map<string, Asked>(); sleepers = new Set<() => void>(); stopped = false; now: () => number; runs: Runs; hooks: PromptHooks; limits: PromptLimits;
+  private granting = new Set<string>();
   constructor(now: () => number, runs: Runs, hooks: PromptHooks, limits: Partial<PromptLimits> = {}) { this.now = now; this.runs = runs; this.hooks = hooks; this.limits = { ...PROMPT_LIMITS, ...limits }; }
   sweep() {
     for (const row of this.asked.values()) {
-      if (row.state === "pending" && this.now() >= row.expiresAt) this.end(row, "expired");
+      if (row.state === "pending" && !this.granting.has(row.id) && this.now() >= row.expiresAt) this.end(row, "expired");
       else if (row.endedAt !== undefined && this.now() - row.endedAt >= this.limits.keepMs) this.asked.delete(row.id);
     }
   }
@@ -67,13 +68,25 @@ export class Prompts {
   keyGranted(value: unknown) { this.end(this.keyPending(value), "done"); this.wake(); }
   keyRevoked(app: string, entry: string) { for (const row of this.asked.values()) if (row.kind === "key" && row.state === "pending" && row.app.id === app && row.key!.entry.toLowerCase() === entry.toLowerCase()) this.end(row, "cancelled"); this.wake(); }
   /** The vault was opened, by any route. */
-  opened() { for (const row of this.asked.values()) if (row.state === "pending" && row.kind === "unlock") this.end(row, "done"); this.wake(); }
+  opened() { this.sweep(); for (const row of this.asked.values()) if (row.state === "pending" && row.kind === "unlock") this.end(row, "done"); this.wake(); }
+  permissionPending(value: unknown, appId: string) {
+    this.sweep(); const row = this.asked.get(id(value).toLowerCase());
+    if (!row || row.kind !== "permission" || row.app.id !== appId) throw new ServiceError("not_found", 404);
+    if (row.state === "expired") throw new ServiceError("expired", 410);
+    if (row.state !== "pending" || this.granting.has(row.id)) throw new ServiceError("not_pending", 409);
+    return row.id;
+  }
+  async grantPermission<T>(id: string, appId: string, grant: () => Promise<T>): Promise<T> {
+    this.permissionPending(id, appId); this.granting.add(id);
+    try { return await grant(); }
+    finally { this.granting.delete(id); }
+  }
   /** The app received its permission, by its own proof or a manager's. */
-  granted(appId: string) { for (const row of this.asked.values()) if (row.state === "pending" && row.kind === "permission" && row.app.id === appId) this.end(row, "done"); this.wake(); }
+  granted(appId: string) { this.sweep(); for (const row of this.asked.values()) if (row.state === "pending" && row.kind === "permission" && row.app.id === appId) this.end(row, "done"); this.wake(); }
   /** vault-app turns a prompt down: a waiter hears `cancelled`, a run is rejected like any rejection. */
   dismiss(value: unknown) {
     const key = id(value).toLowerCase(); this.sweep(); const row = this.asked.get(key);
-    if (row) { if (row.state !== "pending") throw new ServiceError("not_pending", 409); this.end(row, "cancelled"); this.wake(); return; }
+    if (row) { if (row.state !== "pending" || this.granting.has(key)) throw new ServiceError("not_pending", 409); this.end(row, "cancelled"); this.wake(); return; }
     if (!this.runs.list().some(run => run.id === key && run.status === "pending")) throw new ServiceError("not_found", 404);
     this.runs.reject(key);
   }

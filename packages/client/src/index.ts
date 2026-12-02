@@ -170,7 +170,8 @@ export async function connect(options: ConnectOptions): Promise<Client> {
     apps: { list: () => call<AppView[]>("GET", "/v1/apps"), self: () => call<AppView>("GET", "/v1/apps/self"), allow: id => call("POST", `${appPath(id)}/allow`, {}), revoke: id => call("POST", `${appPath(id)}/revoke`, {}) },
     // Windows Hello waits for the person, up to two minutes.
     permissions: {
-      importWithPassword: async (password, app) => call<AppView>("POST", "/v1/apps/permissions/import", { password, ...named(app) }), importWithHello: async (hwnd, app) => call<AppView>("POST", "/v1/apps/permissions/import/hello", { hwnd, ...named(app) }, 130000),
+      importWithPassword: async (password, app, requestId) => call<AppView>("POST", "/v1/apps/permissions/import", { password, ...named(app), ...requestId === undefined ? {} : { requestId: promptId(requestId) } }),
+      importWithHello: async (hwnd, app, requestId) => call<AppView>("POST", "/v1/apps/permissions/import/hello", { hwnd, ...named(app), ...requestId === undefined ? {} : { requestId: promptId(requestId) } }, 130000),
       request: () => call<PromptTicket>("POST", "/v1/apps/permissions/import/request", {}),
     },
     settings: { get: () => call<Settings>("GET", "/v1/settings"), async set(value) { if (!isSettings(value)) throw new VaultClientError("invalid"); return call<Settings>("PUT", "/v1/settings", value); } },

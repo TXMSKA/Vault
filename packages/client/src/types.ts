@@ -122,7 +122,7 @@ export interface Client {
   restoreFromFile(path: string, password: string): Promise<ImportCount>;
   apps: { list(): Promise<AppView[]>; self(): Promise<AppView>; allow(id: string): Promise<AppView>; revoke(id: string): Promise<AppView> };
   /** `app` names the app that receives the permission; only vault-app and vault-cli may name one, after their own proof. */
-  permissions: { importWithPassword(password: string, app?: string): Promise<AppView>; importWithHello(hwnd: string, app?: string): Promise<AppView>; request(): Promise<PromptTicket> };
+  permissions: { importWithPassword(password: string, app?: string, requestId?: string): Promise<AppView>; importWithHello(hwnd: string, app?: string, requestId?: string): Promise<AppView>; request(): Promise<PromptTicket> };
   settings: { get(): Promise<Settings>; set(value: Settings): Promise<Settings> };
   /** `list` (vault-app only) and `wait` (the app that asked) hold the call for up to 25 seconds; `wait` is called again while the state is pending. */
   prompts: { list(): Promise<Prompt[]>; dismiss(id: string): Promise<{ ok: true }>; unlock(reason?: string): Promise<PromptTicket>; wait(id: string): Promise<{ state: PromptState }> };

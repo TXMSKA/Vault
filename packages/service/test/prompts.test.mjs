@@ -9,9 +9,10 @@ import { join, dirname, resolve } from "node:path";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { startService } from "../src/server.ts";
 import { PROMPT_LIMITS } from "../src/prompts.ts";
+import { routes } from "../src/routes.ts";
 import { START_GUARD_MS } from "../src/starter.ts";
 import { connect, VaultClientError } from "../../client/dist/index.js";
-import { newEntry } from "vault-core";
+import { newEntry, VaultMemory } from "vault-core";
 import { main } from "../../cli/src/main.ts";
 
 // Settings, the prompt queue for Vault's own app, the app start and the CLI's unlock prompts. Every value is synthetic; every home is a temporary folder.
@@ -65,6 +66,23 @@ async function fakeApp() {
   const script = join(folder, "fake-app"); await writeFile(script, '#!/bin/sh\nprintf "%s|%s|%s\\n" "$*" "$VAULT_HOME" "$PWD" >> "$0.log"\n', { mode: 0o755 }); return script;
 }
 try {
+  stage = "lock while reading the approved project";
+  {
+    const approve = routes.find(route => route.path === "/v1/runs/approve"), memory = new VaultMemory();
+    const reading = Promise.withResolvers(), values = Promise.withResolvers(); let starts = 0;
+    const app = { id: "vault-app" }, batch = { id: randomUUID(), project: "Example" };
+    memory.open({}, memory.ticket());
+    const answer = approve.handle({
+      app, body: { id: batch.id, password: "synthetic" }, lifecycle: { requirePresence() {} },
+      runs: { pending: () => batch, start() { starts++; } },
+      vault: { memory, auth: { unlock: async () => {} }, environment: () => { reading.resolve(); return values.promise; } },
+    });
+    await reading.promise; memory.lock(); values.resolve({});
+    await check.rejects(answer, error => error.message === "locked");
+    check.equal(starts, 0);
+  }
+
+  stage = "settings";
   stage = "settings";
   {
     const c = clock(), { home, service } = await begin("settings", c);
@@ -198,7 +216,7 @@ try {
     await rejects(() => ui.permissions.importWithHello("1", "synthetic-app"), "not_found"); await rejects(() => ui.permissions.importWithPassword(wrongPassword, "synthetic-app"), "locked"); c.time += 31000;
     check.deepEqual((await asker.apps.self()).permissions, []); check.equal((await queue()).length, 1);
     const hearingGrant = timed(() => asker.prompts.wait(wanting.id)); await wait(150);
-    const granted = await ui.permissions.importWithPassword(password, "synthetic-app"); check.equal(granted.id, "synthetic-app"); check.deepEqual(granted.permissions, ["import"]);
+    const granted = await ui.permissions.importWithPassword(password, "synthetic-app", wanting.id); check.equal(granted.id, "synthetic-app"); check.deepEqual(granted.permissions, ["import"]);
     const grantHeard = await hearingGrant; check.deepEqual(grantHeard.value, { state: "done" }); check.equal(grantHeard.ms < 4000, true);
     check.deepEqual((await asker.apps.self()).permissions, ["import"]); check.deepEqual(await queue(), []);
     // The CLI is a manager too, and an app proving for itself works as before and answers its own request.
