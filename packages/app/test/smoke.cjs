@@ -103,6 +103,8 @@ const board = { text: "", writes: 0, clears: 0 }, opened = [], CLIPBOARD_MS = 12
 // Started the way the service starts it when a prompt waits and nobody is there.
 const launch = prepare({ env: process.env, argv: ["--prompts"], clipboardMs: CLIPBOARD_MS, noUpdates: true, platform: {
   saveFile: async () => saved.kit, openFile: async () => saved.backup, chooseFolder: async () => saved.folder,
+// The service lets one app make 240 calls a minute; the opening minute of this run sits at that limit (the app polls on its own too), so the reveal section waits for the next minute.
+const launchedAt = Date.now();
   chooseAttachment: async () => saved.attachment, saveAttachment: async () => saved.download, chooseImport: async () => saved.importFile,
   print: async () => { saved.printed++; return { ok: true }; },
   clipboard: { readText: async () => board.text, writeText: async text => { board.text = text; board.writes++; }, clear: () => { board.text = ""; board.clears++; } },
@@ -711,8 +713,6 @@ function polishEntry(core, kind, title, index) {
 const POLISH_NAMES = { login: ["Northwind Mail", "Office account", "Streaming", "Bank portal", "Forum", "Travel desk"], card: ["Atlas Card", "Travel card", "Fuel card", "Team card", "Backup card", "Studio card"], doc: ["Lease contract", "Passport scan", "Insurance", "Tax return", "Warranty", "Receipts"],
   note: ["Home Wi-Fi", "Travel notes", "Garage code", "Recipes", "Reading list", "Meeting notes"], key: ["Build server", "Staging host", "Backup disk", "Licence key", "Deploy key", "Mail server"], apikey: ["Team archive", "Maps service", "Payments", "Search", "Analytics", "Chat bot"],
   env: ["sprout", "forge", "harbor", "orchard", "meadow", "lantern"], custom: ["Studio inventory", "Gate code", "Locker", "Router", "Pet records", "Spare keys"] };
-async function polishScenario({ core, startService, as }) {
-  polishLang = process.env.VAULT_SMOKE_LANG; const w = words[polishLang], T = polishLang === "es" ? "es" : "en";
 // The pinned frames show the list at every size: in one column the open entry covers it, so it is closed there and opened again when the window is wide.
 const listView = w => async () => {
   if (await evaluate("innerWidth < 560")) { if (await exists(".main.entry-open")) { await click(w.back); await poll("the list", async () => !(await exists(".main.entry-open"))); } }
@@ -725,6 +725,8 @@ async function pin(titles, on) {
   await evaluate("window.dispatchEvent(new Event('focus'))");
   await poll("the favourites", () => evaluate(`${JSON.stringify(titles)}.every(title => { const row = [...document.querySelectorAll(".erow")].find(item => item.querySelector(".rname").textContent === title); return !!row && !!row.querySelector(".pin") === ${on}; })`), 20000);
 }
+async function polishScenario({ core, startService, as }) {
+  polishLang = process.env.VAULT_SMOKE_LANG; const w = words[polishLang], T = polishLang === "es" ? "es" : "en";
   settings = { ...settings, language: polishLang, theme: "dark" };
   service = await startService({ home, prompts: { waitMs: 4000 } }); manager = await as("vault-cli", "Vault CLI", "cosmic"); await manager.settings.set(settings);
   const made = await core.createEnvelope(backupPassword);
@@ -787,8 +789,6 @@ async function pin(titles, on) {
   for (const kind of polishKinds) {
     const title = POLISH_NAMES[kind][0]; await choose(title); await polishShoot(`entry-${kind}`);
     await click(w.edit); await poll("the form", () => exists("form.formpane")); await polishShoot(`edit-${kind}`);
-    if (kind === "login") { await set('input[name="title"]', `${title} 2`); await evaluate("[...document.querySelectorAll('.erow')].find(row => row.querySelector('.rname').textContent === 'Atlas Card').click()"); await showing(w.discardTitle); await polishShoot("discard"); await click(w.keepEditing, "document.querySelector('#modal')"); await gone(w.discardTitle); }
-    await click(w.cancel); await poll("the form closed", async () => !(await exists("form.formpane")));
   {
     const filterTo = async (from, to) => { await click(w.showLabel(w.filterName(from))); await poll("the filter menu", () => exists(".popover .menu-item")); await pick(w.filterName(to)); await poll("the filter", async () => (await read(".filter span")) === w.filterName(to)); };
     await pin(["Home Wi-Fi", "Atlas Card", "Build server"], true);
@@ -800,6 +800,8 @@ async function pin(titles, on) {
     plain("the Favourites filter has stars and no line", [await count(".erow"), await count(".erow .pin"), await count(".pinline")], [4, 4, 0]); await polishShoot("filter-favourites", { again: listView(w) });
     await filterTo("favourites", "all"); await pin(["Home Wi-Fi", "Atlas Card", "Build server", "Office account"], false); await poll("48 rows", async () => (await count(".erow")) === 48);
   }
+    if (kind === "login") { await set('input[name="title"]', `${title} 2`); await evaluate("[...document.querySelectorAll('.erow')].find(row => row.querySelector('.rname').textContent === 'Atlas Card').click()"); await showing(w.discardTitle); await polishShoot("discard"); await click(w.keepEditing, "document.querySelector('#modal')"); await gone(w.discardTitle); }
+    await click(w.cancel); await poll("the form closed", async () => !(await exists("form.formpane")));
   }
   await choose("Passport scan"); await click(w.edit); await click(w.deleteEntry); await showing(w.deleteFilesTitle("Passport scan")); await polishShoot("delete-doc");
   await click(w.cancel, "document.querySelector('#modal')"); await gone(w.deleteFilesTitle("Passport scan")); await click(w.cancel);
@@ -1561,8 +1563,6 @@ async function main() {
   await shoot("menu-open", true);
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the menu to close", async () => !(await exists(".popover")));
   await click("Menu"); await pick("Show the tips again"); await showing("Welcome to Vault", "1 of 2", "Add or import"); await click("Got it"); await gone("Welcome to Vault");
-
-  say("the settings: each choice is saved when it is made and applied at once");
   // The starred entry leads the list with its star and one line after it, stays in view, and goes back to its place by date when the star is removed.
   plain("the starred row first, its star, then the line", [(await rowsText())[0][0], await count(".erow .pin"), await evaluate("document.querySelector('.rows > .erow:first-child + .pinline') !== null")], ["Northwind Mail", 1, true]);
   plain("the star's name", await evaluate("document.querySelector('.erow .pin').getAttribute('aria-label')"), "Favourite");
@@ -1571,6 +1571,8 @@ async function main() {
   plain("no line without a favourite", await count(".pinline"), 0);
   plain("back in place by date", (await rowsText()).map(row => row[0]), (await evaluate("window.vault.entries()")).entries.map(entry => entry.title));
   await click("Add to favourites"); await poll("the star back", async () => (await count(".erow .pin")) === 1);
+
+  say("the settings: each choice is saved when it is made and applied at once");
   await click("Menu"); await pick("Settings"); await showing("Settings", "Lock after idle", "Lock when the last app closes", "Windows Hello", "Language", "Theme", "Sync", "Keep this vault the same on every computer, encrypted before it leaves.", "Set up");
   check.equal(await exists(".main"), false);
   plain("the controls", await evaluate("[...document.querySelectorAll('.select, .toggle')].map(node => node.getAttribute('aria-label') + '|' + (node.getAttribute('aria-checked') ?? ''))"),
@@ -1585,12 +1587,26 @@ async function main() {
   await poll("Spanish", async () => (await evaluate("document.documentElement.lang")) === "es"); await showing("Ajustes", "Bloquear por inactividad", "Tema", "Idioma", "Configurar");
   check.equal((await manager.settings.get()).language, "es"); await resync(); await capture("settings-es-dark");
   await click("Idioma: Español"); await showing("Sistema"); await pick("English"); await poll("English", async () => (await evaluate("document.documentElement.lang")) === "en"); await showing("Lock after idle"); await resync();
+  await wait(Math.max(0, 65000 - (Date.now() - launchedAt)));
   await click("Theme: Dark"); await showing("System", "Dark", "Light"); await shoot("theme-open", true); await pick("Light");
   await settle("the light theme", async () => (await evaluate("document.documentElement.dataset.theme")) === "light"); check.equal((await manager.settings.get()).theme, "light");
   await click("Theme: Light"); await pick("System"); await settle("the system setting", async () => (await manager.settings.get()).theme === "system");
+  // Values in the box cannot be selected; each copyable row carries a "Copy" hint, and its buttons sit in segments, both hidden until the pointer or focus is on it.
+  check.equal(await evaluate("[...document.querySelectorAll('.entry .frow .value')].every(node => getComputedStyle(node).userSelect === 'none')"), true, "values are not selectable");
+  check.equal(await evaluate("[...document.querySelectorAll('.entry .frow.copyable')].every(node => node.querySelector('.hint-copy')?.textContent === 'Copy')"), true, "every copy row has its hint");
+  check.equal(await evaluate("[...document.querySelectorAll('.entry .frow.copyable')].filter(node => !node.matches(':hover')).every(node => getComputedStyle(node.querySelector('.hint-copy')).opacity === '0' && [...node.querySelectorAll('.seg')].every(seg => getComputedStyle(seg).opacity === '0'))"), true, "hint and segments wait for the pointer");
+  check.equal(await evaluate("document.querySelector('.entry button[aria-label=\"Reveal\"]')?.classList.contains('seg')"), true, "the eye is a segment");
+  // With the pointer on the row, "Copy" and the eye show; with it on the eye, the eye's segment lights.
+  const pointAt = async selector => { const [x, y] = await evaluate(`(() => { const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)]; })()`); page().sendInputEvent({ type: "mouseMove", x, y }); await frame(); await wait(150); };
+  await pointAt('.entry .frow:nth-child(2) .label');
+  check.equal(await evaluate("(() => { const row = document.querySelector('.entry .frow:nth-child(2)'); return [getComputedStyle(row.querySelector('.hint-copy')).opacity, getComputedStyle(row.querySelector('.seg')).opacity]; })()").then(String), "1,1", "hover shows the hint and the eye");
+  await shoot("row-hover", true);
+  await pointAt('.entry .frow:nth-child(2) .seg'); await shoot("eye-hover", true);
+  await pointAt('.entry .head .titles');
   await click("Theme: System"); await pick("Dark"); await poll("dark again", async () => (await evaluate("document.documentElement.dataset.theme")) === "dark"); await resync();
   plain("the settings kept", await manager.settings.get(), { idleMinutes: 30, lockWithLastApp: true, language: "en", theme: "dark" });
   await click("Lock when the last app closes"); await settle("the last-app rule off", async () => (await manager.settings.get()).lockWithLastApp === false); await resync();
+  check.equal(await evaluate("(() => { const hide = document.querySelector('.entry button[aria-label=\"Hide\"]'); return hide.closest('.frow').classList.contains('shown') && getComputedStyle(hide).opacity === '1'; })()"), true, "Hide stays in view while the value is shown");
 
   const { fakeQuantum } = await import(pathToFileURL(path.join(root, "packages", "service", "test", "fake-quantum.mjs")).href), modalScope = "document.querySelector('#modal')";
   await focused(async () => { for (const language of ["en", "es"]) {
@@ -1603,6 +1619,12 @@ async function main() {
     await click(w.startSync); await showing(w.lastSynced, w.computers, w.thisComputer, w.moveToAccount, w.turnOff);
     plain("folder sync", [(await manager.sync.status()).configured, (await manager.sync.status()).origin], [true, "folder"]); await look("sync-on-folder", language);
     await click(w.syncNow); await showing(w.ago(0));
+  // A real press on the row copies and leaves the eye hidden once the pointer moves away: the row's focus does not light it.
+  { const beforeCopy = board.writes; await pointAt('.entry .frow:nth-child(2) .label');
+    for (const type of ["mouseDown", "mouseUp"]) { const [x, y] = await evaluate("(() => { const box = document.querySelector('.entry .frow:nth-child(2) .label').getBoundingClientRect(); return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)]; })()"); page().sendInputEvent({ type, x, y, button: "left", clickCount: 1 }); }
+    await poll("the password copied by a press", async () => board.writes > beforeCopy);
+    await pointAt('.entry .head .titles');
+    check.equal(await evaluate("getComputedStyle(document.querySelector('.entry .frow:nth-child(2) .seg')).opacity"), "0", "after a press and the pointer gone, the eye is hidden"); }
     await click(w.turnOff); await showing(w.turnOffTitle, w.removeCopies("folder")); check.equal(await count("#modal .checkbox"), 1); await look("sync-off-folder", language);
     await click(w.turnOffYes, modalScope); await gone(w.lastSynced); await showing(w.viaAccount, w.viaFolder); check.equal((await manager.sync.status()).configured, false);
 
@@ -1652,6 +1674,13 @@ async function main() {
     await click(w.save); await showing(w.appsTitle, "Lyra", w.notReadYet);
     const lyra = await as("lyra", "Lyra", "cosmic"), listed = await lyra.keys.list(); check.deepEqual(listed.map(row => row.label), [title]); const keyId = listed[0].id;
     let keyAsked; try { await lyra.keys.read(keyId); } catch (error) { keyAsked = error?.code; } check.equal(keyAsked, "key_approval_required");
+    // One value is shown at a time: showing the second hides the first, so only one eye is lit.
+    const eyes = "[...document.querySelectorAll('.entry .frow .seg')].filter(node => ['Reveal', 'Hide'].includes(node.getAttribute('aria-label')))";
+    check.equal(await evaluate(`${eyes}.length`) >= 2, true, "forge has two values to show");
+    await evaluate(`${eyes}[0].click()`); await poll("the first value shown", async () => (await evaluate("document.querySelectorAll('.entry .frow.shown').length")) === 1);
+    await evaluate(`${eyes}[1].click()`); await poll("the second value shown", async () => (await evaluate(`${eyes}[1].getAttribute('aria-pressed')`)) === "true");
+    check.deepEqual(await evaluate(`[document.querySelectorAll('.entry .frow.shown').length, ${eyes}[0].getAttribute('aria-pressed'), ${eyes}[0].getAttribute('aria-label')]`), [1, "false", "Reveal"], "showing a second value hides the first");
+    await evaluate(`${eyes}[1].click()`); await poll("nothing shown", async () => (await evaluate("document.querySelectorAll('.entry .frow.shown').length")) === 0);
     await showing(w.keyTitle("Lyra"), title); await look("key-request", language);
     await type("password", changed, overlayScope); await click(w.allow, overlayScope); await gone(w.keyTitle("Lyra"));
     check.equal((await lyra.keys.read(keyId)).key, apiKey);

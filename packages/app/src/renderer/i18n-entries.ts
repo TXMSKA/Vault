@@ -7,7 +7,7 @@ export type EntriesDictionary = {
   clearSearch: string; noMatches: string; chooseEntry: string; entriesLabel: string; resizeList: string; showLabel(filter: string): string; filterName(filter: string): string;
   kindName(kind: string): string; newTitle(kind: string): string; sub(kind: string, detail: string, count: number): string;
   // An open entry
-  edit: string; addFavourite: string; removeFavourite: string; copyField(label: string): string; openWebsite: string; oneTimeCode: string; secondsLeft(seconds: number): string; secondsAria: string;
+  edit: string; favourite: string; addFavourite: string; removeFavourite: string; copyField(label: string): string; copyHint: string; openWebsite: string; oneTimeCode: string; secondsLeft(seconds: number): string; secondsAria: string;
   clipboardNote: string; filesLabel: string; noteLabel: string; codeInvalid: string; copied(label: string): string; copiedSelection: string; fieldLabel(id: string): string; deleted(title: string): string; undo: string;
   conflict: string; reload: string; entryGone: string; projectTaken(name: string): string; needName: string; badName(name: string): string; sameName(name: string): string; kb(size: number): string;
   // Forms
@@ -59,7 +59,7 @@ export const enEntries: EntriesDictionary = {
     if (kind === "card") return detail ? `Card, ${detail}` : "Card";
     return pick(enKind, kind);
   },
-  edit: "Edit", addFavourite: "Add to favourites", removeFavourite: "Remove from favourites", copyField: label => `Copy ${low(label)}`, openWebsite: "Open website", oneTimeCode: "One-time code",
+  edit: "Edit", favourite: "Favourite", addFavourite: "Add to favourites", removeFavourite: "Remove from favourites", copyField: label => `Copy ${low(label)}`, copyHint: "Copy", openWebsite: "Open website", oneTimeCode: "One-time code",
   secondsLeft: seconds => `${seconds} s`, secondsAria: "Seconds left", clipboardNote: "Copied values clear from the clipboard after 30 seconds.", filesLabel: "File", noteLabel: "Note",
   codeInvalid: "The one-time code key is not valid.", copied: label => `${label} copied. It clears in 30 seconds.`, copiedSelection: "Selection copied. It clears in 30 seconds.", fieldLabel: id => pick(enField, id), deleted: title => `${title} deleted.`, undo: "Undo",
   conflict: "This entry was changed somewhere else. Reload it to see the latest version.", reload: "Reload", entryGone: "This entry no longer exists.", projectTaken: name => `There is already an environment named ${name}.`,
@@ -110,7 +110,7 @@ export const esEntries: EntriesDictionary = {
     if (kind === "card") return detail ? `Tarjeta, ${detail}` : "Tarjeta";
     return pick(esKind, kind);
   },
-  edit: "Editar", addFavourite: "Agregar a favoritas", removeFavourite: "Quitar de favoritas", copyField: label => `Copiar ${low(label)}`, openWebsite: "Abrir el sitio web", oneTimeCode: "Código de un solo uso",
+  edit: "Editar", favourite: "Favorita", addFavourite: "Agregar a favoritas", removeFavourite: "Quitar de favoritas", copyField: label => `Copiar ${low(label)}`, copyHint: "Copiar", openWebsite: "Abrir el sitio web", oneTimeCode: "Código de un solo uso",
   secondsLeft: seconds => `${seconds} s`, secondsAria: "Segundos restantes", clipboardNote: "Los valores copiados se borran del portapapeles a los 30 segundos.", filesLabel: "Archivo", noteLabel: "Nota",
   codeInvalid: "La clave del código de un solo uso no es válida.", copied: label => `Copiado: ${low(label)}. Se borra en 30 segundos.`, copiedSelection: "Selección copiada. Se borra en 30 segundos.", fieldLabel: id => pick(esField, id), deleted: title => `Se eliminó ${title}.`, undo: "Deshacer",
   conflict: "Esta entrada se cambió en otro lugar. Volver a cargarla para ver la última versión.", reload: "Volver a cargar", entryGone: "Esta entrada ya no existe.", projectTaken: name => `Ya hay un entorno llamado ${name}.`,

@@ -35,25 +35,39 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     const result = await bridge.entryCopy({ id: entry.id, part });
     if (result.ok) hooks.toast(t.copied(label)); else hooks.failed(result.code);
   };
+  const copyHint = () => h("span", { class: "hint-copy", "aria-hidden": "true" }, t.copyHint);
+  // One value is shown at a time: showing another hides the one before.
+  let hideShown: (() => void) | undefined;
   const rowFor = (spec: Row): HTMLElement => {
     let shown: string | undefined;
-    const value = h("div", { class: "value selectable" }), actions: HTMLElement[] = [];
+    const value = h("div", { class: "value" }), actions: HTMLElement[] = [];
     const paint = () => {
       value.textContent = shown ?? (spec.secret ? DOTS : spec.text ?? "");
-      value.className = `value selectable${spec.mono || spec.secret ? " mono" : ""}${spec.block && shown !== undefined ? " block" : ""}`;
+      value.className = `value${spec.mono || spec.secret ? " mono" : ""}${spec.block && shown !== undefined ? " block" : ""}`;
       if (spec.secret && shown !== undefined) value.setAttribute("data-protected", ""); else value.removeAttribute("data-protected");
     };
     if (spec.secret && spec.part) {
+      const set = (next: string | undefined) => {
+        shown = next; const on = shown !== undefined;
+        eye.replaceChildren(icon(on ? "eyeOff" : "eye", 16)); eye.setAttribute("aria-label", on ? t.hide : t.reveal); eye.title = on ? t.hide : t.reveal; eye.setAttribute("aria-pressed", String(on)); row.classList.toggle("shown", on); paint();
+      };
+      const hide = () => { set(undefined); if (hideShown === hide) hideShown = undefined; };
       const part = spec.part, eye = iconButton("eye", t.reveal, async () => {
-        if (shown !== undefined) shown = undefined;
-        else { const result = await bridge.entryReveal({ id: entry.id, part }); if (!result.ok) { hooks.failed(result.code); return; } shown = result.value; }
-        const on = shown !== undefined; eye.replaceChildren(icon(on ? "eyeOff" : "eye", 16)); eye.setAttribute("aria-label", on ? t.hide : t.reveal); eye.title = on ? t.hide : t.reveal; eye.setAttribute("aria-pressed", String(on)); paint();
+        if (shown !== undefined) { hide(); return; }
+        const result = await bridge.entryReveal({ id: entry.id, part }); if (disposed) return; if (!result.ok) { hooks.failed(result.code); return; }
+        if (hideShown !== hide) hideShown?.();
+        set(result.value); hideShown = hide;
       });
       eye.setAttribute("aria-pressed", "false"); actions.push(eye);
     }
     if (spec.site) actions.push(iconButton("externalLink", t.openWebsite, async () => { const result = await bridge.entryOpenSite({ id: entry.id }); if (!result.ok) hooks.failed(result.code); }));
     paint();
-    const row = div("frow", div("fcopy", h("span", { class: "label" }, spec.label), value), ...actions);
+    // A value under 8 characters carries a warning after its name; the window only knows that it is short, never the value.
+    const flag = spec.short ? h("span", { class: "short-mark", role: "img", "aria-label": t.shortMark, title: t.shortMark }, icon("triangleAlert", 12)) : null;
+    // A row's buttons sit in segments at its right edge, shown while the pointer is on the row or the keyboard focus is in it (and while a value is shown, so Hide stays in reach);
+    // "Copy" before them says what a press on the row does.
+    for (const action of actions) action.classList.add("seg");
+    const row = div("frow", div("fcopy", h("span", { class: `label${flag ? " flagged" : ""}` }, spec.label, flag), value), spec.part ? copyHint() : null, ...actions);
     if (spec.part) { const part = spec.part; copyTarget(row, t.copyField(spec.label), () => copy(spec.label, part), doubleClickMs); }
     return row;
   };
@@ -65,14 +79,14 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     if (entry.kind === "login" && field.id === "password" && entry.totp) rows.push(codeRow());
   }
   if (entry.kind === "login" && entry.totp && !shownFields.some(field => field.id === "password")) rows.unshift(codeRow());
-  for (const file of entry.files) rows.push(div("frow file", icon(file.type === "application/zip" ? "fileArchive" : "fileText", 18), div("fcopy", h("span", { class: "value selectable" }, file.name)), h("span", { class: "dim" }, t.kb(file.size)), iconButton("download", t.downloadFile(file.name), async () => {
+  for (const file of entry.files) rows.push(div("frow file", icon(file.type === "application/zip" ? "fileArchive" : "fileText", 18), div("fcopy", h("span", { class: "value" }, file.name)), h("span", { class: "dim" }, t.kb(file.size)), iconButton("download", t.downloadFile(file.name), async () => {
     const result = await bridge.entryDownload({ id: entry.id, file: file.id }); if (disposed) return;
     if (result.ok) hooks.toast(t.fileSaved); else if (result.code !== "cancelled") hooks.failed(result.code);
   })));
   if (entry.note.filled) rows.push(rowFor({ label: entry.kind === "note" ? t.fieldLabel("text") : t.noteLabel, part: "note", secret: true, block: true }));
   function codeRow(): HTMLElement {
     let code: string | undefined, expires = 0, bad = false, fetching = false;
-    const value = h("div", { class: "value mono accent selectable" }, `${"•".repeat(3)} ${"•".repeat(3)}`), seconds = h("span", { class: "seconds" }, "");
+    const value = h("div", { class: "value mono accent" }, `${"•".repeat(3)} ${"•".repeat(3)}`), seconds = h("span", { class: "seconds" }, "");
     seconds.setAttribute("aria-label", t.secondsAria);
     const paint = () => {
       if (bad) { value.className = "value"; value.textContent = t.codeInvalid; seconds.textContent = ""; return; }
@@ -89,7 +103,7 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     timer ??= window.setInterval(() => { if (code) { paint(); if (!fetching && Date.now() >= expires) void fetchCode(); } }, 1000);
     value.setAttribute("data-protected", "");
     const label = t.oneTimeCode;
-    return copyTarget(div("frow", div("fcopy", h("span", { class: "label" }, label), value), seconds), t.copyField(label), async () => {
+    return copyTarget(div("frow", div("fcopy", h("span", { class: "label" }, label), value), seconds, copyHint()), t.copyField(label), async () => {
       const result = await bridge.entryCopyCode({ id: entry.id });
       if (result.ok) hooks.toast(t.copied(label)); else hooks.failed(result.code);
     }, doubleClickMs);
