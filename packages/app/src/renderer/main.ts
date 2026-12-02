@@ -1,5 +1,5 @@
 import type { AppState } from "../shared/api.js";
-import { h } from "./dom.ts";
+import { div, h } from "./dom.ts";
 import { dictionary } from "./i18n.ts";
 import { request } from "./requests.ts";
 import type { Dialog } from "./requests.ts";
@@ -24,6 +24,8 @@ let modalOpener: HTMLElement | undefined;
 /** The screen for the state of the service and the place the person has reached in a flow. */
 function pick(context: Context): { id: string; build: () => HTMLElement } {
   const { state } = context;
+  // The request window holds the request card and nothing else: the screens behind it are not drawn.
+  if (state.requestWindow) return { id: "request", build: () => div("view") };
   if (state.phase === "starting") return { id: "starting", build: starting };
   if (state.phase === "unavailable") return { id: `out|${state.problem}`, build: () => outOfReach(context, () => { void bridge.retry(); }) };
   if (flow.setup) return { id: "key", build: () => recoveryKey(context) };
@@ -43,9 +45,9 @@ function pick(context: Context): { id: string; build: () => HTMLElement } {
 function render() {
   const state = current; if (!state) return;
   const t = dictionary(state.language), context: Context = { state, t };
-  document.documentElement.lang = state.language; document.documentElement.dataset.theme = state.theme;
+  document.documentElement.lang = state.language; document.documentElement.dataset.theme = state.theme; document.documentElement.toggleAttribute("data-request", state.requestWindow);
   // Lock and the menu belong to an open vault, not to setup and not to the locked screens.
-  const open = state.phase === "ready" && state.created && state.unlocked && !flow.setup, barKey = `${state.language}|${open}|${state.maximized}`;
+  const open = state.phase === "ready" && state.created && state.unlocked && !flow.setup && !state.requestWindow, barKey = `${state.language}|${open}|${state.maximized}|${state.requestWindow}`;
   if (barKey !== shown.bar) { shown.bar = barKey; bar.replaceChildren(titleBar(context, open)); }
   const next = pick(context), screenKey = `${state.language}|${next.id}`;
   if (screenKey !== shown.screen) {
@@ -55,13 +57,14 @@ function render() {
     if (!state.unlocked || state.phase !== "ready") { resetSession(); view.modal(undefined); }
     screen.replaceChildren(next.build());
   }
-  // A run or a permission waits over whatever is on screen. An unlock prompt is part of the locked screen itself.
-  const asked = state.phase === "ready" && state.created && state.prompt && state.prompt.kind !== "unlock" ? state.prompt : undefined;
-  const overlayKey = asked ? `${state.language}|${asked.id}|${asked.kind === "run" ? JSON.stringify([asked.short, asked.problem]) : ""}|${state.hello && !flow.helloOff}` : "";
+  // A run or a permission waits over whatever is on screen. An unlock prompt is part of the locked screen itself, except in the request window, where it is the same card.
+  const asked = state.phase === "ready" && state.created && state.prompt && (state.requestWindow || state.prompt.kind !== "unlock") ? state.prompt : undefined;
+  const overlayKey = asked ? `${state.language}|${state.requestWindow}|${asked.id}|${asked.kind === "run" ? asked.problem ?? "" : ""}|${state.hello && !flow.helloOff}` : "";
   if (overlayKey !== shown.overlay) {
     shown.overlay = overlayKey; dialog?.dispose(); dialog = undefined; overlay.replaceChildren();
     if (asked) { dialog = request(context, asked); overlay.append(dialog.root); }
   }
+  dialog?.updateWaiting(state.waiting);
   screen.toggleAttribute("inert", Boolean(asked) || modal.childElementCount > 0);
   for (const watcher of watchers) watcher(state);
   // Closing while the recovery key is unsaved asks first; the question stays up until it is answered.

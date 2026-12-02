@@ -11,7 +11,6 @@ export type SyncDictionary = {
   turnOffTitle: string; turnOffBody: string; removeCopies(origin: string): string; signOutToo: string; turnOffYes: string;
   moveTitle: string; moveBody: string; moveYes: string;
   lyraCanUse: string; appsTitle: string; lastRead(ago: string): string; notReadYet: string; stop(app: string): string; keyInfo: string; noApps: string;
-  keyTitle(app: string): string; keyBody(app: string): string; keyApp: string;
   acceptInBrowser: string; acceptingBody: string;
   problemAcceptance: string; problemPlan: string; problemSignIn: string; problemFull: string; problemOther: string; quantumMissing: string; signInFailed: string; signInTimeout: string;
 };
@@ -51,8 +50,6 @@ export const enSync: SyncDictionary = {
   lyraCanUse: "Lyra can use this key", appsTitle: "Apps that can use it",
   lastRead: ago => `Last read ${ago === "Just now" ? "just now" : ago}`, notReadYet: "Not read yet", stop: app => `Stop ${app}`, noApps: "No app can use this key.",
   keyInfo: "An app reads the key for each request; a change here applies to its next request.",
-  keyTitle: app => `${app} wants to use an API key`, keyApp: "Key",
-  keyBody: app => `${app} uses this key where it was chosen in ${app}. It reads the key for each request and keeps no copy; stopping it here takes effect on its next request.`,
   acceptInBrowser: "Accept in the browser", acceptingBody: "Your Cosmic account page opened in your browser. Vault continues in this window once you accept.",
   problemAcceptance: "The current account policies require acceptance before sync can publish changes. Local changes stay on this computer.",
   problemPlan: "This Cosmic account does not include Vault sync. Changes stay on this computer and go out once the account includes it.",
@@ -91,8 +88,6 @@ export const esSync: SyncDictionary = {
   lyraCanUse: "Lyra puede usar esta clave", appsTitle: "Apps que pueden usarla",
   lastRead: ago => `Última lectura: ${String(ago).toLowerCase()}`, notReadYet: "Todavía no se leyó", stop: app => `Detener ${app}`, noApps: "Ninguna app puede usar esta clave.",
   keyInfo: "Una app lee la clave en cada pedido; un cambio aquí se aplica a su próximo pedido.",
-  keyTitle: app => `${app} quiere usar una clave de API`, keyApp: "Clave",
-  keyBody: app => `${app} usa esta clave donde se eligió en ${app}. La lee en cada pedido y no guarda copia; detenerla aquí tiene efecto en su próximo pedido.`,
   acceptInBrowser: "Aceptar en el navegador", acceptingBody: "La página de tu cuenta de Cosmic se abrió en el navegador. Vault continúa en esta ventana cuando aceptes.",
   problemAcceptance: "Se requiere aceptar las políticas vigentes de la cuenta para publicar cambios. Los cambios locales quedan en este dispositivo.",
   problemPlan: "Esta cuenta Cosmic no incluye la sincronización de Vault. Los cambios quedan en este dispositivo y salen cuando la cuenta la incluya.",

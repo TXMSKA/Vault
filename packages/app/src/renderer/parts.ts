@@ -4,10 +4,10 @@ import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
 import type { Dictionary } from "./i18n.ts";
 export type Tone = "soft" | "primary" | "error";
-export type ButtonOptions = { primary?: boolean; danger?: boolean; glyph?: IconName; block?: boolean; grow?: boolean; type?: "button" | "submit"; disabled?: boolean; onclick?: (event: MouseEvent) => void; label?: string };
+export type ButtonOptions = { primary?: boolean; danger?: boolean; glyph?: IconName; block?: boolean; grow?: boolean; large?: boolean; type?: "button" | "submit"; disabled?: boolean; onclick?: (event: MouseEvent) => void; label?: string };
 /** A button of the board: outlined, or filled with the accent when primary, or written in the error colour when it undoes something. */
 export function button(text: string, options: ButtonOptions = {}): HTMLButtonElement {
-  const classes = ["btn", options.primary && "primary", options.danger && "danger", options.block && "block", options.grow && "grow"].filter(Boolean).join(" ");
+  const classes = ["btn", options.primary && "primary", options.danger && "danger", options.block && "block", options.grow && "grow", options.large && "lg"].filter(Boolean).join(" ");
   return h("button", { class: classes, type: options.type ?? "button", disabled: options.disabled, onclick: options.onclick, "aria-label": options.label }, options.glyph && icon(options.glyph, 16), h("span", {}, text));
 }
 /** A square icon button with the control's corners. */

@@ -13,7 +13,9 @@ import { readBackup, writeKit, kitName } from "../dist/main/files.js";
 import { resolveLanguage, resolveTheme } from "../dist/main/theme.js";
 import { parseArgs } from "../dist/main/args.js";
 import { codeOf } from "../dist/main/link.js";
-import { commandLine, keyLines, minutesLeft, visible } from "../dist/renderer/text.js";
+import { clockLeft, commandLine, commandsShown, keyLines, minutesLeft, pathCuts, shortNames, SHORT_VALUE, visible, visiblePath } from "../dist/renderer/text.js";
+import { pinnedCount, visible as visibleEntries } from "../dist/renderer/filter.js";
+import { REQUEST_WIDTH, entersRequestMode, requestSize } from "../dist/main/request-window.js";
 import { en, es } from "../dist/renderer/i18n.js";
 import { recoveryKit } from "../../client/dist/index.js";
 import { runInNewContext } from "node:vm";
@@ -46,8 +48,6 @@ try {
   const document = { id: uuid, kind: "doc", title: "Synthetic", favorite: false, fields: [] };
   for (const files of [[], [other], Array(50).fill(other)]) check.equal(accepts("entrySave", { entry: { ...document, files }, expected: 0 }), true);
   for (const files of [null, "x", ["x"], Array(51).fill(other)]) check.equal(accepts("entrySave", { entry: { ...document, files }, expected: 0 }), false);
-  // ---- the bridge's arguments: exactly the keys of the call, each one within its cap -------------------------------------------------------
-  const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowImport", "allowImportWithHello", "dismissPrompt", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCopySelection", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "close", "syncStatus", "syncSignIn", "syncWait", "syncCancel", "syncChooseFolder", "syncSetup", "syncJoin", "syncMove", "syncNow", "syncLeave", "syncSignOut", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "fitRequest", "openVault"];
   const envInput = { ...document, kind: "env", fields: [{ id: "EXAMPLE", name: "EXAMPLE", secret: true, value: "é".repeat(7) }] };
   check.equal(accepts("entrySave", { entry: envInput, expected: 0, shortNotice: "hide" }), true, "A short environment save can carry the notice preference");
   check.equal(accepts("entrySave", { entry: envInput, expected: 0, shortNotice: "confirm" }), true);
@@ -57,6 +57,8 @@ try {
   check.equal(accepts("entrySave", { entry: document, expected: 0, shortNotice: "hide" }), false);
   check.equal(accepts("entrySave", { entry: envInput, expected: 0, shortNotice: "other" }), false);
   check.equal(accepts("hideShortNotice", undefined), false);
+  // ---- the bridge's arguments: exactly the keys of the call, each one within its cap -------------------------------------------------------
+  const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowImport", "allowImportWithHello", "dismissPrompt", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCopySelection", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "close", "syncStatus", "syncSignIn", "syncWait", "syncCancel", "syncChooseFolder", "syncSetup", "syncJoin", "syncMove", "syncNow", "syncLeave", "syncSignOut", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "fitRequest", "openVault"];
   const preload = await readFile(new URL("../dist/preload/preload.cjs", import.meta.url), "utf8");
   let exposed, filePath = "", invoked = [];
   const dropped = {};
@@ -74,6 +76,24 @@ try {
   check.deepEqual(quantumConfig({}), { api: "https://quantum.txmska.com", site: "https://cosmic.txmska.com" }); check.deepEqual(quantumConfig({ VAULT_QUANTUM_API: "http://127.0.0.1:1", VAULT_QUANTUM_SITE: "http://127.0.0.1:2" }), { api: "http://127.0.0.1:1", site: "http://127.0.0.1:2" });
   check.equal(accepts("keyApprove", { id: crypto.randomUUID(), password: "x" }), true); check.equal(accepts("keyApprove", { id: "nope", password: "x" }), false); check.equal(accepts("keyApproveWithHello", { id: crypto.randomUUID() }), true);
   check.equal(accepts("keyRevoke", { app: "lyra", entry: crypto.randomUUID() }), true); check.equal(accepts("keyRevoke", { app: "Lyra!", entry: crypto.randomUUID() }), false); check.equal(accepts("keyRevoke", { app: "lyra" }), false); check.equal(accepts("keyUsage", undefined), true); check.equal(accepts("keyUsage", {}), false);
+  // The request window: its height is a whole number the window reports; nothing else crosses.
+  check.equal(accepts("fitRequest", { id: uuid, height: 380 }), true); check.equal(accepts("fitRequest", { id: uuid, height: 1 }), true);
+  for (const height of [300.5, -1, 0, 1e9, "300", null, NaN]) check.equal(accepts("fitRequest", { id: uuid, height }), false);
+  check.equal(accepts("fitRequest", { id: uuid, height: 300, extra: 1 }), false); check.equal(accepts("fitRequest", { height: 300 }), false); check.equal(accepts("fitRequest", undefined), false);
+  check.equal(accepts("openVault", undefined), true); check.equal(accepts("openVault", {}), false);
+  // The request window opens only for a start for requests that nobody opened, hidden, with a request that can be drawn.
+  const base = { promptsOnly: true, openedByHand: false, visible: false, hasPrompt: true };
+  check.equal(entersRequestMode(base), true);
+  for (const change of [{ promptsOnly: false }, { openedByHand: true }, { visible: true }, { hasPrompt: false }]) check.equal(entersRequestMode({ ...base, ...change }), false);
+  check.equal(REQUEST_WIDTH, 440);
+  check.deepEqual(requestSize(344, { width: 1920, height: 1040 }), { width: 440, height: 380 });
+  check.deepEqual(requestSize(10, { width: 1920, height: 1040 }), { width: 440, height: 136 });
+  check.deepEqual(requestSize(4000, { width: 1920, height: 1040 }), { width: 440, height: 1040 });
+  check.deepEqual(requestSize(344, { width: 400, height: 1040 }), { width: 400, height: 380 });
+  check.deepEqual(requestSize(343.6, { width: 1920, height: 1040 }), { width: 440, height: 380 });
+  // The commands shown: the first three, and how many stay hidden behind "+N more".
+  for (const [count, shown, hidden] of [[1, 1, 0], [3, 3, 0], [4, 3, 1], [10, 3, 7]]) { const list = Array.from({ length: count }, (_, i) => ["c" + i]); const got = commandsShown(list); check.equal(got.shown.length, shown); check.equal(got.hidden, hidden); check.deepEqual(got.shown, list.slice(0, shown)); }
+  check.deepEqual(commandsShown(Array.from({ length: 10 }, () => ["x"]), Infinity).hidden, 0);
   for (const call of ["syncAcceptance", "syncAcceptanceWait", "syncAcceptanceOpen"]) { check.equal(accepts(call, undefined), true); check.equal(accepts(call, {}), false); check.equal(accepts(call, { id: "terms" }), false); check.equal(accepts(call, { url: "https://other.invalid" }), false); }
   {
     const opened = [], calls = [], polls = [];
@@ -225,8 +245,25 @@ try {
   check.equal(visible(`a${bidi}b${zero}c${bom}d${bell}e${del}f${nel}g${line}h`), "a\\u202eb\\u200bc\\ufeffd\\u0007e\\u007ff\\u0085g\\u2028h");
   check.equal(commandLine(["npx", "prisma", "migrate", "deploy"]), "npx prisma migrate deploy"); check.equal(commandLine(["node", "-e", "console.log(1)"]), 'node -e "console.log(1)"'); check.equal(commandLine(["echo", "", "a b", 'say "hi"']), 'echo "" "a b" "say \\"hi\\""');
   check.equal(commandLine(["run", `x${bidi}y`]), "run x\\u202ey"); check.equal(commandLine(["run", `a b${bidi}`]), 'run "a b\\u202e"');
+  check.equal(visible("a\u2060b"), "a\\u2060b", "Invisible separators stay readable");
+  check.equal(visible("a\\u2060b"), "a\\\\u2060b", "Literal slashes stay distinct from displayed escapes");
+  // A run's folder keeps single separators; one with a hidden character is shown with every escape, separators doubled, so an escape cannot pass for a folder.
+  check.equal(visiblePath("C:\\Users\\alex\\code\\sprout"), "C:\\Users\\alex\\code\\sprout"); check.equal(visiblePath("/home/alex/sprout"), "/home/alex/sprout");
+  check.equal(visiblePath(`C:\\work\\a${bidi}b`), "C:\\\\work\\\\a\\u202eb");
+  // A long folder is cut from its first folders; the last folder stays whole.
+  check.deepEqual(pathCuts("C:\\a\\b\\c\\last"), ["C:\\a\\b\\c\\last", "C:\\a\\b\\\u2026\\last", "C:\\a\\\u2026\\last", "C:\\\u2026\\last", "\u2026\\last"]);
+  check.deepEqual(pathCuts("/home/alex/sprout/web"), ["/home/alex/sprout/web","/home/alex/\u2026/web", "/home/\u2026/web", "/\u2026/web", "\u2026/web"]);
+  check.deepEqual(pathCuts("C:\\sprout"), ["C:\\sprout"]); check.equal(pathCuts("C:\\a\\b\\").at(-1), "\u2026\\b");
   const now = Date.parse("2026-10-09T12:00:00.000Z");
   check.deepEqual([minutesLeft("2026-10-09T12:09:00.000Z", now), minutesLeft("2026-10-09T12:08:01.000Z", now), minutesLeft("2026-10-09T12:00:01.000Z", now), minutesLeft("2026-10-09T12:00:00.000Z", now), minutesLeft("2026-10-09T11:59:00.000Z", now)], [9, 9, 1, 0, 0]);
+  // The time left is a countdown in minutes and seconds, rounded up to the second.
+  check.deepEqual([clockLeft("2026-10-09T12:10:00.000Z", now), clockLeft("2026-10-09T12:09:59.000Z", now), clockLeft("2026-10-09T12:09:58.100Z", now), clockLeft("2026-10-09T12:00:01.000Z", now), clockLeft("2026-10-09T12:00:00.000Z", now), clockLeft("2026-10-09T11:59:00.000Z", now), clockLeft("2026-10-09T13:00:00.000Z", now)], ["10:00", "09:59", "09:59", "00:01", "00:00", "00:00", "60:00"]);
+  // A value under 8 characters is short; the names of the short ones come in the order of the rows, and only for values the person typed.
+  check.equal(SHORT_VALUE, 8);
+  check.deepEqual(shortNames([{ name: "DEBUG", value: "1" }, { name: "TOKEN", value: "12345678" }, { name: "PORT", value: "1234567" }, { name: "EMPTY", value: "" }]), ["DEBUG", "PORT"]);
+  check.deepEqual(shortNames([{ name: "A", value: "ééééééé" }, { name: "B", value: "éééééééé" }]), ["A"]);
+  check.deepEqual(shortNames([{ name: "A", value: "😀".repeat(7) }, { name: "B", value: "😀".repeat(8) }]), ["A"]);
+  check.deepEqual(shortNames([]), []);
   // Both languages say the same things, impersonally; Spanish has no voseo or tuteo.
   // The acceptance wait body is the owner's sentence, so that one string addresses the person.
   check.deepEqual(Object.keys(en).sort(), Object.keys(es).sort());
@@ -242,38 +279,25 @@ try {
   }
   for (const [name, text] of strings(en)) { check.doesNotMatch(text, /—|–/, name); check.ok(text.length > 0, name); }
   for (const [name, text] of strings(es)) check.doesNotMatch(text, /—|–/, name);
-  check.equal(en.covers(2), "Approving covers these two commands only."); check.equal(es.covers(2), "Aprobar cubre solo estos dos comandos."); check.equal(en.runTitle("Claude Code", 2), "Claude Code wants to run 2 commands"); check.equal(en.runTitle("Claude Code", 1), "Claude Code wants to run 1 command");
-  check.equal(en.expires(9), "Expires in 9 minutes."); check.equal(en.expires(1), "Expires in 1 minute."); check.equal(es.expires(9), "Vence en 9 minutos."); check.equal(en.permissionTitle("Field Notes"), "Field Notes asks to import passwords");
+  check.deepEqual([en.runAsk(1), en.runAsk(2), es.runAsk(1), es.runAsk(2)], ["Run 1 command", "Run 2 commands", "Ejecutar 1 comando", "Ejecutar 2 comandos"]);
+  check.deepEqual([en.permissionAsk, en.keyAsk, en.unlockAsk, es.permissionAsk, es.keyAsk, es.unlockAsk], ["Import passwords", "Use an API key", "Unlock Vault", "Importar contraseñas", "Usar una clave de API", "Desbloquear Vault"]);
+  check.deepEqual([en.permissionNote, es.permissionNote, en.keyNote("Lyra"), es.keyNote("Lyra")], ["It can add passwords until its access is revoked.", "Podrá agregar contraseñas hasta que se revoque su acceso.", "Lyra reads it on each request and keeps no copy.", "Lyra la lee en cada pedido y no guarda copia."]);
+  check.deepEqual([en.queueOf(1, 3), es.queueOf(1, 3), en.moreCommands(5), es.moreCommands(5)], ["1 of 3", "1 de 3", "+5 more", "+5 más"]);
+  check.deepEqual([en.runFolder("C:/sprout"), es.runFolder("C:/sprout")], ["Folder: C:/sprout", "Carpeta: C:/sprout"]);
+  for (const name of ["runNote", "shortNote", "minutes", "runTitle", "permissionTitle", "runValues", "runShort", "covers", "permissionBody", "permissionApp", "runProject", "keyTitle", "keyBody", "keyApp"]) { check.equal(name in en, false, name); check.equal(name in es, false, name); }
+  check.deepEqual([en.shortTitle(1), en.shortTitle(2), es.shortTitle(1), es.shortTitle(2)], ["Value under 8 characters", "Values under 8 characters", "Valor menor a 8 caracteres", "Valores menores a 8 caracteres"]);
+  check.deepEqual([en.shortBody(["DEBUG"]), en.shortBody(["DEBUG", "PORT"]), en.shortBody(["A", "B", "C"]), es.shortBody(["DEBUG"]), es.shortBody(["DEBUG", "PORT"]), es.shortBody(["A", "B", "C"])],
+    ["Vault cannot guarantee that DEBUG is hidden in command output.", "Vault cannot guarantee that DEBUG and PORT are hidden in command output.", "Vault cannot guarantee that A, B and C are hidden in command output.",
+      "Vault no puede garantizar que DEBUG se oculte en la salida de los comandos.", "Vault no puede garantizar que DEBUG y PORT se oculten en la salida de los comandos.", "Vault no puede garantizar que A, B y C se oculten en la salida de los comandos."]);
+  check.deepEqual([en.shortMark, es.shortMark, en.dontShowAgain, es.dontShowAgain], ["Value under 8 characters", "Valor menor a 8 caracteres", "Don't show again", "No volver a mostrar"]);
+  for (const text of [en.shortTitle(2), en.shortBody(["A"]), es.shortBody(["A"]), es.shortTitle(2)]) check.doesNotMatch(text, /mask|enmascar|tapa|cover|cubr/i);
+  check.equal(en.expires(9), "Expires in 9 minutes."); check.equal(en.expires(1), "Expires in 1 minute."); check.equal(es.expires(9), "Vence en 9 minutos.");
   // Import counts agree in number in both languages.
   check.deepEqual([en.importApplyRest(1), en.importApplyRest(2)], ["Use this choice for the remaining conflict", "Use this choice for the 2 remaining conflicts"]);
   check.deepEqual([es.importApplyRest(1), es.importApplyRest(2)], ["Aplicar esta elección al conflicto restante", "Aplicar esta elección a los 2 conflictos restantes"]);
   check.deepEqual([es.importSame(1), es.importSame(2)], ["1 ya está en Vault y se omite", "2 ya están en Vault y se omiten"]);
   check.deepEqual([en.importEarlier, es.importEarlier, en.importInVault, es.importInVault], ["Earlier in the file", "Antes en el archivo", "In Vault", "En Vault"]);
   check.deepEqual([en.importSame(1), en.importSame(2), es.importSkipped(1), es.importSkipped(2)], ["1 already in Vault, skipped", "2 already in Vault, skipped", "1 ya estaba en Vault", "2 ya estaban en Vault"]);
-  // The list, the entries and the menu: the words the board gives, in both languages.
-  check.equal(en.copied("Password"), "Password copied. It clears in 30 seconds."); check.equal(es.copied("Contraseña"), "Copiado: contraseña. Se borra en 30 segundos."); check.equal(en.deleted("Northwind Mail"), "Northwind Mail deleted."); check.equal(es.deleted("Northwind Mail"), "Se eliminó Northwind Mail.");
-  check.equal(en.inCommandLine("vault apps"), "In the command line for now: vault apps"); check.equal(es.inCommandLine("vault export"), "Por ahora, en la línea de comandos: vault export");
-  check.deepEqual(["all", "favourites", "login", "card", "doc", "note", "key", "env", "custom", "results"].map(name => en.filterName(name)), ["All entries", "Favourites", "Logins", "Cards", "Documents", "Notes", "Keys", "Environment", "Custom", "Results"]);
-  check.deepEqual(["login", "card", "doc", "note", "key", "env", "custom"].map(kind => es.newTitle(kind)), ["Nuevo inicio de sesión", "Nueva tarjeta", "Nuevo documento", "Nueva nota", "Nueva clave", "Nuevo entorno", "Nueva entrada personalizada"]);
-  check.deepEqual([en.sub("env", "", 6), en.sub("env", "", 1), en.sub("doc", "PDF", 1), en.sub("doc", "", 3), en.sub("card", "", 0), en.sub("note", "", 0), en.sub("login", "alex", 0), en.sub("login", "", 0), es.sub("env", "", 6), es.sub("doc", "PDF", 1)], ["Environment, 6 values", "Environment, 1 value", "Document, PDF", "Document, 3 files", "Card", "Note", "alex", "Login", "Entorno, 6 valores", "Documento, PDF"]);
-  check.deepEqual([en.fieldLabel("securityCode"), es.fieldLabel("username"), en.fieldLabel("unheard"), en.copyField("One-time code"), es.copyField("Contraseña"), en.secondsLeft(18), en.kb(84000), en.kb(12), es.kb(3 * 1048576)], ["Security code", "Usuario", "unheard", "Copy one-time code", "Copiar contraseña", "18 s", "82 KB", "12 B", "3.0 MB"]);
-  check.deepEqual([en.tipsOf(1), es.tipsOf(2), en.showLabel("Logins"), es.showLabel("Notas")], ["1 of 2", "2 de 2", "Show: Logins", "Mostrar: Notas"]);
-  check.equal(en.lockedAsks("Field Notes", "field-notes"), "Field Notes (field-notes) asks to unlock Vault."); check.equal(en.runShort("DEBUG", 1), "DEBUG is shorter than 4 characters, so it shows as it is in the output.");
-  // Spanish says dispositivo, with the gender that word takes. English still says computer.
-  check.equal(en.acceptInBrowser, "Accept in the browser"); check.equal(es.acceptInBrowser, "Aceptar en el navegador");
-  check.equal(en.acceptingBody, "Your Cosmic account page opened in your browser. Vault continues in this window once you accept.");
-  check.equal(es.acceptingBody, "La página de tu cuenta de Cosmic se abrió en el navegador. Vault continúa en esta ventana cuando aceptes.");
-  check.equal(en.thisComputer, "This computer"); check.equal(en.otherComputer, "Another computer"); check.equal(en.computers, "Computers");
-  check.equal(es.thisComputer, "Este dispositivo"); check.equal(es.otherComputer, "Otro dispositivo"); check.equal(es.computers, "Dispositivos");
-  check.equal(es.problemAcceptance.endsWith("este dispositivo."), true); check.equal(en.problemAcceptance.endsWith("this computer."), true);
-  for (const [, text] of strings(es)) check.equal(/\bcomputadoras?\b|\bequipos?\b/i.test(text), false);
-  // Every control that answers a hover also answers a press, and a dialog box that only holds the focus draws no ring of its own.
-  {
-    const css = await readFile(new URL("../src/renderer/app.css", import.meta.url), "utf8");
-    for (const selector of [".btn:active", ".btn.primary:active", ".ib:active", ".tool:active", ".wc:active", ".add:active", ".erow:active", ".filter:active", ".menu-item:active", ".toast-action:active", ".small:active", ".dropzone:active", ".select:active", ".toggle:active"]) check.ok(css.includes(selector), selector);
-    check.match(css, /\.dialog:focus-visible \{ outline: none; \}/);
-  }
-} finally { await rm(scratch, { recursive: true, force: true }); }
   // Favourites stay at the top of every result; each group keeps the order received (newest first), and the split is stable between two reloads.
   {
     const row = (id, kind, favorite, text = id) => ({ id, kind, favorite, search: text });
@@ -293,3 +317,27 @@ try {
     check.deepEqual([pinnedCount([]), ids(visibleEntries([], "all", ""))], [0, []]);
     check.deepEqual([en.favourite, es.favourite], ["Favourite", "Favorita"]);
   }
+  // The list, the entries and the menu: the words the board gives, in both languages.
+  check.equal(en.copied("Password"), "Password copied. It clears in 30 seconds."); check.equal(es.copied("Contraseña"), "Copiado: contraseña. Se borra en 30 segundos."); check.equal(en.deleted("Northwind Mail"), "Northwind Mail deleted."); check.equal(es.deleted("Northwind Mail"), "Se eliminó Northwind Mail.");
+  check.equal(en.inCommandLine("vault apps"), "In the command line for now: vault apps"); check.equal(es.inCommandLine("vault export"), "Por ahora, en la línea de comandos: vault export");
+  check.deepEqual(["all", "favourites", "login", "card", "doc", "note", "key", "env", "custom", "results"].map(name => en.filterName(name)), ["All entries", "Favourites", "Logins", "Cards", "Documents", "Notes", "Keys", "Environment", "Custom", "Results"]);
+  check.deepEqual(["login", "card", "doc", "note", "key", "env", "custom"].map(kind => es.newTitle(kind)), ["Nuevo inicio de sesión", "Nueva tarjeta", "Nuevo documento", "Nueva nota", "Nueva clave", "Nuevo entorno", "Nueva entrada personalizada"]);
+  check.deepEqual([en.sub("env", "", 6), en.sub("env", "", 1), en.sub("doc", "PDF", 1), en.sub("doc", "", 3), en.sub("card", "", 0), en.sub("note", "", 0), en.sub("login", "alex", 0), en.sub("login", "", 0), es.sub("env", "", 6), es.sub("doc", "PDF", 1)], ["Environment, 6 values", "Environment, 1 value", "Document, PDF", "Document, 3 files", "Card", "Note", "alex", "Login", "Entorno, 6 valores", "Documento, PDF"]);
+  check.deepEqual([en.fieldLabel("securityCode"), es.fieldLabel("username"), en.fieldLabel("unheard"), en.copyField("One-time code"), es.copyField("Contraseña"), en.secondsLeft(18), en.kb(84000), en.kb(12), es.kb(3 * 1048576)], ["Security code", "Usuario", "unheard", "Copy one-time code", "Copiar contraseña", "18 s", "82 KB", "12 B", "3.0 MB"]);
+  check.deepEqual([en.tipsOf(1), es.tipsOf(2), en.showLabel("Logins"), es.showLabel("Notas")], ["1 of 2", "2 de 2", "Show: Logins", "Mostrar: Notas"]);
+  check.equal(en.lockedAsks("Field Notes", "field-notes"), "Field Notes (field-notes) asks to unlock Vault.");
+  // Spanish says dispositivo, with the gender that word takes. English still says computer.
+  check.equal(en.acceptInBrowser, "Accept in the browser"); check.equal(es.acceptInBrowser, "Aceptar en el navegador");
+  check.equal(en.acceptingBody, "Your Cosmic account page opened in your browser. Vault continues in this window once you accept.");
+  check.equal(es.acceptingBody, "La página de tu cuenta de Cosmic se abrió en el navegador. Vault continúa en esta ventana cuando aceptes.");
+  check.equal(en.thisComputer, "This computer"); check.equal(en.otherComputer, "Another computer"); check.equal(en.computers, "Computers");
+  check.equal(es.thisComputer, "Este dispositivo"); check.equal(es.otherComputer, "Otro dispositivo"); check.equal(es.computers, "Dispositivos");
+  check.equal(es.problemAcceptance.endsWith("este dispositivo."), true); check.equal(en.problemAcceptance.endsWith("this computer."), true);
+  for (const [, text] of strings(es)) check.equal(/\bcomputadoras?\b|\bequipos?\b/i.test(text), false);
+  // Every control that answers a hover also answers a press, and a dialog box that only holds the focus draws no ring of its own.
+  {
+    const css = await readFile(new URL("../src/renderer/app.css", import.meta.url), "utf8");
+    for (const selector of [".btn:active", ".btn.primary:active", ".ib:active", ".tool:active", ".wc:active", ".add:active", ".erow:active", ".filter:active", ".menu-item:active", ".toast-action:active", ".small:active", ".dropzone:active", ".select:active", ".toggle:active"]) check.ok(css.includes(selector), selector);
+    check.match(css, /\.dialog:focus-visible \{ outline: none; \}/);
+  }
+} finally { await rm(scratch, { recursive: true, force: true }); }

@@ -13,7 +13,7 @@ class ClassList {
 class El {
   constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.listeners = {}; this.classes = []; this.classList = new ClassList(this); this.disabled = false; this.checked = false; this._value = ""; this.style = {}; }
   syncClass() { this.attrs.class = this.classes.join(" "); }
-  setAttribute(name, value) { this.attrs[name] = String(value); if (name === "class") this.classes = String(value).split(/\s+/).filter(Boolean); if (name === "value") this._value = String(value); }
+  setAttribute(name, value) { this.attrs[name] = String(value); if (name === "class") this.classes = String(value).split(/\s+/).filter(Boolean); if (name === "value") this._value = String(value); if (name === "disabled") this.disabled = true; }
   getAttribute(name) { return this.attrs[name] ?? null; }
   removeAttribute(name) { delete this.attrs[name]; }
   addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
@@ -30,6 +30,8 @@ class El {
   set value(value) { this._value = String(value); }
   get type() { return this.attrs.type ?? ""; }
   set type(value) { this.attrs.type = value; }
+  get childElementCount() { return this.children.filter(child => child instanceof El).length; }
+  set textContent(text) { this.children = [text]; }
   focus() {}
 }
 const textOf = node => node == null || node === false ? "" : typeof node === "string" ? node : (node.children ?? []).map(textOf).join("");
@@ -72,10 +74,56 @@ const bridge = {
 globalThis.document = { createElement: tag => new El(tag), createElementNS: (_namespace, tag) => new El(tag) };
 globalThis.window = { vault: bridge };
 const { syncScreen, joinScreen, startJoin } = await import("../src/renderer/sync.ts");
+const { request } = await import("../src/renderer/requests.ts");
+const { shortValues } = await import("../src/renderer/overlays.ts");
+const { view } = await import("../src/renderer/ui.ts");
 
 const screen = (builder, dictionary) => builder({ t: dictionary, state: {} });
 let stage = "setup";
 try {
+  stage = "command review and queue updates";
+  const prompt = { id: "example-id", kind: "run", app: { id: "sample", name: "Sample" }, project: "Example", cwd: "C:\\work\\example", commands: [["example-a"], ["example-b"], ["example-c"], ["example-d"]], expiresAt: new Date(Date.now() + 60000).toISOString() };
+  const card = request({ t: en, state: { hello: false, waiting: 1 } }, prompt);
+  try {
+    assert.equal(buttons(card.root, en.approve)[0].disabled, true);
+    click(card.root, en.moreCommands(1));
+    assert.equal(textOf(card.root).includes("example-d"), true);
+    assert.equal(buttons(card.root, en.approve)[0].disabled, false);
+    const password = field(card.root, "password");
+    const reject = buttons(card.root, en.reject)[0];
+    card.updateWaiting(2);
+    assert.equal(field(card.root, "password"), password);
+    assert.equal(buttons(card.root, en.reject)[0], reject);
+    assert.equal(textOf(card.root).includes("example-d"), true);
+    assert.equal(textOf(card.root).includes(en.queueOf(1, 2)), true);
+  } finally { card.dispose(); }
+
+  stage = "expired run cannot be approved";
+  const expired = request({ t: en, state: { hello: true, waiting: 1 } }, { ...prompt, commands: [["example"]], expiresAt: new Date(Date.now() - 1000).toISOString() });
+  try { assert.equal(buttons(expired.root, en.approve)[0].disabled, true); }
+  finally { expired.dispose(); }
+
+  stage = "expired unlock request cannot be answered";
+  const expiredUnlock = request({ t: en, state: { hello: true, waiting: 1 } }, { ...prompt, kind: "unlock", reason: null, expiresAt: new Date(Date.now() - 1000).toISOString() });
+  try {
+    assert.equal(buttons(expiredUnlock.root, en.unlock)[0].disabled, true);
+    assert.equal(buttons(expiredUnlock.root, en.hello)[0].disabled, true);
+    assert.equal(textOf(expiredUnlock.root).includes(en.expires(0)), true);
+  } finally { expiredUnlock.dispose(); }
+
+  stage = "cancelling the short value dialog discards the checked preference";
+  let modal;
+  const previousModal = view.modal;
+  view.modal = page => { modal = page; };
+  try {
+    const pending = shortValues(en, ["EXAMPLE"]);
+    const checkbox = modal.querySelectorAll("input")[0]; checkbox.checked = true; checkbox.dispatch("change");
+    click(modal, en.cancel);
+    assert.deepEqual(await pending, { save: false, hide: false });
+    assert.equal(modal, undefined);
+  } finally { view.modal = previousModal; }
+
+  stage = "setup";
   datasets = 0; calls.length = 0; startJoin();
   const setup = screen(syncScreen, en);
   await until("sign-in", () => buttons(setup, en.signIn).length === 1);

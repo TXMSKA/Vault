@@ -22,9 +22,12 @@ export type Dictionary = EntriesDictionary & SyncDictionary & ImportDictionary &
   helloTitle: string; helloBody: string; helloFailed: string; helloUnavailable: string;
   recoveryUnlockTitle: string; recoveryUnlockBody: string; recoveryKey: string; newPassword: string; recoveryUnlockNotice: string; recoveryWrong: string;
   // Requests
-  runTitle(app: string, count: number): string; runProject: string; runFolder: string; runValues(project: string): string; runShort(names: string, count: number): string; runMissing(project: string): string; runAmbiguous(project: string): string;
-  expires(minutes: number): string; covers(count: number): string; approve: string; reject: string; useHello: string; usePassword: string; passwordWrong: string; requestExpired: string; requestAnswered: string;
-  permissionTitle(app: string): string; permissionApp: string; permissionBody(app: string): string; allow: string; deny: string;
+  runAsk(count: number): string; permissionAsk: string; keyAsk: string; unlockAsk: string;
+  permissionNote: string; keyNote(app: string): string;
+  queueOf(index: number, count: number): string; moreCommands(count: number): string; runFolder(path: string): string;
+  runMissing(project: string): string; runAmbiguous(project: string): string;
+  expires(minutes: number): string; approve: string; reject: string; useHello: string; usePassword: string; passwordWrong: string; requestExpired: string; requestAnswered: string;
+  allow: string; deny: string;
   // The list, until it is built
   search: string; addEntry: string; emptyTitle: string; emptyBody: string; import: string;
   // Out of reach
@@ -33,7 +36,6 @@ export type Dictionary = EntriesDictionary & SyncDictionary & ImportDictionary &
   sheetTitle: string; sheetMade(date: string, computer: string): string; sheetKey: string; sheetUseTitle: string; sheetUse: string; sheetKeepTitle: string; sheetKeep: string; sheetFoot: string;
 };
 const count = (n: number, one: string, many: string) => n === 1 ? one : many;
-const wordsEn = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"], wordsEs = ["", "un", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez"];
 export const en: Dictionary = {
   ...enEntries, ...enSync, ...enImport,
   lock: "Lock", lockNow: "Lock Vault now", menu: "Menu", minimize: "Minimize", maximize: "Maximize", restore: "Restore", close: "Close",
@@ -52,12 +54,13 @@ export const en: Dictionary = {
   helloTitle: "Waiting for Windows Hello", helloBody: "Confirm it is you in the Windows Security window.", helloFailed: "Windows Hello could not confirm it is you. Type the master password instead.", helloUnavailable: "Windows Hello is not available for Vault here. Type the master password instead.",
   recoveryUnlockTitle: "Use the recovery key", recoveryUnlockBody: "Type the key from your recovery sheet. Then choose a new master password.", recoveryKey: "Recovery key", newPassword: "New master password",
   recoveryUnlockNotice: "Windows Hello turns off and a new recovery key replaces this one.", recoveryWrong: "That recovery key is not right.",
-  runTitle: (app, n) => `${app} wants to run ${n} ${count(n, "command", "commands")}`, runProject: "Project", runFolder: "Folder", runValues: project => `They get ${project}'s values. Vault hides the values in what the commands print, but a command, or a script it runs, can still save them elsewhere.`,
-  runShort: (names, n) => `${names} ${count(n, "is", "are")} shorter than 4 characters, so ${count(n, "it shows", "they show")} as ${count(n, "it is", "they are")} in the output.`,
+  runAsk: n => `Run ${n} ${count(n, "command", "commands")}`, permissionAsk: "Import passwords", keyAsk: "Use an API key", unlockAsk: "Unlock Vault",
+  permissionNote: "It can add passwords until its access is revoked.", keyNote: app => `${app} reads it on each request and keeps no copy.`,
+  queueOf: (index, n) => `${index} of ${n}`, moreCommands: n => `+${n} more`, runFolder: path => `Folder: ${path}`,
   runMissing: project => `"${project}" is not in Vault, so approving fails.`, runAmbiguous: project => `"${project}" names more than one entry in Vault, so approving fails.`,
-  expires: minutes => minutes < 1 ? "This request has expired." : `Expires in ${minutes} ${count(minutes, "minute", "minutes")}.`, covers: n => n === 1 ? "Approving covers this command only." : `Approving covers these ${n <= 10 ? wordsEn[n] : n} commands only.`,
+  expires: minutes => minutes < 1 ? "This request has expired." : `Expires in ${minutes} ${count(minutes, "minute", "minutes")}.`,
   approve: "Approve", reject: "Reject", useHello: "Use Windows Hello", usePassword: "Use master password", passwordWrong: "That password is not right.", requestExpired: "This request has expired.", requestAnswered: "This request was already answered.",
-  permissionTitle: app => `${app} asks to import passwords`, permissionApp: "App", permissionBody: app => `Allowing it lets ${app} add passwords to Vault until its access is revoked.`, allow: "Allow", deny: "Deny",
+  allow: "Allow", deny: "Deny",
   search: "Search Vault", addEntry: "Add an entry", emptyTitle: "Your vault is empty", emptyBody: "Add your first entry, or bring passwords from a browser or another manager.", import: "Import",
   outTitle: "Vault is not available", outBody: "Vault could not be reached. Try again in a moment.", notInstalledBody: "Vault is not installed on this computer yet.", tryAgain: "Try again",
   sheetTitle: "Vault recovery sheet", sheetMade: (date, computer) => `Made on ${date} on the computer named ${computer}.`, sheetKey: "Recovery key", sheetUseTitle: "How to use it",
@@ -82,12 +85,13 @@ export const es: Dictionary = {
   helloTitle: "Esperando a Windows Hello", helloBody: "Confirmar la identidad en la ventana de Seguridad de Windows.", helloFailed: "Windows Hello no pudo confirmar la identidad. Escribir la contraseña maestra.", helloUnavailable: "Windows Hello no está disponible para Vault aquí. Escribir la contraseña maestra.",
   recoveryUnlockTitle: "Usar la clave de recuperación", recoveryUnlockBody: "Escribir la clave de la hoja de recuperación. Después, elegir una contraseña maestra nueva.", recoveryKey: "Clave de recuperación", newPassword: "Contraseña maestra nueva",
   recoveryUnlockNotice: "Windows Hello se desactiva y una clave de recuperación nueva reemplaza a esta.", recoveryWrong: "Esa clave de recuperación no es correcta.",
-  runTitle: (app, n) => `${app} quiere ejecutar ${n} ${count(n, "comando", "comandos")}`, runProject: "Proyecto", runFolder: "Carpeta", runValues: project => `Reciben los valores de ${project}. Vault los oculta en lo que imprimen los comandos, pero un comando, o un script que ejecute, todavía puede guardarlos en otro lugar.`,
-  runShort: (names, n) => `${names} ${count(n, "tiene", "tienen")} menos de 4 caracteres, por eso ${count(n, "se ve", "se ven")} tal cual en la salida.`,
+  runAsk: n => `Ejecutar ${n} ${count(n, "comando", "comandos")}`, permissionAsk: "Importar contraseñas", keyAsk: "Usar una clave de API", unlockAsk: "Desbloquear Vault",
+  permissionNote: "Podrá agregar contraseñas hasta que se revoque su acceso.", keyNote: app => `${app} la lee en cada pedido y no guarda copia.`,
+  queueOf: (index, n) => `${index} de ${n}`, moreCommands: n => `+${n} más`, runFolder: path => `Carpeta: ${path}`,
   runMissing: project => `"${project}" no está en Vault, así que aprobar falla.`, runAmbiguous: project => `"${project}" nombra más de una entrada de Vault, así que aprobar falla.`,
-  expires: minutes => minutes < 1 ? "Este pedido venció." : `Vence en ${minutes} ${count(minutes, "minuto", "minutos")}.`, covers: n => n === 1 ? "Aprobar cubre solo este comando." : `Aprobar cubre solo ${n <= 10 ? `estos ${wordsEs[n]}` : `estos ${n}`} comandos.`,
+  expires: minutes => minutes < 1 ? "Este pedido venció." : `Vence en ${minutes} ${count(minutes, "minuto", "minutos")}.`,
   approve: "Aprobar", reject: "Rechazar", useHello: "Usar Windows Hello", usePassword: "Usar contraseña maestra", passwordWrong: "Esa contraseña no es correcta.", requestExpired: "Este pedido venció.", requestAnswered: "Este pedido ya tuvo respuesta.",
-  permissionTitle: app => `${app} pide importar contraseñas`, permissionApp: "App", permissionBody: app => `Permitirlo deja que ${app} agregue contraseñas a Vault hasta que se revoque su acceso.`, allow: "Permitir", deny: "Denegar",
+  allow: "Permitir", deny: "Denegar",
   search: "Buscar en Vault", addEntry: "Agregar una entrada", emptyTitle: "La bóveda está vacía", emptyBody: "Agregar la primera entrada o traer contraseñas desde un navegador u otro administrador.", import: "Importar",
   outTitle: "Vault no está disponible", outBody: "No se pudo conectar con Vault. Volver a intentar en un momento.", notInstalledBody: "Vault todavía no está instalado en este dispositivo.", tryAgain: "Volver a intentar",
   sheetTitle: "Hoja de recuperación de Vault", sheetMade: (date, computer) => `Hecha el ${date} en el dispositivo ${computer}.`, sheetKey: "Clave de recuperación", sheetUseTitle: "Cómo usarla",

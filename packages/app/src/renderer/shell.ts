@@ -31,7 +31,7 @@ export function titleBar(context: Context, open: boolean): HTMLElement {
     open && div("tools",
       h("button", { class: "tool", type: "button", "aria-label": t.lockNow, title: t.lockNow, onclick: () => { void bridge.lock(); } }, icon("lock", 14), h("span", {}, t.lock)),
       menuButton),
-    div("controls", control("minus", 14, t.minimize, bridge.minimize), control("square", 12, state.maximized ? t.restore : t.maximize, bridge.toggleMaximize), control("x", 14, t.close, bridge.close, "close")));
+    div("controls", control("minus", 14, t.minimize, bridge.minimize), !state.requestWindow && control("square", 12, state.maximized ? t.restore : t.maximize, bridge.toggleMaximize), control("x", 14, t.close, bridge.close, "close")));
 }
 
 /** Before the first answer of the service: only the mark. */
