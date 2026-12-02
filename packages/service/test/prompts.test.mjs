@@ -228,7 +228,11 @@ try {
     // Turning a request down refuses it: the permission stays out.
     const refused = await fourth.permissions.request(), refusing = timed(() => fourth.prompts.wait(refused.id)); await wait(100); await ui.prompts.dismiss(refused.id);
     check.deepEqual((await refusing).value, { state: "cancelled" }); check.deepEqual((await fourth.apps.self()).permissions, []); await rejects(() => fourth.import("chrome", "name,url,username,password\r\nx,https://x.example,u,p\r\n"), "permission_required");
-    const lapsing = await fourth.permissions.request(); c.time += PROMPT_LIMITS.expiresMs; check.deepEqual(await fourth.prompts.wait(lapsing.id), { state: "expired" }); check.deepEqual(await queue(), []);
+    const lapsing = await fourth.permissions.request(); c.time += PROMPT_LIMITS.expiresMs;
+    check.deepEqual(await ui.prompts.list(true), []);
+    await rejects(() => ui.permissions.importWithPassword(password, "fourth-app", lapsing.id), "expired");
+    check.deepEqual((await fourth.apps.self()).permissions, []);
+    check.deepEqual(await fourth.prompts.wait(lapsing.id), { state: "expired" }); check.deepEqual(await queue(), []);
     check.equal(seen.some(text => text.includes(canary) || text.includes(password)), false);
   }
 
@@ -283,6 +287,9 @@ try {
     c.time += START_GUARD_MS; await agent.runs.submit(ask); await until(async () => (await lines()).length === 3);
     c.time += START_GUARD_MS; await other.permissions.request(); await until(async () => (await lines()).length === 4);
     check.equal((await lines()).every(line => line.startsWith("--prompts|")), true); check.equal(await quiet(), 4);
+    // A successful startup followed by a close makes the next request eligible immediately.
+    const reopened = await as(home, "vault-app"); await reopened.close();
+    await asker.prompts.unlock(); check.equal(await quiet(), 5);
   }
 
   stage = "CLI with the Vault app installed";

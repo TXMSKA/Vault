@@ -57,7 +57,8 @@ export async function startService(options: ServiceOptions = {}) {
   try { recoverSync(home); } catch (error) { release(); throw error; }
   const idleMs = options.idleMs ?? settings.idleMs, vault = new Vault(join(home, "store"), now, idleMs, logger, cosmicOrigin), lifecycle = new Lifecycle(vault.memory, now, options.presenceMs), hello = helloAdapter(home, vault), runs = new Runs(now, options.runs), sync = new Sync(home, vault, now, () => hello.disable(), logger, () => settings.get().language === "system" ? Intl.DateTimeFormat().resolvedOptions().locale : settings.get().language);
   const unlocked = () => { try { vault.memory.get(vault.memory.ticket()); return true; } catch { return false; } };
-  const prompts = new Prompts(now, runs, { unlocked, start: appStarter(home, lifecycle, now) }, options.prompts);
+  const starter = appStarter(home, lifecycle, now);
+  const prompts = new Prompts(now, runs, { unlocked, start: starter.start }, options.prompts);
   lifecycle.lockWithLastApp = settings.get().lockWithLastApp; vault.memory.onOpen = () => prompts.opened();
   try { await sync.load(); } catch (error) { vault.memory.lock(); release(); throw error; }
   // While a pulse applies remote changes the shared queue is held, so a person's reads and entry writes answer beside it. The pulse waits for them before it replaces the store, and starts over when a write landed after it read the store.
@@ -123,6 +124,7 @@ export async function startService(options: ServiceOptions = {}) {
         const detached = new AbortController();
         if (route.path === "/v1/sync/quantum/wait") { const detach = () => { if (!response.writableEnded) detached.abort(); }; request.on("aborted", detach); response.on("close", detach); }
         const result = await route.handle({ app, apps, vault, lifecycle, runs, sync, prompts, settings, hello, body: body as Record<string, unknown>, query: url.searchParams, id: routeId, idleMs: vault.memory.idle ?? idleMs, signal: detached.signal });
+        if (route.path === "/v1/apps/present" && app?.id === "vault-app") starter.connected();
         if (["/v1/unlock", "/v1/unlock/hello", "/v1/recover"].includes(route.path)) scheduleSync(0);
         else if (route.method === "POST" && ["/v1/entries", "/v1/entries/remove", "/v1/import", "/v1/import/env", "/v1/restore", "/v1/restore/file", "/v1/sync/conflicts/restore", "/v1/keys/revoke"].includes(route.path)) scheduleSync(SYNC_WRITE_MS);
         authenticate();

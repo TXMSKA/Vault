@@ -33,6 +33,16 @@ const open = (home, options = {}) => {
 const key = /^[A-HJ-NP-Z2-9]{4}( - [A-HJ-NP-Z2-9]{4}){5}$/;
 process.setMaxListeners(60);
 try {
+  // ---- an unlock given from the request window outlives the window: Vault quits after the last answer, and the asking app still has its open vault ----
+  {
+    const { home } = await begin("quit"), manager = await as(home, "vault-cli"); await manager.create(password);
+    const asker = await joined(home, manager, "synthetic-app"), quitter = open(home); quitter.start(); await until(() => quitter.snapshot().phase === "ready", "ready");
+    await manager.lock(); await quitter.refresh();
+    const held = await asker.prompts.unlock("synthetic reason"); await until(() => quitter.snapshot().prompt?.id === held.id, "unlock prompt");
+    await wait(1100); check.equal((await quitter.unlock(password)).ok, true); check.deepEqual(await asker.prompts.wait(held.id), { state: "done" });
+    check.equal(quitter.snapshot().pending, 0);
+    await quitter.stop(); await wait(1500); check.equal((await manager.status()).unlocked, true);
+  }
   // ---- the real service ---------------------------------------------------------------------------------------------------------------------
   {
     const { home, service } = await begin("one"), arrived = [], changes = [], link = open(home);
@@ -73,6 +83,15 @@ try {
     const again = await asker.prompts.unlock("synthetic reason"); await until(() => link.snapshot().prompt?.id === again.id, "second unlock prompt");
     check.equal((await link.dismiss(again.id)).ok, true); check.equal(link.snapshot().prompt, null); check.deepEqual(await asker.prompts.wait(again.id), { state: "cancelled" });
     await wait(1100); check.equal((await link.unlock(password)).ok, true);
+    // Every waiting request is counted, whichever one is shown, and the count returns to 0 once they are answered.
+    await link.lock(); check.equal(link.snapshot().pending, 0);
+    const first = await asker.prompts.unlock("one"), second = await other.prompts.unlock("two");
+    await until(() => link.snapshot().pending === 2, "two waiting"); check.equal(link.snapshot().prompt?.id, first.id);
+    check.equal((await link.dismiss(first.id)).ok, true); check.equal(link.snapshot().pending, 1);
+    check.equal((await link.dismiss(second.id)).ok, true); check.equal(link.snapshot().pending, 0);
+    await asker.prompts.wait(first.id); await other.prompts.wait(second.id);
+    await wait(1100); check.equal((await link.unlock(password)).ok, true);
+    // An unlock given from the request window still holds for the asking app after Vault has quit (the window closes after the last answer).
 
     // A run: the commands, project and folder as asked, the names too short to hide, and an answer from the person.
     const project = newEntry("env"); project.title = "sprout"; project.fields = [{ id: "DATABASE_URL", name: "DATABASE_URL", secret: true, value: canary }, { id: "DEBUG", name: "DEBUG", secret: true, value: "1" }];
@@ -167,6 +186,28 @@ try {
   };
   const slow = sleeps => ms => { sleeps.push(ms); return wait(1); };
   {
+    // Close the request window only after the service confirms the queue is empty.
+    const prompt = id => ({ id, kind: "permission", app: { id: "sample", name: "Sample" }, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(), summary: { permission: "import" } });
+    const first = prompt("first"), second = prompt("second");
+    let queue = [first], drains = 0;
+    const reply = Promise.withResolvers();
+    const { client, calls } = fake({ list: () => queue, dismiss: async id => { if (id === first.id) { queue = [first, second]; await reply.promise; queue = [second]; } else queue = []; } });
+    const link = open("unused", { connect: async () => client, sleep: () => wait(5) });
+    link.onDrained(() => { drains++; }); link.start();
+    await until(() => link.snapshot().prompt?.id === first.id, "first request");
+    const answer = link.dismiss(first.id);
+    await until(() => link.snapshot().pending === 2, "second request waiting");
+    check.deepEqual(await link.dismiss(first.id), { ok: false, code: "not_pending" });
+    check.deepEqual(await link.dismiss(second.id), { ok: false, code: "not_found" });
+    check.equal(calls.filter(call => call[0] === "dismiss").length, 1);
+    reply.resolve(); check.equal((await answer).ok, true);
+    await until(() => link.snapshot().prompt?.id === second.id, "second request arrived during first answer");
+    check.equal(drains, 0);
+    check.equal((await link.dismiss(second.id)).ok, true);
+    await until(() => drains === 1, "confirmed empty queue");
+    await link.stop();
+  }
+  {
     // The prompt loop backs off on errors, up to 30 seconds, and starts over once an answer comes.
     let misses = 0; const sleeps = [], { client, calls } = fake({ list: async () => { if (misses < 8) { misses++; throw { code: "unavailable" }; } return []; } });
     const link = open("unused", { connect: async () => client, sleep: slow(sleeps) }); link.start();
@@ -196,15 +237,15 @@ try {
   }
   {
     // The permission is given to the app the prompt names; a window that names another id gets nothing.
-    const id = "00000000-0000-4000-8000-000000000009", second = "00000000-0000-4000-8000-000000000010", prompt = (key, createdAt) => ({ id: key, kind: "permission", app: { id: "field-notes", name: "Field Notes" }, createdAt, expiresAt: "2026-10-09T12:05:00.000Z", summary: { permission: "import" } });
+    const id = "00000000-0000-4000-8000-000000000009", second = "00000000-0000-4000-8000-000000000010", prompt = (key, createdAt) => ({ id: key, kind: "permission", app: { id: "field-notes", name: "Field Notes" }, createdAt, expiresAt: new Date(Date.now() + 60000).toISOString(), summary: { permission: "import" } });
     const { client, calls } = fake({ list: async () => [prompt(id, "2026-10-09T12:00:00.000Z"), prompt(second, "2026-10-09T12:00:01.000Z")] });
     const link = open("unused", { connect: async () => client, sleep: ms => wait(Math.min(ms, 10)) }); link.start();
     await until(() => link.snapshot().prompt?.id === id, "permission prompt");
     check.deepEqual(await link.allowImport("00000000-0000-4000-8000-0000000000aa", "pw"), { ok: false, code: "not_found" }); check.equal(calls.some(call => call[0] === "importWithPassword"), false);
-    check.deepEqual(await link.allowImport(id, "pw"), { ok: true }); check.deepEqual(calls.find(call => call[0] === "importWithPassword"), ["importWithPassword", "pw", "field-notes"]);
+    check.deepEqual(await link.allowImport(id, "pw"), { ok: true }); check.deepEqual(calls.find(call => call[0] === "importWithPassword"), ["importWithPassword", "pw", "field-notes", id]);
     // An answered prompt leaves the screen at once, even while the service still lists it; the next one shows.
     check.equal(link.snapshot().prompt?.id, second); await wait(60); check.equal(link.snapshot().prompt?.id, second);
-    check.deepEqual(await link.allowImportWithHello(second), { ok: true }); check.deepEqual(calls.find(call => call[0] === "importWithHello"), ["importWithHello", "1", "field-notes"]); check.equal(link.snapshot().prompt, null);
+    check.deepEqual(await link.allowImportWithHello(second), { ok: true }); check.deepEqual(calls.find(call => call[0] === "importWithHello"), ["importWithHello", "1", "field-notes", second]); check.equal(link.snapshot().prompt, null);
     await link.stop();
   }
   {

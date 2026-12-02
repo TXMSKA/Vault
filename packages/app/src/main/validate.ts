@@ -1,4 +1,4 @@
-import type { EntryInput, FieldInput, Kind } from "../shared/api.js";
+import type { EntryInput, FieldInput, Kind, VaultBridge } from "../shared/api.js";
 import type { Settings } from "vault-client";
 import { isSettings } from "./settings.ts";
 import { isListWidth } from "./list-width.ts";
@@ -29,6 +29,14 @@ const entry = (value: unknown): value is EntryInput => {
   if (value.files !== undefined && (!Array.isArray(value.files) || value.files.length > 50 || !value.files.every(promptId))) return false;
   return (value.note === undefined || text(0, 32000)(value.note)) && (value.totp === undefined || text(0, 8192)(value.totp));
 };
+type EntrySave = Parameters<VaultBridge["entrySave"]>[0];
+const entrySave: Check<EntrySave> = (value): value is EntrySave =>
+  plain(value) && only(value, ["entry", "expected"], ["shortNotice"]) && entry(value.entry) && version(value.expected) &&
+  (!Object.hasOwn(value, "shortNotice") || (value.shortNotice === "confirm" || value.shortNotice === "hide") && hasShortEnvironmentValue(value.entry));
+type Unlock = Parameters<VaultBridge["unlock"]>[0];
+type HelloUnlock = Parameters<VaultBridge["unlockWithHello"]>[0];
+const unlock: Check<Unlock> = (value): value is Unlock => plain(value) && only(value, ["password"], ["id"]) && text(1, 128)(value.password) && (!Object.hasOwn(value, "id") || promptId(value.id));
+const unlockWithHello: Check<HelloUnlock> = (value): value is HelloUnlock => value === undefined || plain(value) && only(value, ["id"], []) && promptId(value.id);
 const SOURCES = ["auto", "1password", "bitwarden", "chrome", "edge", "firefox", "apple", "keepass", "csv"];
 const source: Check<string> = (value): value is string => typeof value === "string" && SOURCES.includes(value);
 const choose: Check<string> = (value): value is string => value === "both" || value === "keep" || value === "replace";
@@ -41,14 +49,16 @@ type JoinInput = { via: "quantum" | "folder"; password: string } | { via: "quant
 /** A join names where, and either the master password or the recovery key, never both. */
 const joinInput: Check<JoinInput> = (value): value is JoinInput =>
   plain(value) && via(value.via) && (only(value, ["via", "password"], []) && text(1, 128)(value.password) || only(value, ["via", "recovery"], []) && text(1, 128)(value.recovery));
+/** The height of the request card the window reports, in whole pixels. */
+const requestHeight: Check<number> = (value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 4000;
 const settings: Check<Settings> = (value): value is Settings => isSettings(value);
 /** What each call may carry, key by key: exactly these keys and no others, each one passing its check. `null` is a call with nothing. */
 export const SHAPES = {
   create: { password: text(15, 128) },
   chooseBackup: null,
   restoreBackup: { password: text(15, 128) },
-  unlock: { password: text(1, 128) },
-  unlockWithHello: null,
+  unlock,
+  unlockWithHello,
   recover: { password: text(15, 128), recovery: text(1, 128) },
   lock: null,
   saveRecoverySheet: null,
@@ -104,6 +114,8 @@ export const SHAPES = {
   enableHello: { password: text(1, 128) },
   disableHello: null,
   dismissTour: null,
+  fitRequest: { id: promptId, height: requestHeight },
+  openVault: null,
   cancelClose: null,
   confirmClose: null,
   interact: null,

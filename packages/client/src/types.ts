@@ -125,5 +125,5 @@ export interface Client {
   permissions: { importWithPassword(password: string, app?: string, requestId?: string): Promise<AppView>; importWithHello(hwnd: string, app?: string, requestId?: string): Promise<AppView>; request(): Promise<PromptTicket> };
   settings: { get(): Promise<Settings>; set(value: Settings): Promise<Settings> };
   /** `list` (vault-app only) and `wait` (the app that asked) hold the call for up to 25 seconds; `wait` is called again while the state is pending. */
-  prompts: { list(): Promise<Prompt[]>; dismiss(id: string): Promise<{ ok: true }>; unlock(reason?: string): Promise<PromptTicket>; wait(id: string): Promise<{ state: PromptState }> };
+  prompts: { list(immediate?: boolean): Promise<Prompt[]>; dismiss(id: string): Promise<{ ok: true }>; unlock(reason?: string): Promise<PromptTicket>; wait(id: string): Promise<{ state: PromptState }> };
 }

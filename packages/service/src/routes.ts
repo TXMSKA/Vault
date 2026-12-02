@@ -153,7 +153,12 @@ export const routes: Route[] = [
   { method: "GET", path: "/v1/settings", access: "manage", keys: "", handle: c => c.settings.get() },
   // The choices apply to the running service at once: the idle time to the key in memory, the last-app rule to the presences.
   { method: "PUT", path: "/v1/settings", access: "manage", keys: "idleMinutes,language,lockWithLastApp,theme", handle: async c => { const next = await c.settings.save(c.body); c.vault.memory.setIdle(c.settings.idleMs); c.lifecycle.lockWithLastApp = next.lockWithLastApp; return next; } },
-  { method: "GET", path: "/v1/prompts", access: "manage", keys: "", handle: c => { onlyApp(c); return c.prompts.poll(); } },
+  { method: "GET", path: "/v1/prompts", access: "manage", keys: "", query: "|wait", handle: c => {
+    onlyApp(c); const wait = c.query.get("wait");
+    if (wait === null) return c.prompts.poll();
+    if (wait !== "0") throw new ServiceError("invalid");
+    return c.prompts.pending();
+  } },
   { method: "GET", path: "/v1/prompts/wait", access: "granted", keys: "", query: "id", handle: c => c.prompts.wait(c.app!, c.query.get("id")) },
   { method: "POST", path: "/v1/prompts/unlock", access: "granted", keys: "|reason", handle: c => { active(c); return c.prompts.unlock(c.app!, reason(c.body.reason)); } },
   { method: "POST", path: "/v1/prompts/dismiss", access: "manage", keys: "id", handle: c => { onlyApp(c); c.prompts.dismiss(c.body.id); return { ok: true }; } },
@@ -167,5 +172,5 @@ export function validateRoutes(table: Route[]) {
 export function validateInput(route: Route, body: unknown, query: URLSearchParams) {
   const keys = body && typeof body === "object" && !Array.isArray(body) ? Object.keys(body).sort().join() : undefined;
   if (!route.keys.split("|").includes(keys!)) throw new ServiceError("invalid"); object(body, keys!);
-  if ([...query.keys()].sort().join() !== (route.query ?? "")) throw new ServiceError("invalid");
+  if (!(route.query ?? "").split("|").includes([...query.keys()].sort().join())) throw new ServiceError("invalid");
 }

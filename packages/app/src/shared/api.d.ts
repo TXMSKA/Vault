@@ -78,6 +78,12 @@ export type AppState = {
   closing: boolean;
   /** The oldest prompt that waits for this window's answer, or none. */
   prompt: PromptView | null;
+  /** The dialog about values under 8 characters still shows when an environment entry is saved. */
+  shortNotice: boolean;
+  /** How many requests wait, the one on screen included. */
+  waiting: number;
+  /** The window is the small request window: only the title bar and the request card. */
+  requestWindow: boolean;
 };
 /** The one object the window sees. Every call is answered, none throws; a failure is `{ ok: false, code }`. */
 export interface VaultBridge {
@@ -87,8 +93,8 @@ export interface VaultBridge {
   create(input: { password: string }): Promise<Result<{ recovery: string }>>;
   chooseBackup(): Promise<Result<{ name: string }>>;
   restoreBackup(input: { password: string }): Promise<Result<{ recovery: string; restored: boolean }>>;
-  unlock(input: { password: string }): Promise<Result>;
-  unlockWithHello(): Promise<Result>;
+  unlock(input: { password: string; id?: string }): Promise<Result>;
+  unlockWithHello(input?: { id: string }): Promise<Result>;
   recover(input: { recovery: string; password: string }): Promise<Result<{ recovery: string }>>;
   lock(): Promise<Result>;
   saveRecoverySheet(): Promise<Result<{ name: string }>>;
@@ -162,6 +168,10 @@ export interface VaultBridge {
   enableHello(input: { password: string }): Promise<Result>;
   disableHello(): Promise<Result>;
   dismissTour(): Promise<Result>;
+  /** The request window reports the height of its card, in whole pixels; the window takes that height. */
+  fitRequest(input: { id: string; height: number }): Promise<Result>;
+  /** Turns the request window into the full window. */
+  openVault(): Promise<Result>;
   /** The person chose to stay when closing was warned about. */
   cancelClose(): Promise<void>;
   /** The person chose to close anyway. */

@@ -1,4 +1,4 @@
-import { app, clipboard, ClipboardItem, dialog, Menu, nativeTheme, protocol, session, shell } from "electron";
+import { app, clipboard, ClipboardItem, dialog, Menu, nativeTheme, protocol, screen, session, shell } from "electron";
 import type { BrowserWindow, WebContents } from "electron";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -29,7 +29,8 @@ import { createShortNotice, hasShortEnvironmentValue } from "./short-notice.ts";
 import { createTour } from "./tour.ts";
 import { createUpdates } from "./update.ts";
 import type { UpdaterPort } from "./update.ts";
-import { createWindow, secureSession } from "./window.ts";
+import { entersRequestMode, requestSize } from "./request-window.ts";
+import { createWindow, enterRequestShape, leaveRequestShape, resizeRequest, secureSession } from "./window.ts";
 export const PARTITION = "vault-app";
 function nativeHelper() {
   const root = app.isPackaged ? join(dirname(process.execPath), "lib") : fileURLToPath(new URL("../../..", import.meta.url));
@@ -119,8 +120,8 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   const handle = () => { const bytes = window.getNativeWindowHandle(); return (bytes.length >= 8 ? bytes.readBigUInt64LE(0) : BigInt(bytes.readUInt32LE(0))).toString(); };
   const link = createLink({ connect: () => connect({ app: IDENTITY, home }), handle });
   const tour = createTour(app.getPath("userData")); await tour.load();
-  const listWidth = await loadListWidth(app.getPath("userData")), versionText = await readVersion(join(here, "..", "..", "package.json"));
   const shortNotice = createShortNotice(app.getPath("userData")); await shortNotice.load();
+  const listWidth = await loadListWidth(app.getPath("userData")), versionText = await readVersion(join(here, "..", "..", "package.json"));
   const copied = createClipboard(platform.clipboard, clipboardMs === undefined ? {} : { ms: clipboardMs });
   const entries = createEntries({ service: () => link.service(), clipboard: copied, openUrl: platform.openUrl });
   const imports = createImports({ service: () => link.service() });
@@ -140,6 +141,9 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   });
   const reveal = () => { if (window.isDestroyed()) return; if (window.isMinimized()) window.restore(); window.show(); window.focus(); void updates.start(); };
   let sent = "", background = "", closing = false, force = false, open = false;
+  // The request window: a start for requests that nobody opened shows only the request card, and closes once the last request is answered or expired.
+  let requestWindow = false, openedByHand = false, requestShown = false, requestHeight = 0, deferredArrival = false, requestTimer: NodeJS.Timeout | undefined;
+  const workArea = () => screen.getDisplayMatching(window.getBounds()).workArea;
   // Before the Windows setting is available, wait out the maximum Windows double-click interval.
   const maxWindowsDoubleClickMs = 5000;
   let doubleClickMs = process.platform === "win32" ? maxWindowsDoubleClickMs : 500;
@@ -147,7 +151,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     const snapshot = link.snapshot();
     return {
       phase: snapshot.phase, problem: snapshot.problem, created: snapshot.created, unlocked: snapshot.unlocked, hello: snapshot.hello, helloAvailable: snapshot.helloAvailable, settings: snapshot.settings,
-      tour: tour.pending(), listWidth: listWidth.get(), doubleClickMs, closing, prompt: snapshot.prompt,
+      tour: tour.pending(), listWidth: listWidth.get(), doubleClickMs, closing, prompt: snapshot.prompt, waiting: snapshot.pending, requestWindow, shortNotice: shortNotice.shows(),
       language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: resolveTheme(snapshot.settings.theme, nativeTheme.shouldUseDarkColors), computer: hostname(), version: versionText, maximized: window.isMaximized(),
     };
   };
@@ -171,10 +175,31 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   };
   refreshMouseSettings();
   // Nothing deleted can be put back, and no list is kept, once the vault is locked.
-  link.onChange(snapshot => { if (open && !snapshot.unlocked) { entries.forget(); imports.forget(); } open = snapshot.unlocked; push(); }); link.onArrival(reveal);
+  // The window in the shape of the request window is shown once the card has told its height, or after a short wait if it does not.
+  const showRequest = () => { if (requestShown || window.isDestroyed()) return; requestShown = true; if (requestTimer) { clearTimeout(requestTimer); requestTimer = undefined; } reveal(); };
+  const enterRequest = () => {
+    requestWindow = true; requestShown = false; requestHeight = 0;
+    enterRequestShape(window, requestSize(300, workArea()));
+    requestTimer = setTimeout(showRequest, 1500); requestTimer.unref(); push();
+  };
+  const leaveRequest = () => { if (!requestWindow) return; requestWindow = false; requestShown = true; if (requestTimer) { clearTimeout(requestTimer); requestTimer = undefined; } if (!window.isDestroyed()) leaveRequestShape(window); push(); };
+  // A request arrives: the small window when nobody opened Vault, else the full window as before. Before the service has said whether a vault exists, nothing can be drawn, so the choice waits.
+  const arrived = () => {
+    if (window.isDestroyed() || requestWindow) return;
+    const snapshot = link.snapshot();
+    if (!openedByHand && !window.isVisible() && snapshot.phase !== "ready") { deferredArrival = true; return; }
+    if (entersRequestMode({ promptsOnly, openedByHand, visible: window.isVisible(), hasPrompt: snapshot.prompt !== null })) enterRequest(); else reveal();
+  };
+  link.onChange(snapshot => {
+    if (open && !snapshot.unlocked) { entries.forget(); imports.forget(); } open = snapshot.unlocked;
+    if (deferredArrival && snapshot.phase === "ready") { deferredArrival = false; if (snapshot.pending > 0) arrived(); }
+    push();
+  });
+  link.onArrival(arrived);
+  link.onDrained(() => { if (requestWindow && !window.isDestroyed()) window.close(); });
   nativeTheme.on("updated", push); window.on("maximize", push); window.on("unmaximize", push);
   window.on("focus", () => { sync.foreground(true); refreshMouseSettings(); void link.refresh(); }); window.on("blur", () => { sync.foreground(false); });
-  app.on("second-instance", () => { idle?.interact(); reveal(); });
+  app.on("second-instance", (_event, argv) => { if (parseArgs(argv).prompts) return; openedByHand = true; idle?.interact(); leaveRequest(); reveal(); });
   // Closing while the recovery key is on screen and was neither saved nor printed asks first; the window shows the question and answers it.
   // A close the person confirmed passes once.
   window.on("close", event => {
@@ -193,8 +218,8 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
       link.backup.set(file, backup); return { ok: true, name: basename(file) };
     },
     restoreBackup: ({ password }) => link.restoreBackup(password),
-    unlock: ({ password }) => link.unlock(password),
-    unlockWithHello: () => link.unlockWithHello(),
+    unlock: ({ password, id }) => id ? link.unlockPrompt(id, password) : requestWindow ? { ok: false, code: "not_found" } : link.unlock(password),
+    unlockWithHello: input => input ? link.unlockPromptWithHello(input.id) : requestWindow ? { ok: false, code: "not_found" } : link.unlockWithHello(),
     recover: ({ recovery, password }) => link.recover(recovery, password),
     lock: () => link.lock(),
     saveRecoverySheet: async (): Promise<Result<{ name: string }>> => {
@@ -272,6 +297,12 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     enableHello: ({ password }) => link.enableHello(password),
     disableHello: () => link.disableHello(),
     dismissTour: async () => { await tour.dismiss(); push(); return { ok: true }; },
+    fitRequest: ({ id, height }) => {
+      if (!requestWindow || window.isDestroyed() || link.snapshot().prompt?.id !== id) return { ok: false, code: "not_found" };
+      if (height !== requestHeight) { requestHeight = height; resizeRequest(window, requestSize(height, workArea())); }
+      showRequest(); return { ok: true };
+    },
+    openVault: () => { if (!requestWindow) return { ok: false, code: "not_found" }; openedByHand = true; idle?.interact(); leaveRequest(); reveal(); return { ok: true }; },
     cancelClose: () => { closing = false; push(); },
     confirmClose: () => { force = true; closing = false; push(); window.close(); },
     interact: () => { idle?.interact(); },

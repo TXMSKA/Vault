@@ -19,6 +19,21 @@ export function lockDown(contents: WebContents) {
   contents.setZoomFactor(1); void contents.setVisualZoomLevelLimits(1, 1);
   contents.on("before-input-event", (event, input) => { if (input.type === "keyDown" && (input.control || input.meta) && ["+", "-", "=", "0"].includes(input.key)) event.preventDefault(); });
 }
+/** Puts the window in the request window's shape: fixed, without maximise, as wide as the card needs, and shown only once the card has its height. */
+export function enterRequestShape(window: BrowserWindow, size: { width: number; height: number }) {
+  window.setResizable(false); window.setMaximizable(false); window.setMinimumSize(size.width, size.height); window.setMaximumSize(size.width, size.height);
+  window.setContentSize(size.width, size.height); window.center();
+}
+/** Changes the request window's height, which is fixed otherwise. */
+export function resizeRequest(window: BrowserWindow, size: { width: number; height: number }) {
+  window.setMinimumSize(1, 1); window.setMaximumSize(10000, 10000); window.setContentSize(size.width, size.height);
+  window.setMinimumSize(size.width, size.height); window.setMaximumSize(size.width, size.height); window.center();
+}
+/** Back to the full window: 920 by 640, free to resize down to a single pane. */
+export function leaveRequestShape(window: BrowserWindow) {
+  window.setMaximumSize(0, 0); window.setMinimumSize(360, 336); window.setResizable(true); window.setMaximizable(true);
+  window.setContentSize(WIDTH, HEIGHT); window.center();
+}
 /** The frameless window starts at 920 by 640 and can narrow to a single pane. */
 export function createWindow(options: { preload: string; partition: string; background: string; icon?: string }) {
   const window = new BrowserWindow({

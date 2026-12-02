@@ -176,7 +176,7 @@ export async function connect(options: ConnectOptions): Promise<Client> {
     },
     settings: { get: () => call<Settings>("GET", "/v1/settings"), async set(value) { if (!isSettings(value)) throw new VaultClientError("invalid"); return call<Settings>("PUT", "/v1/settings", value); } },
     prompts: {
-      list: () => call<Prompt[]>("GET", "/v1/prompts", undefined, held), dismiss: async id => call("POST", "/v1/prompts/dismiss", { id: promptId(id) }),
+      list: immediate => call<Prompt[]>("GET", immediate ? "/v1/prompts?wait=0" : "/v1/prompts", undefined, held), dismiss: async id => call("POST", "/v1/prompts/dismiss", { id: promptId(id) }),
       async unlock(reason) { if (reason !== undefined && !isReason(reason)) throw new VaultClientError("invalid"); return call<PromptTicket>("POST", "/v1/prompts/unlock", reason === undefined ? {} : { reason }); },
       wait: async id => call<{ state: PromptState }>("GET", `/v1/prompts/wait?id=${encodeURIComponent(promptId(id))}`, undefined, held),
     },
