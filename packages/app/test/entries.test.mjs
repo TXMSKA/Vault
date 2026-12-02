@@ -288,6 +288,8 @@ try {
 
     // Saving: a new entry, then changes against the version that was seen.
     const created = { id: "5c1f0e3a-8a39-4b6d-9d57-3a1f2d6b7c10", kind: "note", title: "Home Wi-Fi", favorite: false, fields: [], note: "network and key" };
+    // A failure to read the entry says what happened (gone, locked, too many calls), never "invalid", which is kept for an address that is not a web address.
+    check.deepEqual(await entries.openSite(randomUUID()), { ok: false, code: "not_found" });
     check.deepEqual(await entries.save(created, 0), { ok: true, version: 1 }); check.equal(rows.get(created.id).entry.note, "network and key"); check.equal(rows.get(created.id).entry.updatedAt, "2026-10-09T12:00:00.000Z");
     check.deepEqual(await entries.save(created, 0), { ok: false, code: "conflict" });
     const edit = { id: one.id, kind: "login", title: "Northwind Mail", favorite: true, fields: [{ id: "username", name: "Username", secret: false, value: "alex.r" }, { id: "password", name: "Password", secret: true }, { id: "website", name: "Website", secret: false, value: "https://northwind.example" }] };

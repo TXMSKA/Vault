@@ -113,7 +113,9 @@ export function createEntries(options: EntriesOptions) {
       return {};
     }),
     openSite: (id: string) => run(async service => {
-      let url: URL; try { url = new URL(plain((await service.entries.get(id)).entry, "website").trim()); } catch { throw { code: "invalid" }; }
+      // Only the address is "invalid"; a failure to read the entry keeps its own code (gone, locked, too many calls).
+      const address = plain((await service.entries.get(id)).entry, "website").trim();
+      let url: URL; try { url = new URL(address); } catch { throw { code: "invalid" }; }
       if (url.protocol !== "https:" && url.protocol !== "http:" || url.username || url.password) throw { code: "invalid" };
       await options.openUrl(url.href); return {};
     }),
