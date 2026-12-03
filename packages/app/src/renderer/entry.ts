@@ -20,6 +20,8 @@ export type EntryHooks = {
 };
 export type EntryPane = { root: HTMLElement; dispose(): void };
 const DOTS = "•".repeat(14);
+/** How an app that may read an API key is named on the open entry. */
+const appNames: Record<string, string> = { lyra: "Lyra", hivem1nd: "ONEM1ND" };
 /** The tile of an entry: its first letter on a quiet square. */
 export const tile = (title: string, size: 32 | 48) => div(`tile s${size}`, h("span", {}, initial(title)));
 type Row = { label: string; part?: string; secret: boolean; text?: string; mono?: boolean; block?: boolean; site?: boolean; short?: boolean };
@@ -117,7 +119,7 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     const allowed = (entry.fields.find(field => field.id === "apps")?.value ?? "").split(",").map(app => app.trim()).filter(Boolean);
     const usage = allowed.length ? await bridge.keyUsage() : undefined; if (disposed || !apps) return;
     const rows = allowed.map(app => {
-      const used = usage?.ok ? usage.usage.find(item => item.entry === entry.id && item.app === app) : undefined, name = app === "lyra" ? "Lyra" : app;
+      const used = usage?.ok ? usage.usage.find(item => item.entry === entry.id && item.app === app) : undefined, name = appNames[app] ?? app;
       const stop = button(t.stop(name), { onclick: async () => { const result = await bridge.keyRevoke({ app, entry: entry.id }); if (result.ok) hooks.changed(); else hooks.failed(result.code); } });
       return div("keyapp", div("appicon", icon("wandSparkles", 18)), div("acopy", h("strong", { class: "strong" }, name), h("span", { class: "line" }, used ? t.lastRead(t.ago((Date.now() - Date.parse(used.lastRead)) / 60000)) : t.notReadYet)), stop);
     });

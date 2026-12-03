@@ -10,7 +10,7 @@ export type SyncDictionary = {
   computers: string; thisComputer: string; otherComputer: string; turnOff: string; moveToAccount: string;
   turnOffTitle: string; turnOffBody: string; removeCopies(origin: string): string; signOutToo: string; turnOffYes: string;
   moveTitle: string; moveBody: string; moveYes: string;
-  lyraCanUse: string; appsTitle: string; lastRead(ago: string): string; notReadYet: string; stop(app: string): string; keyInfo: string; noApps: string;
+  lyraCanUse: string; onem1ndCanUse: string; appsTitle: string; lastRead(ago: string): string; notReadYet: string; stop(app: string): string; keyInfo: string; noApps: string;
   acceptInBrowser: string; acceptingBody: string;
   problemAcceptance: string; problemPlan: string; problemSignIn: string; problemFull: string; problemOther: string; quantumMissing: string; signInFailed: string; signInTimeout: string;
 };
@@ -47,7 +47,7 @@ export const enSync: SyncDictionary = {
   removeCopies: origin => origin === "folder" ? "Also remove this computer's encrypted copies from the folder" : "Also remove this computer's encrypted copies from the account",
   signOutToo: "Sign out of the Cosmic account on this computer", turnOffYes: "Turn off",
   moveTitle: "Move sync to the Cosmic account?", moveBody: "This computer stops using the folder and syncs through the Cosmic account instead. The folder's files are kept. Each other computer moves the same way.", moveYes: "Sign in and move",
-  lyraCanUse: "Lyra can use this key", appsTitle: "Apps that can use it",
+  lyraCanUse: "Lyra can use this key", onem1ndCanUse: "ONEM1ND can use this key", appsTitle: "Apps that can use it",
   lastRead: ago => `Last read ${ago === "Just now" ? "just now" : ago}`, notReadYet: "Not read yet", stop: app => `Stop ${app}`, noApps: "No app can use this key.",
   keyInfo: "An app reads the key for each request; a change here applies to its next request.",
   acceptInBrowser: "Accept in the browser", acceptingBody: "Your Cosmic account page opened in your browser. Vault continues in this window once you accept.",
@@ -85,7 +85,7 @@ export const esSync: SyncDictionary = {
   removeCopies: origin => origin === "folder" ? "Quitar también las copias cifradas de este dispositivo de la carpeta" : "Quitar también las copias cifradas de este dispositivo de la cuenta",
   signOutToo: "Cerrar la sesión de la cuenta Cosmic en este dispositivo", turnOffYes: "Desactivar",
   moveTitle: "¿Pasar la sincronización a la cuenta Cosmic?", moveBody: "Este dispositivo deja de usar la carpeta y sincroniza mediante la cuenta Cosmic. Los archivos de la carpeta se conservan. Cada uno de los demás dispositivos se pasa de la misma forma.", moveYes: "Iniciar sesión y pasar",
-  lyraCanUse: "Lyra puede usar esta clave", appsTitle: "Apps que pueden usarla",
+  lyraCanUse: "Lyra puede usar esta clave", onem1ndCanUse: "ONEM1ND puede usar esta clave", appsTitle: "Apps que pueden usarla",
   lastRead: ago => `Última lectura: ${String(ago).toLowerCase()}`, notReadYet: "Todavía no se leyó", stop: app => `Detener ${app}`, noApps: "Ninguna app puede usar esta clave.",
   keyInfo: "Una app lee la clave en cada pedido; un cambio aquí se aplica a su próximo pedido.",
   acceptInBrowser: "Aceptar en el navegador", acceptingBody: "La página de tu cuenta de Cosmic se abrió en el navegador. Vault continúa en esta ventana cuando aceptes.",

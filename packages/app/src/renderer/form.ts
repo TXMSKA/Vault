@@ -70,7 +70,8 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
   let files: FileView[] = [...entry?.files ?? []], attaching = false;
   const fileList = div("filelist");
   // The apps that may read an API key are chosen, not typed; none is allowed until the person allows it.
-  let lyra = (known.get("apps")?.value ?? "").split(",").map(app => app.trim()).includes("lyra");
+  // Kept in stored order; an app this form does not offer stays shared as it was.
+  const sharedWith = new Set((known.get("apps")?.value ?? "").split(",").map(app => app.trim()).filter(Boolean));
   const mark = () => { dirty = true; };
   const eyes = new Map<Control, HTMLButtonElement>();
   /** Shows or hides what a secret control holds, and keeps its eye button saying which. */
@@ -157,7 +158,7 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
     apikey: () => [
       slotFor({ target: "title", label: t.formName, placeholder: t.fieldPlaceholder("apikeyName") }),
       slotFor({ target: "field", id: "key", label: t.fieldLabel("key"), placeholder: t.fieldPlaceholder("apikey"), secret: true, mono: true, part: "f:key" }),
-      lyraField(),
+      keyAppsField(),
     ],
     custom: () => [
       slotFor({ target: "title", label: t.formName, placeholder: t.fieldPlaceholder("customName") }),
@@ -183,10 +184,10 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
     zone.addEventListener("drop", event => { event.preventDefault(); zone.classList.remove("over"); const file = event.dataTransfer?.files[0]; if (file) void attach(file); });
     paintFiles(); return div("fg", h("span", { class: "label" }, t.filesLabel), fileList, zone);
   }
-  /** Whether Lyra may read the key; it still asks once in Vault before its first read. */
-  function lyraField(): HTMLElement {
-    const box = checkbox(t.lyraCanUse, lyra, on => { lyra = on; mark(); });
-    return div("fg", box.root);
+  /** Which apps may read the key; each still asks once in Vault before its first read. */
+  function keyAppsField(): HTMLElement {
+    const boxes = ([["lyra", t.lyraCanUse], ["hivem1nd", t.onem1ndCanUse]] as const).map(([app, label]) => checkbox(label, sharedWith.has(app), on => { if (on) sharedWith.add(app); else sharedWith.delete(app); mark(); }));
+    return div("fg", ...boxes.map(box => box.root));
   }
   /** The rows of an environment entry (a name and a value) or of a custom one (a name, a value and whether it is hidden), with the buttons to add and remove. */
   function valueRows(): HTMLElement {
@@ -253,7 +254,7 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
       const id = kind === "env" ? name : row.existing?.id ?? crypto.randomUUID(), keep = !!row.existing?.secret && row.existing.filled && !row.touched && row.secret;
       result.fields.push(keep ? { id, name, secret: true } : { id, name: kind === "env" ? name : name, secret: kind === "env" ? true : row.secret, value });
     }
-    if (kind === "apikey") result.fields.push({ id: "apps", name: "", secret: false, value: lyra ? "lyra" : "" });
+    if (kind === "apikey") result.fields.push({ id: "apps", name: "", secret: false, value: [...sharedWith].join(",") });
     if (bad) return undefined;
     return { id: entry?.id ?? crypto.randomUUID(), kind, title: result.title, favorite: entry?.favorite ?? false, fields: result.fields, ...kind === "doc" ? { files: files.map(file => file.id) } : {}, ...result.note !== undefined ? { note: result.note } : {}, ...result.totp !== undefined ? { totp: result.totp } : {} };
   }

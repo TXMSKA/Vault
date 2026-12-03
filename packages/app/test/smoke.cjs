@@ -1823,17 +1823,23 @@ async function main() {
     say(`API keys in ${language === "en" ? "English" : "Spanish"}, by keyboard at the smallest window: a name and the key, Lyra off until the person allows it, asks once, is approved with the master password, reads the key by entry, and is stopped`);
     await setting({ language }); await showing(w.idleTitle);
     await click(w.backToList); await listShown(); await click(w.addEntry); await pick(w.kindName("apikey"));
-    await showing(w.newTitle("apikey"), w.formName, w.fieldLabel("key"), w.lyraCanUse); await wait(800); await showing(w.newTitle("apikey"));
-    check.equal(/Provider|Base URL|Proveedor|URL base/.test(await text()), false); plain("Lyra off by default", await evaluate("document.querySelector('label.checkbox input').checked"), false);
+    await showing(w.newTitle("apikey"), w.formName, w.fieldLabel("key"), w.lyraCanUse, w.onem1ndCanUse); await wait(800); await showing(w.newTitle("apikey"));
+    check.equal(/Provider|Base URL|Proveedor|URL base/.test(await text()), false); plain("Lyra and ONEM1ND off by default", await evaluate("[...document.querySelectorAll('label.checkbox input')].map(box => box.checked).join()"), "false,false");
     const apiKey = `synthetic-${randomBytes(12).toString("hex")}`; await set('input[name="title"]', title); await set('input[name="key"]', apiKey);
-    await evaluate("document.querySelector('label.checkbox').click()"); plain("Lyra allowed", await evaluate("document.querySelector('label.checkbox input').checked"), true); await look("add-apikey", language);
-    await click(w.save); await showing(w.appsTitle, "Lyra", w.notReadYet);
+    await evaluate("document.querySelectorAll('label.checkbox').forEach(box => box.click())"); plain("Lyra and ONEM1ND allowed", await evaluate("[...document.querySelectorAll('label.checkbox input')].map(box => box.checked).join()"), "true,true"); await look("add-apikey", language);
+    await click(w.save); await showing(w.appsTitle, "Lyra", "ONEM1ND", w.notReadYet);
     const lyra = await as("lyra", "Lyra", "cosmic"), listed = await lyra.keys.list(); check.deepEqual(listed.map(row => row.label), [title]); const keyId = listed[0].id;
     let keyAsked; try { await lyra.keys.read(keyId); } catch (error) { keyAsked = error?.code; } check.equal(keyAsked, "key_approval_required");
     await showing(w.keyAsk, `Lyra · ${title}`); await look("key-request", language);
     await type("password", changed, overlayScope); await click(w.allow, overlayScope); await gone(`Lyra · ${title}`);
     check.equal((await lyra.keys.read(keyId)).key, apiKey);
-    await choose(title); await showing(w.lastRead(w.ago(0))); await look("apikey-open", language);
+    // ONEM1ND asks for the same key on its own; Lyra's approval does not stand in for it.
+    const host = await as("hivem1nd", "ONEM1ND", "cosmic"); check.deepEqual((await host.keys.list()).map(row => row.id), [keyId]);
+    let hostAsked; try { await host.keys.read(keyId); } catch (error) { hostAsked = error?.code; } check.equal(hostAsked, "key_approval_required");
+    await showing(w.keyAsk, `ONEM1ND · ${title}`); await type("password", changed, overlayScope); await click(w.allow, overlayScope); await gone(`ONEM1ND · ${title}`);
+    check.equal((await host.keys.read(keyId)).key, apiKey);
+    await choose(title); await showing(w.lastRead(w.ago(0)), w.stop("Lyra"), w.stop("ONEM1ND")); await look("apikey-open", language);
+    await click(w.stop("ONEM1ND")); await gone(w.stop("ONEM1ND")); await showing(w.stop("Lyra")); let hostStopped; try { await host.keys.read(keyId); } catch (error) { hostStopped = error?.code; } check.equal(hostStopped, "not_found"); await host.close();
     await click(w.stop("Lyra")); await showing(w.noApps); let keyStopped; try { await lyra.keys.read(keyId); } catch (error) { keyStopped = error?.code; } check.equal(keyStopped, "not_found");
     await lyra.close(); { const row = (await manager.entries.list()).find(item => item.entry.kind === "apikey"); await manager.entries.remove(row.entry.id, row.version); }
     await click(w.menu); await pick(w.menuSettings); await showing(w.idleTitle);
