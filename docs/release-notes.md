@@ -25,6 +25,9 @@ Requests
 - A request to run commands shows the folder where they run.
 - The window closes after the last answer.
 
+API keys
+- ONEM1ND can use an API key once it is allowed on the key, and asks once in Vault before its first read, as Lyra does.
+
 Short values
 - Saving a value under 8 characters asks first, because Vault cannot guarantee it is hidden in command output. The entry marks it.
 
@@ -34,6 +37,7 @@ Clearer screens
 - Every control shows when it is pressed.
 - The keyboard focus stays in place when the list updates or an edit is discarded.
 - The version shows at the foot of Settings.
+- Vault has one theme, the dark one.
 
 Security
 - Security improvements.
@@ -90,6 +94,9 @@ Pedidos
 - Un pedido para ejecutar comandos muestra la carpeta donde se ejecutan.
 - La ventana se cierra después de la última respuesta.
 
+Claves de API
+- ONEM1ND puede usar una clave de API cuando se permite en la clave, y pide aprobación una vez en Vault antes de la primera lectura, igual que Lyra.
+
 Valores cortos
 - Guardar un valor menor a 8 caracteres pide confirmación, porque Vault no puede garantizar que se oculte en la salida de los comandos. La entrada lo marca.
 
@@ -99,6 +106,7 @@ Pantallas más claras
 - Cada control muestra cuando se presiona.
 - El foco del teclado se mantiene en su lugar cuando la lista se actualiza o se descarta una edición.
 - La versión se muestra al pie de Ajustes.
+- Vault tiene un solo tema, el oscuro.
 
 Seguridad
 - Mejoras de seguridad.
