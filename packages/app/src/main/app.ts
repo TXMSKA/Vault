@@ -30,6 +30,7 @@ import { createTour } from "./tour.ts";
 import { createUpdates } from "./update.ts";
 import type { UpdaterPort } from "./update.ts";
 import { entersRequestMode, requestSize } from "./request-window.ts";
+import { fitSize, loadWindowSize } from "./window-size.ts";
 import { createWindow, enterRequestShape, leaveRequestShape, resizeRequest, secureSession } from "./window.ts";
 export const PARTITION = "vault-app";
 function nativeHelper() {
@@ -116,7 +117,11 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   app.setAppUserModelId("com.txmska.vault"); Menu.setApplicationMenu(null);
   const here = dirname(fileURLToPath(import.meta.url)), root = join(here, "..", "renderer"), icon = join(here, "..", "..", "..", "..", "assets", "icon", "vault-icon-512.png");
   secureSession(session.fromPartition(PARTITION), root);
-  const window = createWindow({ preload: join(here, "..", "preload", "preload.cjs"), partition: PARTITION, background: BACKGROUNDS[resolveTheme("system", nativeTheme.shouldUseDarkColors)].surface, ...existsSync(icon) ? { icon } : {} });
+  // The full window opens at the size the person last gave it, fitted to the main screen, and maximised again if it was.
+  const windowSize = await loadWindowSize(app.getPath("userData"));
+  const fittedSize = () => fitSize(windowSize.get(), screen.getPrimaryDisplay().workArea);
+  let maximizeOnShow = windowSize.get().maximized;
+  const window = createWindow({ preload: join(here, "..", "preload", "preload.cjs"), partition: PARTITION, background: BACKGROUNDS[resolveTheme("system", nativeTheme.shouldUseDarkColors)].surface, size: fittedSize(), ...existsSync(icon) ? { icon } : {} });
   const handle = () => { const bytes = window.getNativeWindowHandle(); return (bytes.length >= 8 ? bytes.readBigUInt64LE(0) : BigInt(bytes.readUInt32LE(0))).toString(); };
   const link = createLink({ connect: () => connect({ app: IDENTITY, home }), handle });
   const tour = createTour(app.getPath("userData")); await tour.load();
@@ -139,7 +144,11 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
       return answer.response === 0 ? "install" : "later";
     },
   });
-  const reveal = () => { if (window.isDestroyed()) return; if (window.isMinimized()) window.restore(); window.show(); window.focus(); void updates.start(); };
+  const reveal = () => {
+    if (window.isDestroyed()) return; if (window.isMinimized()) window.restore();
+    if (maximizeOnShow && !requestWindow) { maximizeOnShow = false; window.maximize(); }
+    window.show(); window.focus(); void updates.start();
+  };
   let sent = "", background = "", closing = false, force = false, open = false;
   // The request window: a start for requests that nobody opened shows only the request card, and closes once the last request is answered or expired.
   let requestWindow = false, openedByHand = false, requestShown = false, requestHeight = 0, deferredArrival = false, requestTimer: NodeJS.Timeout | undefined;
@@ -182,7 +191,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     enterRequestShape(window, requestSize(300, workArea()));
     requestTimer = setTimeout(showRequest, 1500); requestTimer.unref(); push();
   };
-  const leaveRequest = () => { if (!requestWindow) return; requestWindow = false; requestShown = true; if (requestTimer) { clearTimeout(requestTimer); requestTimer = undefined; } if (!window.isDestroyed()) leaveRequestShape(window); push(); };
+  const leaveRequest = () => { if (!requestWindow) return; requestWindow = false; requestShown = true; if (requestTimer) { clearTimeout(requestTimer); requestTimer = undefined; } if (!window.isDestroyed()) leaveRequestShape(window, fittedSize()); push(); };
   // A request arrives: the small window when nobody opened Vault, else the full window as before. Before the service has said whether a vault exists, nothing can be drawn, so the choice waits.
   const arrived = () => {
     if (window.isDestroyed() || requestWindow) return;
@@ -198,6 +207,21 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   link.onArrival(arrived);
   link.onDrained(() => { if (requestWindow && !window.isDestroyed()) window.close(); });
   nativeTheme.on("updated", push); window.on("maximize", push); window.on("unmaximize", push);
+  // The size the person gives the full window is kept a moment after they stop resizing; the request window's own shape is never kept.
+  let sizeTimer: NodeJS.Timeout | undefined;
+  const keepSize = () => {
+    if (requestWindow || window.isDestroyed() || window.isMinimized() || !window.isVisible()) return;
+    if (sizeTimer) clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(saveSize, 400); sizeTimer.unref();
+  };
+  function saveSize() {
+    sizeTimer = undefined; if (requestWindow || window.isDestroyed() || window.isMinimized()) return;
+    const maximized = window.isMaximized(), bounds = maximized ? window.getNormalBounds() : window.getBounds();
+    void windowSize.save({ width: bounds.width, height: bounds.height, maximized }).catch(() => {});
+  }
+  window.on("resize", keepSize); window.on("maximize", keepSize); window.on("unmaximize", keepSize);
+  // A resize in the last moment before the window closes is kept too.
+  window.on("close", () => { if (sizeTimer) { clearTimeout(sizeTimer); saveSize(); } });
   window.on("focus", () => { sync.foreground(true); refreshMouseSettings(); void link.refresh(); }); window.on("blur", () => { sync.foreground(false); });
   app.on("second-instance", (_event, argv) => { if (parseArgs(argv).prompts) return; openedByHand = true; idle?.interact(); leaveRequest(); reveal(); });
   // Closing while the recovery key is on screen and was neither saved nor printed asks first; the window shows the question and answers it.
@@ -313,7 +337,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   };
   const unregister = registerIpc(() => window.isDestroyed() ? undefined : window.webContents, handlers);
   let stopping: Promise<void> | undefined;
-  const stop = () => stopping ??= (async () => { idle?.interact(); updates.stop(); unregister(); await Promise.all([copied.close(), listWidth.flush(), shortNotice.flush()]); entries.forget(); imports.forget(); await link.stop(); })();
+  const stop = () => stopping ??= (async () => { idle?.interact(); updates.stop(); unregister(); await Promise.all([copied.close(), listWidth.flush(), shortNotice.flush(), windowSize.flush()]); entries.forget(); imports.forget(); await link.stop(); })();
   // Quitting leaves the service first, so Vault locks as its settings say when this was the last app.
   app.on("before-quit", event => { event.preventDefault(); void stop().finally(() => app.exit(0)); });
   window.on("closed", () => app.quit()); app.on("window-all-closed", () => app.quit());

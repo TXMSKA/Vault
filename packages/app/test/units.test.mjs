@@ -1,6 +1,7 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
 import { loadListWidth } from "../dist/main/list-width.js";
+import { DEFAULT_SIZE, fitSize, isWindowSize, loadWindowSize } from "../dist/main/window-size.js";
 import { mkdtemp, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -36,6 +37,20 @@ try {
     await writeFile(join(layoutFolder, "list-width.json"), invalid);
     check.equal((await loadListWidth(layoutFolder)).get(), 300);
   }
+  // The full window's size is kept between starts; a missing, broken or out-of-range file opens at 920 by 640, and a size is fitted to the screen.
+  const sized = await loadWindowSize(layoutFolder);
+  check.deepEqual(sized.get(), DEFAULT_SIZE);
+  await Promise.all([sized.save({ width: 1200, height: 800, maximized: false }), sized.save({ width: 1000, height: 700, maximized: true })]);
+  check.deepEqual((await loadWindowSize(layoutFolder)).get(), { width: 1000, height: 700, maximized: true });
+  for (const invalid of ["junk", "null", "[]", '{"width":1000,"height":700}', '{"width":359,"height":700,"maximized":false}', '{"width":1000,"height":335,"maximized":false}', '{"width":1000.5,"height":700,"maximized":false}', '{"width":1000,"height":700,"maximized":"no"}', '{"width":1000,"height":700,"maximized":false,"x":1}']) {
+    await writeFile(join(layoutFolder, "window-size.json"), invalid);
+    check.deepEqual((await loadWindowSize(layoutFolder)).get(), DEFAULT_SIZE, invalid);
+  }
+  check.equal(isWindowSize({ width: 360, height: 336, maximized: false }), true);
+  await sized.save({ width: 100, height: 100, maximized: false }); check.deepEqual(sized.get(), { width: 1000, height: 700, maximized: true }, "a size under the minimum is not kept");
+  check.deepEqual(fitSize({ width: 2400, height: 1600, maximized: false }, { width: 1920, height: 1040 }), { width: 1920, height: 1040 });
+  check.deepEqual(fitSize({ width: 1000, height: 700, maximized: false }, { width: 1920, height: 1040 }), { width: 1000, height: 700 });
+  check.deepEqual(fitSize({ width: 1000, height: 700, maximized: false }, { width: 300, height: 300 }), { width: 360, height: 336 });
   check.equal(accepts("setListWidth", { width: 240 }), true);
   for (const width of [239, null, 300.5, "300", Infinity]) check.equal(accepts("setListWidth", { width }), false);
   check.equal(accepts("setListWidth", { width: 300, extra: true }), false);

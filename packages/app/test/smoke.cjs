@@ -1847,8 +1847,10 @@ async function main() {
   const ignorable = /Failed to load resource|ERR_BLOCKED_BY_CLIENT/;
   check.deepEqual(problems.filter(message => !ignorable.test(message)), []);
 
-  say("quitting leaves the service");
+  say("quitting leaves the service, and keeps the size the person gave the window for the next start");
+  running.window.setSize(800, 600); await wait(700);
   await running.stop(); await manager.close().catch(() => undefined);
+  plain("the size kept for the next start", JSON.parse(fs.readFileSync(path.join(app.getPath("userData"), "window-size.json"), "utf8")), { width: 800, height: 600, maximized: false });
   for (const api of [asker, other, agent]) await api.close().catch(() => undefined);
   await service.shutdown();
   await responsiveProcesses();

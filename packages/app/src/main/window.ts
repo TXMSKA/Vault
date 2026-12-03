@@ -29,15 +29,15 @@ export function resizeRequest(window: BrowserWindow, size: { width: number; heig
   window.setMinimumSize(1, 1); window.setMaximumSize(10000, 10000); window.setContentSize(size.width, size.height);
   window.setMinimumSize(size.width, size.height); window.setMaximumSize(size.width, size.height); window.center();
 }
-/** Back to the full window: 920 by 640, free to resize down to a single pane. */
-export function leaveRequestShape(window: BrowserWindow) {
+/** Back to the full window at the size the person last gave it, free to resize down to a single pane. */
+export function leaveRequestShape(window: BrowserWindow, size: { width: number; height: number } = { width: WIDTH, height: HEIGHT }) {
   window.setMaximumSize(0, 0); window.setMinimumSize(360, 336); window.setResizable(true); window.setMaximizable(true);
-  window.setContentSize(WIDTH, HEIGHT); window.center();
+  window.setContentSize(size.width, size.height); window.center();
 }
-/** The frameless window starts at 920 by 640 and can narrow to a single pane. */
-export function createWindow(options: { preload: string; partition: string; background: string; icon?: string }) {
+/** The frameless window opens at the size it is given (920 by 640 the first time) and can narrow to a single pane. */
+export function createWindow(options: { preload: string; partition: string; background: string; icon?: string; size?: { width: number; height: number } }) {
   const window = new BrowserWindow({
-    width: WIDTH, height: HEIGHT, minWidth: 360, minHeight: 336, frame: false, show: false, title: "Vault", backgroundColor: options.background,
+    width: options.size?.width ?? WIDTH, height: options.size?.height ?? HEIGHT, minWidth: 360, minHeight: 336, frame: false, show: false, title: "Vault", backgroundColor: options.background,
     ...options.icon ? { icon: options.icon } : {},
     webPreferences: {
       preload: options.preload, partition: options.partition, contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
