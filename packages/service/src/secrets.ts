@@ -12,6 +12,9 @@ const cosmicCallers = new Set(["nebula", "nova", "horizon", "lyra", "hivem1nd"])
 export const cosmicCaller = (app: AppIdentity) => app.kind === "cosmic" && cosmicCallers.has(app.id);
 export const manages = (app: AppIdentity) => app.id === "vault-cli" || app.id === "vault-app";
 export const blocked = (app: AppIdentity) => /^lyra-/.test(app.id);
+// The Cosmic apps that may read an API key the person shared with them, one approval per key.
+const keyReaderIds = new Set(["lyra", "hivem1nd"]);
+export const keyReader = (app: AppIdentity) => app.kind === "cosmic" && keyReaderIds.has(app.id);
 // An agent never receives values: once allowed, it can only propose runs that a person approves.
 export const isAgent = (app: AppIdentity) => app.kind === "agent";
 export const hashToken = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -70,7 +73,7 @@ export class Apps {
     const app = { ...row.app, status, permissions: status === "revoked" ? [] : row.app.permissions }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
     await atomicJson(this.filename, rows); this.rows = rows; return app;
   }
-  // Recorded only after the person's proof; provider key permissions belong only to Lyra.
+  // Recorded only after the person's proof; provider key permissions belong only to the key readers.
   async grant(id: string, permission: Permission) {
     const row = this.rows.find(row => row.app.id === id); if (!row) throw new ServiceError("not_found", 404);
     if (blocked(row.app) || isAgent(row.app) || row.app.status !== "granted" || !permissionAllowed(row.app, permission)) throw new ServiceError("forbidden", 403);
@@ -86,7 +89,7 @@ export class Apps {
     await atomicJson(this.filename, rows); this.rows = rows; return app;
   }
 }
-const permissionAllowed = (app: AppIdentity, permission: unknown) => app.id !== "hivem1nd" && typeof permission === "string" && (permission === "import" ? app.id !== "lyra" : app.id === "lyra" && /^key:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(permission));
+const permissionAllowed = (app: AppIdentity, permission: unknown) => typeof permission === "string" && (permission === "import" ? !keyReaderIds.has(app.id) : keyReaderIds.has(app.id) && /^key:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(permission));
 function kinds(app: AppIdentity): Kind[] { return blocked(app) || isAgent(app) || app.id === "lyra" || app.id === "hivem1nd" ? [] : app.id === "horizon" ? ["login"] : app.id === "nova" ? ["env"] : manages(app) ? [...all, "apikey"] : [...all]; }
 // Held by policy, never by request, so no app can ask to keep Vault unlocked.
 export const holds = (app: string) => app === "horizon";

@@ -12,7 +12,7 @@ import { ImportFlow } from "./import-flow.ts";
 import type { Parsed } from "./import-model.ts";
 import { MAX_VARIABLES } from "./dotenv.ts";
 import { appIdPattern } from "../../client/src/paths.ts";
-import { manages } from "./secrets.ts";
+import { manages, keyReader } from "./secrets.ts";
 import type { Prompts } from "./prompts.ts";
 export function validateEntry(value: unknown): Entry {
   const v = object(value, "favorite,fields,files,id,kind,note,recovery,title,totp,updatedAt"); id(v.id);
@@ -120,7 +120,7 @@ export class Vault {
   check(ticket: number) { this.memory.get(ticket); }
   allowed(app: AppView, kind: Entry["kind"]) { if (!app.kinds.includes(kind) || kind === "apikey" && !manages(app)) throw new ServiceError("not_found", 404); }
   private async keyRows(app: AppView) {
-    if (app.id !== "lyra" || app.kind !== "cosmic") throw new ServiceError("forbidden", 403);
+    if (!keyReader(app)) throw new ServiceError("forbidden", 403);
     return (await this.rows()).filter(({ entry }) => entry.kind === "apikey" && keyApps(entry).includes(app.id) && fieldValue(entry, "key").length > 0);
   }
   /** Lists the keys the person allowed for the app, by name, without their values. */

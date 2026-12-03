@@ -75,7 +75,7 @@ try {
   for (const [method, path, body] of refused) { const result = await probe(service, path, { api: lyra, method, body }); errorShape(result, 403, "forbidden"); }
   await rejects(() => ui.permissions.importWithPassword(password, "lyra"), "forbidden");
   await rejects(() => ui.permissions.importWithPassword(password, "hivem1nd"), "forbidden");
-  for (const api of [agent, nova, nebula, horizon, ui, cli, hivem1nd]) {
+  for (const api of [agent, nova, nebula, horizon, ui, cli]) {
     errorShape(await probe(service, "/v1/keys", { api }), 403, "forbidden");
     errorShape(await probe(service, "/v1/keys/read", { api, method: "POST", body: { id: original.id } }), 403, "forbidden");
   }
@@ -147,6 +147,25 @@ try {
   let declined; await check.rejects(() => lyra.keys.read(declinedKey.id), error => { declined = error.prompt; return error.code === "key_approval_required"; }); await ui.prompts.dismiss(declined); check.deepEqual(await lyra.prompts.wait(declined), { state: "cancelled" }); await rejects(() => ui.keys.approve(declined, password), "not_pending");
   let expired; await check.rejects(() => lyra.keys.read(declinedKey.id), error => { expired = error.prompt; return error.code === "key_approval_required"; }); now += PROMPT_LIMITS.expiresMs; check.deepEqual(await lyra.prompts.wait(expired), { state: "expired" }); await rejects(() => cli.keys.approve(expired, password), "not_pending");
   let stale; await check.rejects(() => lyra.keys.read(declinedKey.id), error => { stale = error.prompt; return error.code === "key_approval_required"; }); await ui.entries.remove(declinedKey.id, 1); await rejects(() => ui.keys.approve(stale, password), "not_found"); check.equal((await lyra.apps.self()).permissions.includes(`key:${declinedKey.id}`), false); await ui.prompts.dismiss(stale);
+  stage = "ONEM1ND keys";
+  // ONEM1ND reads only the keys the person shared with it, and asks once per key like Lyra; neither app's approval stands in for the other's.
+  const shared = apiKey("Synthetic shared", latestKey, "lyra,hivem1nd"), onemind = apiKey("Synthetic onemind", rotatedKey, "hivem1nd");
+  await ui.entries.save(shared, 0); await ui.entries.save(onemind, 0);
+  const hostList = await hivem1nd.keys.list(); check.deepEqual(byId(hostList), byId([shared, onemind].map(entry => ({ id: entry.id, label: entry.title })))); noSecrets(hostList);
+  check.equal((await lyra.keys.list()).some(row => row.id === onemind.id), false); errorShape(await probe(service, "/v1/keys/read", { api: lyra, method: "POST", body: { id: onemind.id } }), 404, "not_found");
+  for (const entry of [original.id, other.id, hidden.id, noApps.id, empty.id]) errorShape(await probe(service, "/v1/keys/read", { api: hivem1nd, method: "POST", body: { id: entry } }), 404, "not_found");
+  let hostPrompt; await check.rejects(() => hivem1nd.keys.read(shared.id), error => { hostPrompt = error.prompt; return error instanceof VaultClientError && error.code === "key_approval_required"; });
+  check.deepEqual((await ui.prompts.list()).find(row => row.id === hostPrompt), { id: hostPrompt, kind: "key", app: { id: "hivem1nd", name: "Synthetic hivem1nd" }, summary: { entry: shared.id, label: shared.title }, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + PROMPT_LIMITS.expiresMs).toISOString() });
+  await rejects(() => hivem1nd.keys.approve(hostPrompt, password), "forbidden"); await rejects(() => hivem1nd.keys.usage(), "forbidden"); await rejects(() => hivem1nd.keys.revoke("hivem1nd", shared.id), "forbidden");
+  now += 31000; check.deepEqual(await ui.keys.approve(hostPrompt, password), { ok: true }); check.deepEqual((await hivem1nd.apps.self()).permissions, [`key:${shared.id}`]); check.deepEqual(await hivem1nd.prompts.wait(hostPrompt), { state: "done" });
+  check.equal((await hivem1nd.keys.read(shared.id)).key === latestKey, true); check.deepEqual((await ui.keys.usage()).filter(row => row.entry === shared.id), [{ entry: shared.id, app: "hivem1nd", lastRead: new Date(now).toISOString() }]);
+  let lyraShared; await check.rejects(() => lyra.keys.read(shared.id), error => { lyraShared = error.prompt; return error.code === "key_approval_required"; }); check.equal((await lyra.apps.self()).permissions.includes(`key:${shared.id}`), false);
+  let hostOther; await check.rejects(() => hivem1nd.keys.read(onemind.id), error => { hostOther = error.prompt; return error.code === "key_approval_required"; });
+  const hostPersisted = new Apps(home); await hostPersisted.load(); check.deepEqual(hostPersisted.list().find(row => row.id === "hivem1nd").permissions, [`key:${shared.id}`]);
+  // Stopping ONEM1ND on a key leaves Lyra's share of it.
+  check.deepEqual(await ui.keys.revoke("hivem1nd", shared.id), { ok: true }); check.equal((await ui.entries.get(shared.id)).entry.fields.find(field => field.id === "apps").value, "lyra");
+  check.deepEqual((await hivem1nd.apps.self()).permissions, []); await rejects(() => hivem1nd.keys.read(shared.id), "not_found");
+  await ui.prompts.dismiss(lyraShared); await ui.prompts.dismiss(hostOther); await ui.keys.revoke("lyra", shared.id); await ui.keys.revoke("hivem1nd", onemind.id); check.deepEqual(await hivem1nd.keys.list(), []);
 
   stage = "approval label";
   const renamed = apiKey("Current label");
@@ -173,6 +192,7 @@ try {
   stage = "permission persistence boundaries";
   const permission = `key:${randomUUID()}`, lyraApp = { ...identity, permissions: [permission] }, row = { app: lyraApp, tokenHash: "a".repeat(64) };
   const load = async (name, rows) => { const folder = join(scratch, name); await mkdir(join(folder, "secrets"), { recursive: true }); await writeFile(join(folder, "secrets", "apps.json"), JSON.stringify(rows)); const apps = new Apps(folder); await apps.load(); return apps; };
+  const host = await load("permissions-host", [{ ...row, app: { ...lyraApp, id: "hivem1nd", name: "ONEM1ND" } }]); check.deepEqual(host.list()[0].permissions, [permission]); await check.rejects(() => host.grant("hivem1nd", "import"), error => error.code === "forbidden");
   const apps = await load("permissions", [row]); check.deepEqual(apps.list()[0].permissions, [permission]); check.deepEqual((await apps.grant("lyra", permission)).permissions, [permission]);
   check.deepEqual((await apps.revoke("lyra", permission)).permissions, []); check.deepEqual((await apps.grant("lyra", permission)).permissions, [permission]);
   const unregistered = await load("permissions-unregistered", []);
@@ -182,7 +202,7 @@ try {
   const cap = Array.from({ length: 4096 }, () => `key:${randomUUID()}`), full = await load("permissions-cap", [{ ...row, app: { ...lyraApp, permissions: cap } }]); check.equal(full.list()[0].permissions.length, 4096);
   await check.rejects(() => full.grant("lyra", `key:${randomUUID()}`), error => error.code === "limited"); check.equal(full.list()[0].permissions.length, 4096);
   const invalid = [
-    ["overflow", { ...lyraApp, permissions: [...cap, `key:${randomUUID()}`] }], ["duplicate", { ...lyraApp, permissions: [permission, permission] }], ["malformed", { ...lyraApp, permissions: ["key:invalid"] }], ["import", { ...lyraApp, permissions: ["import"] }],
+    ["overflow", { ...lyraApp, permissions: [...cap, `key:${randomUUID()}`] }], ["duplicate", { ...lyraApp, permissions: [permission, permission] }], ["malformed", { ...lyraApp, permissions: ["key:invalid"] }], ["import", { ...lyraApp, permissions: ["import"] }], ["host-import", { ...lyraApp, id: "hivem1nd", permissions: ["import"] }],
     ["nova", { ...lyraApp, id: "nova" }], ["nebula", { ...lyraApp, id: "nebula" }], ["agent", { ...lyraApp, id: "synthetic-agent", kind: "agent" }],
   ];
   for (const [name, app] of invalid) { stage = `permission persistence ${name}`; await check.rejects(() => load(`permissions-${name}`, [{ ...row, app }]), error => error instanceof ServiceError && error.code === "unavailable"); }

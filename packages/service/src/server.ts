@@ -111,7 +111,7 @@ export async function startService(options: ServiceOptions = {}) {
           if (app.status !== "granted") throw new ServiceError(app.status, 403);
           const secretBearing = /^\/v1\/(?:entries|logins|chunks|env|import|export|restore|runs|sync)(?:\/|$)/.test(route.path) || route.path.startsWith("/v1/apps/permissions/");
           const cosmicPath = route.path === "/v1/cosmic/password/status" || route.path === "/v1/cosmic/password/read";
-          if (blocked(app) || route.access === "manage" && !manages(app) || isAgent(app) && route.access !== "run" || app.id === "lyra" && secretBearing || app.id === "hivem1nd" && (secretBearing || route.path.startsWith("/v1/keys")) || cosmicPath && !cosmicCaller(app)) throw new ServiceError("forbidden", 403);
+          if (blocked(app) || route.access === "manage" && !manages(app) || isAgent(app) && route.access !== "run" || app.id === "lyra" && secretBearing || app.id === "hivem1nd" && secretBearing || cosmicPath && !cosmicCaller(app)) throw new ServiceError("forbidden", 403);
         }
       };
       authenticate(); take(app?.id ?? route.access, route.access === "bootstrap" ? 30 : 240);
