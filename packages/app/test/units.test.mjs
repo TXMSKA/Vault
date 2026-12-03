@@ -11,7 +11,7 @@ import { CSP, ORIGIN, resolveRequest, serve } from "../dist/main/protocol.js";
 import { route, toView } from "../dist/main/prompts.js";
 import { createSync, quantumConfig, syncView } from "../dist/main/sync.js";
 import { readBackup, writeKit, kitName } from "../dist/main/files.js";
-import { resolveLanguage, resolveTheme } from "../dist/main/theme.js";
+import { resolveLanguage, THEME } from "../dist/main/theme.js";
 import { parseArgs } from "../dist/main/args.js";
 import { codeOf } from "../dist/main/link.js";
 import { clockLeft, commandLine, commandsShown, keyLines, minutesLeft, pathCuts, shortNames, SHORT_VALUE, visible, visiblePath } from "../dist/renderer/text.js";
@@ -224,7 +224,7 @@ try {
 
   // ---- the language and the theme of the window -----------------------------------------------------------------------------------------------
   check.deepEqual([resolveLanguage("system", "es-419"), resolveLanguage("system", "es"), resolveLanguage("system", "ES-ar"), resolveLanguage("system", "en-US"), resolveLanguage("system", "fr"), resolveLanguage("system", "est"), resolveLanguage("en", "es"), resolveLanguage("es", "en-US")], ["es", "es", "es", "en", "en", "en", "en", "es"]);
-  check.deepEqual([resolveTheme("system", true), resolveTheme("system", false), resolveTheme("dark", false), resolveTheme("light", true)], ["dark", "light", "dark", "light"]);
+  check.equal(THEME, "dark");
   check.deepEqual([codeOf({ code: "locked" }), codeOf({ code: "unavailable" }), codeOf(new Error("x")), codeOf({ code: "Not Valid" }), codeOf({ code: 5 }), codeOf(null), codeOf(undefined), codeOf({ code: "a".repeat(60) })], ["locked", "unavailable", "unavailable", "unavailable", "unavailable", "unavailable", "unavailable", "unavailable"]);
 
   // ---- the recovery kit: the same text as vault create --kit, saved once and never over a file ---------------------------------------------------

@@ -21,7 +21,7 @@ export type EntriesDictionary = {
   closeKeyTitle: string; closeKeyBody: string; goBack: string; closeAnyway: string;
   // Settings
   settingsTitle: string; backToList: string; idleTitle: string; lastAppTitle: string; helloLine: string; helloUnset: string; languageTitle: string;
-  themeTitle: string; syncTitle: string; syncLine: string; idleChoice(minutes: number): string; languageChoice(code: string): string; themeChoice(code: string): string;
+  syncTitle: string; syncLine: string; idleChoice(minutes: number): string; languageChoice(code: string): string;
   helloOnTitle: string; helloOnBody: string; turnOn: string;
   // The tips
   tipsWelcome: string; tipsMore: string; tipsOf(page: number): string; tipAddTitle: string; tipAddLine: string; tipCopyTitle: string; tipCopyLine: string; tipUnlockTitle: string; tipUnlockLine: string;
@@ -73,9 +73,9 @@ export const enEntries: EntriesDictionary = {
   closeKeyTitle: "Close without saving the recovery key?", closeKeyBody: "The recovery key is shown only once. Without it, a forgotten master password cannot be recovered.", goBack: "Go back", closeAnyway: "Close anyway",
   settingsTitle: "Settings", backToList: "Back to the list", idleTitle: "Lock after idle", lastAppTitle: "Lock when the last app closes",
   helloLine: "Unlock with your face, fingerprint or PIN instead of the master password.", helloUnset: "Windows Hello is not set up on this computer.",
-  languageTitle: "Language", themeTitle: "Theme", syncTitle: "Sync", syncLine: "Keep this vault the same on every computer, encrypted before it leaves.",
+  languageTitle: "Language", syncTitle: "Sync", syncLine: "Keep this vault the same on every computer, encrypted before it leaves.",
   idleChoice: minutes => minutes === 60 ? "1 hour" : minutes === 240 ? "4 hours" : `${minutes} ${plural(minutes, "minute", "minutes")}`,
-  languageChoice: code => pick({ system: "System", en: "English", es: "Español" }, code), themeChoice: code => pick({ system: "System", dark: "Dark", light: "Light" }, code),
+  languageChoice: code => pick({ system: "System", en: "English", es: "Español" }, code),
   helloOnTitle: "Turn on Windows Hello", helloOnBody: "Type the master password once. After that, Windows Hello can unlock Vault.", turnOn: "Turn on",
   tipsWelcome: "Welcome to Vault", tipsMore: "A few more things", tipsOf: page => `${page} of 2`,
   tipAddTitle: "Add or import", tipAddLine: "Add an entry with +, or bring passwords from a browser or another manager with Import.",
@@ -124,9 +124,9 @@ export const esEntries: EntriesDictionary = {
   closeKeyTitle: "¿Cerrar sin guardar la clave de recuperación?", closeKeyBody: "La clave se muestra una sola vez. Sin ella, una contraseña maestra olvidada no se puede recuperar.", goBack: "Volver", closeAnyway: "Cerrar de todos modos",
   settingsTitle: "Ajustes", backToList: "Volver a la lista", idleTitle: "Bloquear por inactividad", lastAppTitle: "Bloquear al cerrar la última app",
   helloLine: "Desbloquear con el rostro, la huella o el PIN en lugar de la contraseña maestra.", helloUnset: "Windows Hello no está configurado en este dispositivo.",
-  languageTitle: "Idioma", themeTitle: "Tema", syncTitle: "Sincronización", syncLine: "Mantener esta bóveda igual en cada dispositivo, cifrada antes de salir.",
+  languageTitle: "Idioma", syncTitle: "Sincronización", syncLine: "Mantener esta bóveda igual en cada dispositivo, cifrada antes de salir.",
   idleChoice: minutes => minutes === 60 ? "1 hora" : minutes === 240 ? "4 horas" : `${minutes} ${plural(minutes, "minuto", "minutos")}`,
-  languageChoice: code => pick({ system: "Sistema", en: "English", es: "Español" }, code), themeChoice: code => pick({ system: "Sistema", dark: "Oscuro", light: "Claro" }, code),
+  languageChoice: code => pick({ system: "Sistema", en: "English", es: "Español" }, code),
   helloOnTitle: "Activar Windows Hello", helloOnBody: "Escribir la contraseña maestra una vez. Después, Windows Hello puede desbloquear Vault.", turnOn: "Activar",
   tipsWelcome: "Bienvenido a Vault", tipsMore: "Algunas cosas más", tipsOf: page => `${page} de 2`,
   tipAddTitle: "Agregar o importar", tipAddLine: "Agregar una entrada con +, o traer contraseñas de un navegador u otro administrador con Importar.",

@@ -1,5 +1,5 @@
 import type { AppState, SettingsView } from "../shared/api.js";
-import { IDLE_CHOICES, LANGUAGE_CHOICES, THEME_CHOICES, withChoice } from "./choices.ts";
+import { IDLE_CHOICES, LANGUAGE_CHOICES, withChoice } from "./choices.ts";
 import { div, h } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { closePopovers, openMenu, opened } from "./menu.ts";
@@ -40,7 +40,7 @@ export function settingsScreen(context: Context): HTMLElement {
     await view.sync();
   }
   const follow: ((state: AppState) => void)[] = [];
-  function select<K extends "idleMinutes" | "language" | "theme">(key: K, label: string, choices: readonly SettingsView[K][], name: (value: SettingsView[K]) => string): HTMLElement {
+  function select<K extends "idleMinutes" | "language">(key: K, label: string, choices: readonly SettingsView[K][], name: (value: SettingsView[K]) => string): HTMLElement {
     const text = h("span", { class: "grow" }, name(current[key])), button = h("button", { class: "select", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": `${label}: ${name(current[key])}` }, text, icon("chevronDown", 16));
     // A change made somewhere else (the command line, say) shows here without drawing the page again.
     follow.push(next => { text.textContent = name(next.settings[key]); button.setAttribute("aria-label", `${label}: ${name(next.settings[key])}`); });
@@ -77,7 +77,6 @@ export function settingsScreen(context: Context): HTMLElement {
       setting(t.lastAppTitle, undefined, lastApp),
       setting(t.hello, t.helloLine, hello, unset),
       setting(t.languageTitle, undefined, select("language", t.languageTitle, LANGUAGE_CHOICES, t.languageChoice)),
-      setting(t.themeTitle, undefined, select("theme", t.themeTitle, THEME_CHOICES, t.themeChoice)),
       syncSetting(t),
       importSetting(t),
       status, state.version ? h("p", { class: "line about" }, `Vault ${state.version}`) : null));

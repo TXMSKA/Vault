@@ -2,7 +2,7 @@
 // and no value in it is a secret except the ones a person types or reveals (passwords and recovery keys, and a field's value the
 // moment it is revealed). A list or an open entry carries the values of fields that are not secret and nothing else.
 export type Language = "en" | "es";
-export type Theme = "dark" | "light";
+export type Theme = "dark";
 /** A failure the window has words for. It carries a short code, never a message or a value. */
 export type Failure = { ok: false; code: string; fields?: Record<string, string> };
 export type Result<T extends object = {}> = ({ ok: true } & T) | Failure;

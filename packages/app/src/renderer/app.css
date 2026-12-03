@@ -14,26 +14,6 @@
   --tile: #232a33; --on-tile: #d6b46e; --overlay: rgba(6, 7, 9, 0.66); --error: #f0968b; --error-wash: #2a1a1a;
   --sans: "Vault Inter", system-ui, sans-serif; --display: "Vault Space Grotesk", system-ui, sans-serif; --mono: "Vault Mono", ui-monospace, Consolas, monospace;
 }
-/* Dial's light theme, designed on its own (not the dark one inverted). With no choice made yet, the page follows the system. */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --chrome: #dde0e4; --surface: #e6e8eb; --surface-2: #eef0f2; --surface-3: #d3d7dc; --selected: #d8dce1; --hover: #e0e3e6;
-  --line: #c4c9cf; --line-strong: #aab1b9; --field-line: #68717d;
-  --title: #1b1f24; --text: #2a3038; --soft: #47505b; --dim: #505a65;
-  --primary: #76591b; --primary-hover: #664c15; --on-primary: #f4efe4;
-  --overlay: rgba(40, 44, 50, 0.38); --error: #97372f; --error-wash: #ecdcd9;
-}
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
-    color-scheme: light;
-    --chrome: #dde0e4; --surface: #e6e8eb; --surface-2: #eef0f2; --surface-3: #d3d7dc; --selected: #d8dce1; --hover: #e0e3e6;
-    --line: #c4c9cf; --line-strong: #aab1b9; --field-line: #68717d;
-    --title: #1b1f24; --text: #2a3038; --soft: #47505b; --dim: #505a65;
-    --primary: #76591b; --primary-hover: #664c15; --on-primary: #f4efe4;
-    --overlay: rgba(40, 44, 50, 0.38); --error: #97372f; --error-wash: #ecdcd9;
-  }
-}
-
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--surface); color: var(--text); font: 400 14px/21px var(--sans); -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
 button, input { font: inherit; color: inherit; }

@@ -1,4 +1,4 @@
-import { app, clipboard, ClipboardItem, dialog, Menu, nativeTheme, protocol, screen, session, shell } from "electron";
+import { app, clipboard, ClipboardItem, dialog, Menu, protocol, screen, session, shell } from "electron";
 import type { BrowserWindow, WebContents } from "electron";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -24,7 +24,7 @@ import type { Link } from "./link.ts";
 import { dataFolder } from "./paths.ts";
 import { SCHEME } from "./protocol.ts";
 import { quitWhenIdle } from "./quit.ts";
-import { BACKGROUNDS, resolveLanguage, resolveTheme } from "./theme.ts";
+import { BACKGROUND, resolveLanguage, THEME } from "./theme.ts";
 import { createShortNotice, hasShortEnvironmentValue } from "./short-notice.ts";
 import { createTour } from "./tour.ts";
 import { createUpdates } from "./update.ts";
@@ -121,7 +121,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   const windowSize = await loadWindowSize(app.getPath("userData"));
   const fittedSize = () => fitSize(windowSize.get(), screen.getPrimaryDisplay().workArea);
   let maximizeOnShow = windowSize.get().maximized;
-  const window = createWindow({ preload: join(here, "..", "preload", "preload.cjs"), partition: PARTITION, background: BACKGROUNDS[resolveTheme("system", nativeTheme.shouldUseDarkColors)].surface, size: fittedSize(), ...existsSync(icon) ? { icon } : {} });
+  const window = createWindow({ preload: join(here, "..", "preload", "preload.cjs"), partition: PARTITION, background: BACKGROUND.surface, size: fittedSize(), ...existsSync(icon) ? { icon } : {} });
   const handle = () => { const bytes = window.getNativeWindowHandle(); return (bytes.length >= 8 ? bytes.readBigUInt64LE(0) : BigInt(bytes.readUInt32LE(0))).toString(); };
   const link = createLink({ connect: () => connect({ app: IDENTITY, home }), handle });
   const tour = createTour(app.getPath("userData")); await tour.load();
@@ -149,7 +149,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     if (maximizeOnShow && !requestWindow) { maximizeOnShow = false; window.maximize(); }
     window.show(); window.focus(); void updates.start();
   };
-  let sent = "", background = "", closing = false, force = false, open = false;
+  let sent = "", closing = false, force = false, open = false;
   // The request window: a start for requests that nobody opened shows only the request card, and closes once the last request is answered or expired.
   let requestWindow = false, openedByHand = false, requestShown = false, requestHeight = 0, deferredArrival = false, requestTimer: NodeJS.Timeout | undefined;
   const workArea = () => screen.getDisplayMatching(window.getBounds()).workArea;
@@ -161,13 +161,12 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     return {
       phase: snapshot.phase, problem: snapshot.problem, created: snapshot.created, unlocked: snapshot.unlocked, hello: snapshot.hello, helloAvailable: snapshot.helloAvailable, settings: snapshot.settings,
       tour: tour.pending(), listWidth: listWidth.get(), doubleClickMs, closing, prompt: snapshot.prompt, waiting: snapshot.pending, requestWindow, shortNotice: shortNotice.shows(),
-      language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: resolveTheme(snapshot.settings.theme, nativeTheme.shouldUseDarkColors), computer: hostname(), version: versionText, maximized: window.isMaximized(),
+      language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: THEME, computer: hostname(), version: versionText, maximized: window.isMaximized(),
     };
   };
   const push = () => {
     if (window.isDestroyed()) return;
     const state = compose(), key = JSON.stringify(state);
-    if (BACKGROUNDS[state.theme].surface !== background) { background = BACKGROUNDS[state.theme].surface; window.setBackgroundColor(background); }
     if (key !== sent) { sent = key; if (!window.webContents.isLoading()) window.webContents.send(STATE_CHANNEL, state); }
   };
   let readingMouseSettings = false;
@@ -206,7 +205,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   });
   link.onArrival(arrived);
   link.onDrained(() => { if (requestWindow && !window.isDestroyed()) window.close(); });
-  nativeTheme.on("updated", push); window.on("maximize", push); window.on("unmaximize", push);
+  window.on("maximize", push); window.on("unmaximize", push);
   // The size the person gives the full window is kept a moment after they stop resizing; the request window's own shape is never kept.
   let sizeTimer: NodeJS.Timeout | undefined;
   const keepSize = () => {

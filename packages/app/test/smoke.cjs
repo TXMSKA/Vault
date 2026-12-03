@@ -2,7 +2,7 @@
 // Drives the real Vault app, window and all, against a real service from this checkout: first run, the tips, the warning before the window closes over an
 // unsaved recovery key, lock, unlock, an unlock prompt, Windows Hello, an agent's run request, a permission request and the recovery key, then an entry of
 // every kind (added, searched, filtered, opened, revealed, copied, edited, deleted and put back), the menu and the settings, asserting the screens and the
-// service state and saving a screenshot of each screen in the dark and the light theme under build/screens.
+// service state and saving a screenshot of each screen in the dark theme under build/screens.
 //
 // Run it with the Electron binary, after `npm run build` (set VAULT_SMOKE=join for the second scenario: joining from the welcome screen, moving sync to an account, its banners):
 //   $env:ELECTRON_OVERRIDE_DIST_PATH = "<folder of Electron 44.9.3>"; & "$env:ELECTRON_OVERRIDE_DIST_PATH\electron.exe" packages\app\test\smoke.cjs
@@ -214,13 +214,11 @@ const setting = async patch => {
   if (patch.language) await poll(`language ${patch.language}`, async () => (await evaluate("document.documentElement.lang")) === patch.language);
 };
 /**
- * The screen as it is, in the dark theme and then the light one. `quiet` changes the theme in the page alone, for a moment when the service cannot answer and
- * to spare the app's 240 calls a minute, which the many screens of this check would otherwise use up.
+ * The screen as it is, in Vault's one theme, the dark one. `quiet` is kept for the callers; the theme is set in the page alone, so no call reaches the service.
  */
 const shoot = async (name, quiet = true) => {
   if (/^(welcome|create|restore|locked|recovery-key|close-warning|hello-password|edit|settings|import-|sync-|join-)/.test(name)) await minimumScreen(name);
-  for (const mode of ["dark", "light"]) { if (quiet) await theme(mode); else await setting({ theme: mode }); await capture(`${name}-${mode}`); }
-  if (quiet) await theme("dark"); else await setting({ theme: "dark" });
+  await theme("dark"); await capture(`${name}-dark`);
 };
 const keyOnScreen = () => evaluate('[...document.querySelectorAll(".keybox .line")].map(line => line.textContent).join("-")');
 const unlocked = async () => (await manager.status()).unlocked;
@@ -571,7 +569,7 @@ async function responsiveMatrix(core) {
           plain("both panes visible", [await displayed(".list"), await displayed(".detail"), await displayed(separator), await displayed(".detail .back")], [true, true, true, false]);
           await resizeList(width, language);
         }
-        for (const mode of ["dark", "light"]) {
+        for (const mode of ["dark"]) {
           await theme(mode);
           plain("capture language and theme", await evaluate("[document.documentElement.lang, document.documentElement.dataset.theme]"), [language, mode]);
           const prefix = `resp-${width}x${height}-${language}-${mode}-${quantity}`;
@@ -693,7 +691,7 @@ async function polishShoot(tag, { again, after } = {}) {
   for (const [width, height] of POLISH_SIZES) {
     if (wanted && !wanted.includes(`${width}x${height}`)) continue;
     await sizeWindow(width, height); if (again) await again();
-    for (const mode of ["dark", "light"]) {
+    for (const mode of ["dark"]) {
       await theme(mode); const name = `polish-${polishLang}-${tag}-${width}x${height}-${mode}`;
       if (process.env.VAULT_SPACING && mode === "dark" && SPACING_SIZES.includes(`${width}x${height}`)) await spacingAudit(tag, `${width}x${height}`);
       for (const fault of await faultsAt()) polishFindings.push(`${polishLang} ${tag} ${width}x${height} ${mode}: ${fault}`);
@@ -920,7 +918,7 @@ async function reqwinScenario({ core, startService, as }) {
   };
   const reqshoot = async tag => {
     await sized(tag); await frame(); await polishAudit(`reqwin-${tag}`);
-    for (const mode of ["dark", "light"]) {
+    for (const mode of ["dark"]) {
       await theme(mode);
       if (process.env.VAULT_SPACING && mode === "dark") { const [width, height] = win.getContentSize(); await spacingAudit(`reqwin-${tag}`, `${width}x${height}`); }
       for (const fault of await faultsAt()) polishFindings.push(`${polishLang} reqwin-${tag} ${mode}: ${fault}`);
@@ -1749,10 +1747,10 @@ async function main() {
   await click("Menu"); await pick("Show the tips again"); await showing("Welcome to Vault", "1 of 2", "Add or import"); await click("Got it"); await gone("Welcome to Vault");
 
   say("the settings: each choice is saved when it is made and applied at once");
-  await click("Menu"); await pick("Settings"); await showing("Settings", "Lock after idle", "Lock when the last app closes", "Windows Hello", "Language", "Theme", "Sync", "Keep this vault the same on every computer, encrypted before it leaves.", "Set up");
+  await click("Menu"); await pick("Settings"); await showing("Settings", "Lock after idle", "Lock when the last app closes", "Windows Hello", "Language", "Sync", "Keep this vault the same on every computer, encrypted before it leaves.", "Set up");
   check.equal(await exists(".main"), false);
   plain("the controls", await evaluate("[...document.querySelectorAll('.select, .toggle')].map(node => node.getAttribute('aria-label') + '|' + (node.getAttribute('aria-checked') ?? ''))"),
-    ["Lock after idle: 15 minutes|", "Lock when the last app closes|false", "Windows Hello|false", "Language: English|", "Theme: Dark|"]);
+    ["Lock after idle: 15 minutes|", "Lock when the last app closes|false", "Windows Hello|false", "Language: English|"]);
   const resync = async () => { settings = await manager.settings.get(); };
   await shoot("settings", true);
   await click("Lock after idle: 15 minutes"); await showing("1 minute", "5 minutes", "30 minutes", "1 hour", "4 hours"); check.equal(await count(".popover .menu-item"), 6); await shoot("idle-open", true);
@@ -1760,13 +1758,11 @@ async function main() {
   check.equal(await evaluate("document.querySelector('.select').getAttribute('aria-label')"), "Lock after idle: 30 minutes");
   await click("Lock when the last app closes"); await settle("the last-app rule", async () => (await manager.settings.get()).lockWithLastApp === true); check.equal(service.lifecycle.lockWithLastApp, true); await resync();
   await click("Language: English"); await showing("System", "English", "Español"); await shoot("language-open", true); await pick("Español");
-  await poll("Spanish", async () => (await evaluate("document.documentElement.lang")) === "es"); await showing("Ajustes", "Bloquear por inactividad", "Tema", "Idioma", "Configurar");
+  await poll("Spanish", async () => (await evaluate("document.documentElement.lang")) === "es"); await showing("Ajustes", "Bloquear por inactividad", "Idioma", "Configurar"); check.equal(/Tema/.test(await text()), false);
   check.equal((await manager.settings.get()).language, "es"); await resync(); await capture("settings-es-dark");
   await click("Idioma: Español"); await showing("Sistema"); await pick("English"); await poll("English", async () => (await evaluate("document.documentElement.lang")) === "en"); await showing("Lock after idle"); await resync();
-  await click("Theme: Dark"); await showing("System", "Dark", "Light"); await shoot("theme-open", true); await pick("Light");
-  await settle("the light theme", async () => (await evaluate("document.documentElement.dataset.theme")) === "light"); check.equal((await manager.settings.get()).theme, "light");
-  await click("Theme: Light"); await pick("System"); await settle("the system setting", async () => (await manager.settings.get()).theme === "system");
-  await click("Theme: System"); await pick("Dark"); await poll("dark again", async () => (await evaluate("document.documentElement.dataset.theme")) === "dark"); await resync();
+  // Vault has one theme: Settings offers no theme and the page stays dark.
+  check.equal(/Theme/.test(await text()), false); plain("dark theme", await evaluate("document.documentElement.dataset.theme"), "dark"); await resync();
   plain("the settings kept", await manager.settings.get(), { idleMinutes: 30, lockWithLastApp: true, language: "en", theme: "dark" });
   await click("Lock when the last app closes"); await settle("the last-app rule off", async () => (await manager.settings.get()).lockWithLastApp === false); await resync();
 

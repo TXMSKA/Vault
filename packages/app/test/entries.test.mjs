@@ -14,7 +14,7 @@ import { base32, hotp, parseKey, totp } from "../dist/main/totp.js";
 import { createTour } from "../dist/main/tour.js";
 import { createShortNotice } from "../dist/main/short-notice.js";
 import { SHAPES, accepts } from "../dist/main/validate.js";
-import { IDLE_CHOICES, LANGUAGE_CHOICES, THEME_CHOICES, withChoice } from "../dist/renderer/choices.js";
+import { IDLE_CHOICES, LANGUAGE_CHOICES, withChoice } from "../dist/renderer/choices.js";
 import { counts as entryCounts, FILTERS, visible } from "../dist/renderer/filter.js";
 import { alphabets, clampLength, DEFAULT_GENERATOR, generate, LENGTH_MAX, LENGTH_MIN, LOWER, NUMBERS, randomBelow, SYMBOLS, UPPER } from "../dist/renderer/generator.js";
 import { codeGroups, initial } from "../dist/renderer/text.js";
@@ -368,9 +368,9 @@ try {
 
   // ---- the settings the window offers are the ones the service takes ------------------------------------------------------------------------------------
   {
-    check.deepEqual([...IDLE_CHOICES], [...IDLE_MINUTES]); check.deepEqual([...LANGUAGE_CHOICES], [...LANGUAGES]); check.deepEqual([...THEME_CHOICES], [...THEMES]);
+    check.deepEqual([...IDLE_CHOICES], [...IDLE_MINUTES]); check.deepEqual([...LANGUAGE_CHOICES], [...LANGUAGES]);
     check.deepEqual([...IDLE_MINUTES], [1, 5, 15, 30, 60, 240]); check.equal(DEFAULTS.idleMinutes, 5); check.equal(DEFAULTS.lockWithLastApp, true);
-    for (const idleMinutes of IDLE_CHOICES) for (const language of LANGUAGE_CHOICES) for (const theme of THEME_CHOICES) for (const lockWithLastApp of [true, false]) { const value = { idleMinutes, lockWithLastApp, language, theme }; check.equal(isSettings(value), true); check.equal(accepts("saveSettings", value), true); }
+    for (const idleMinutes of IDLE_CHOICES) for (const language of LANGUAGE_CHOICES) for (const theme of THEMES) for (const lockWithLastApp of [true, false]) { const value = { idleMinutes, lockWithLastApp, language, theme }; check.equal(isSettings(value), true); check.equal(accepts("saveSettings", value), true); }
     // One choice changes one value, whatever else the settings object carried; the service gets exactly four keys.
     const start = { idleMinutes: 5, lockWithLastApp: true, language: "system", theme: "system" };
     check.deepEqual(withChoice(start, "idleMinutes", 240), { ...start, idleMinutes: 240 }); check.deepEqual(withChoice(start, "language", "es"), { ...start, language: "es" }); check.deepEqual(withChoice(start, "theme", "light"), { ...start, theme: "light" }); check.deepEqual(withChoice(start, "lockWithLastApp", false), { ...start, lockWithLastApp: false });
@@ -379,10 +379,12 @@ try {
     for (const wrong of [{ ...start, idleMinutes: 2 }, { ...start, idleMinutes: "5" }, { ...start, language: "fr" }, { ...start, theme: "auto" }, { ...start, lockWithLastApp: 1 }, { idleMinutes: 5 }, { ...start, extra: 1 }, [], null, "x", Object.create(start)]) check.equal(isSettings(wrong), false);
     // Every choice has words in both languages.
     for (const dictionary of [en, es]) {
-      for (const minutes of IDLE_CHOICES) check.ok(dictionary.idleChoice(minutes).length > 0); for (const code of LANGUAGE_CHOICES) check.ok(dictionary.languageChoice(code).length > 0); for (const code of THEME_CHOICES) check.ok(dictionary.themeChoice(code).length > 0);
+      for (const minutes of IDLE_CHOICES) check.ok(dictionary.idleChoice(minutes).length > 0); for (const code of LANGUAGE_CHOICES) check.ok(dictionary.languageChoice(code).length > 0);
     }
     check.deepEqual(IDLE_CHOICES.map(minutes => en.idleChoice(minutes)), ["1 minute", "5 minutes", "15 minutes", "30 minutes", "1 hour", "4 hours"]); check.deepEqual(IDLE_CHOICES.map(minutes => es.idleChoice(minutes)), ["1 minuto", "5 minutos", "15 minutos", "30 minutos", "1 hora", "4 horas"]);
-    check.deepEqual(LANGUAGE_CHOICES.map(code => en.languageChoice(code)), ["System", "English", "Español"]); check.deepEqual(THEME_CHOICES.map(code => es.themeChoice(code)), ["Sistema", "Oscuro", "Claro"]);
+    check.deepEqual(LANGUAGE_CHOICES.map(code => en.languageChoice(code)), ["System", "English", "Español"]);
+    // A theme chosen in an older version stays stored as it was; the settings screen offers no theme.
+    check.equal("themeChoice" in en || "themeTitle" in es, false);
   }
 
   // ---- the generator: its length, its switches, and fair random numbers ---------------------------------------------------------------------------------------

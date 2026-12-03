@@ -343,16 +343,16 @@ try {
     await install(undefined); await ui.lock(); reset(); answers.push(password); check.equal(await main(["unlock"], io), 0);
     check.equal(asked.length, 1); check.match(asked[0], /Master password/); check.deepEqual(errors, []); check.deepEqual(output, ["Vault unlocked."]);
     reset(); check.equal(await main(["approve"], quietIo), 1); check.equal(errors[0].includes("A terminal is required"), true); await install(process.execPath);
-    // Settings, in both languages: all four on separate lines, a change at a time, nothing outside the listed values.
+    // Settings, in both languages: the three that apply on separate lines (Vault has one theme, so the stored theme is neither listed nor set), a change at a time, nothing outside the listed values.
     reset(); check.equal(await main(["settings"], io), 0);
-    check.deepEqual(output.map(line => line.split(" | ").slice(0, 2).join(" | ")), ["idleMinutes | 5", "lockWithLastApp | true", "language | system", "theme | system"]);
+    check.deepEqual(output.map(line => line.split(" | ").slice(0, 2).join(" | ")), ["idleMinutes | 5", "lockWithLastApp | true", "language | system"]); check.equal(output.length, 3);
     check.equal(output[0].endsWith("(1, 5, 15, 30, 60, 240)"), true); check.equal(output[1].includes("lock when the last app closes"), true);
     reset(); process.env.LC_ALL = "es"; check.equal(await main(["settings"], io), 0); check.equal(output[0].includes("minutos sin uso"), true); check.equal(output[2].includes("idioma"), true);
-    reset(); check.equal(await main(["settings", "set", "theme", "dark"], io), 0); check.deepEqual(output, ["Se guardó."]); process.env.LC_ALL = "en";
+    reset(); check.equal(await main(["settings", "set", "theme", "dark"], io), 2); process.env.LC_ALL = "en";
     for (const [key, value] of [["idleMinutes", "15"], ["lockWithLastApp", "false"], ["language", "es"]]) { reset(); check.equal(await main(["settings", "set", key, value], io), 0); check.deepEqual(output, ["Saved."]); }
-    check.deepEqual(await ui.settings.get(), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "dark" }); check.equal(service.vault.memory.idle, 900000); check.equal(service.lifecycle.lockWithLastApp, false);
+    check.deepEqual(await ui.settings.get(), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "system" }); check.equal(service.vault.memory.idle, 900000); check.equal(service.lifecycle.lockWithLastApp, false);
     for (const args of [["settings", "set", "idleMinutes", "2"], ["settings", "set", "idleMinutes", "15x"], ["settings", "set", "idleMinutes", ""], ["settings", "set", "bogus", "1"], ["settings", "set", "constructor", "1"], ["settings", "set", "lockWithLastApp", "maybe"], ["settings", "set", "lockWithLastApp", "constructor"], ["settings", "set", "theme", "blue"], ["settings", "set", "language", ""], ["settings", "set"], ["settings", "set", "theme"], ["settings", "get"], ["settings", "set", "theme", "dark", "extra"]]) { reset(); check.equal(await main(args, io), 2); }
-    check.deepEqual(await ui.settings.get(), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "dark" });
+    check.deepEqual(await ui.settings.get(), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "system" });
   }
 
   stage = "secret-free records";
