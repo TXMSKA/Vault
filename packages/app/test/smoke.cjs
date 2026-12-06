@@ -227,7 +227,13 @@ const exists = selector => evaluate(`!!document.querySelector(${JSON.stringify(s
 const count = selector => evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 const read = selector => evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? null`);
 const set = (selector, value, index = 0) => poll(`the control ${selector}`, () => evaluate(`(() => { const node = document.querySelectorAll(${JSON.stringify(selector)})[${index}]; if (!node) return false; node.value = ${JSON.stringify(value)}; node.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`));
-const pick = label => poll(`the menu item ${label}`, () => evaluate(`(() => { const item = [...document.querySelectorAll(".popover .menu-item")].find(node => node.querySelector(".name")?.textContent === ${JSON.stringify(label)}); if (!item || item.getAttribute("aria-disabled") === "true") return false; item.click(); return true; })()`));
+const pickNow = label => evaluate(`(() => { const item = [...document.querySelectorAll(".popover .menu-item")].find(node => node.querySelector(".name")?.textContent === ${JSON.stringify(label)}); if (!item || item.getAttribute("aria-disabled") === "true") return false; item.click(); return true; })()`);
+const pick = label => poll(`the menu item ${label}`, () => pickNow(label));
+// A menu closes when the window draws again, as after a language change; one that closed before its item was chosen is opened again from its button.
+const pickFrom = (button, label) => poll(`the menu item ${label}`, async () => {
+  if (await evaluate(`!document.querySelector(".popover .menu-item")`)) { await click(button); await wait(500); return false; }
+  return pickNow(label);
+});
 const press = (selector, label) => poll(`${selector} "${label}"`, () => evaluate(`(() => { const node = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.textContent.trim() === ${JSON.stringify(label)}); if (!node) return false; node.click(); return true; })()`));
 const rowsText = () => evaluate(`[...document.querySelectorAll(".erow")].map(row => [row.querySelector(".rname").textContent, row.querySelector(".rsub").textContent])`);
 const entryNow = () => evaluate(`document.querySelector(".entry .titles .h")?.textContent ?? null`);
@@ -1818,7 +1824,7 @@ async function main() {
     const w = words[language], title = language === "en" ? "Synthetic service" : "Servicio sintético", overlayScope = "document.querySelector('#overlay')";
     say(`API keys in ${language === "en" ? "English" : "Spanish"}, by keyboard at the smallest window: a name and the key, Lyra off until the person allows it, asks once, is approved with the master password, reads the key by entry, and is stopped`);
     await setting({ language }); await showing(w.idleTitle);
-    await click(w.backToList); await listShown(); await click(w.addEntry); await pick(w.kindName("apikey"));
+    await click(w.backToList); await listShown(); await pickFrom(w.addEntry, w.kindName("apikey"));
     await showing(w.newTitle("apikey"), w.formName, w.fieldLabel("key"), w.lyraCanUse, w.onem1ndCanUse); await wait(800); await showing(w.newTitle("apikey"));
     check.equal(/Provider|Base URL|Proveedor|URL base/.test(await text()), false); plain("Lyra and ONEM1ND off by default", await evaluate("[...document.querySelectorAll('label.checkbox input')].map(box => box.checked).join()"), "false,false");
     const apiKey = `synthetic-${randomBytes(12).toString("hex")}`; await set('input[name="title"]', title); await set('input[name="key"]', apiKey);
