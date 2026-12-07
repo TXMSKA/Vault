@@ -1908,10 +1908,10 @@ async function main() {
   plain("the title bar without an update", await titleTools(), [["Lock Vault now", "", true], ["Menu", "", true]]);
   check.equal(updateAsks.length, 0);
   await poll("the updater started", () => typeof updateEvents["update-downloaded"] === "function");
-  updateEvents["update-downloaded"]({ version: "1.0.1-beta.2" });
+  updateEvents["update-downloaded"]({ version: "1.1.0-beta.2" });
   await poll("the update mark", () => exists(".titlebar .tools .update"));
   plain("the title bar with an update", await titleTools(), [["Update available", "", true], ["Lock Vault now", "", true], ["Menu", "", true]]);
-  await poll("the first question", () => updateAsks.length === 1); check.equal(updateAsks[0].message, "A new version of Vault is ready: 1.0.1 beta (build 2)");
+  await poll("the first question", () => updateAsks.length === 1); check.equal(updateAsks[0].message, "A new version of Vault is ready: 1.1.0 beta (build 2)");
   await capture("update-mark-en");
   await setting({ language: "es" });
   plain("the title bar with an update, in Spanish", await titleTools(), [["Actualización disponible", "", true], ["Bloquear Vault ahora", "", true], ["Menú", "", true]]);
