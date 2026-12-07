@@ -15,6 +15,7 @@ import { resolveLanguage, THEME } from "../dist/main/theme.js";
 import { parseArgs } from "../dist/main/args.js";
 import { codeOf } from "../dist/main/link.js";
 import { clockLeft, commandLine, commandsShown, keyLines, minutesLeft, pathCuts, shortNames, SHORT_VALUE, visible, visiblePath } from "../dist/renderer/text.js";
+import { COLOURS, contrast, GLYPHS, shades, worn } from "../dist/renderer/tile.js";
 import { pinnedCount, visible as visibleEntries } from "../dist/renderer/filter.js";
 import { REQUEST_WIDTH, entersRequestMode, requestSize } from "../dist/main/request-window.js";
 import { en, es } from "../dist/renderer/i18n.js";
@@ -70,6 +71,12 @@ try {
     check.equal(accepts("entrySave", { entry: { ...envInput, fields: [{ ...envInput.fields[0], value }] }, expected: 0, shortNotice: "hide" }), false);
   }
   check.equal(accepts("entrySave", { entry: document, expected: 0, shortNotice: "hide" }), false);
+  for (const icon of ["", "glyph:bot:#e5a06a", "glyph:letter:#000000"]) check.equal(accepts("entrySave", { entry: { ...document, icon }, expected: 0 }), true);
+  for (const icon of [null, "bot", "glyph:bot:orange", "image:PHN2Zz4=", "x".repeat(40000)]) check.equal(accepts("entrySave", { entry: { ...document, icon }, expected: 0 }), false);
+  // Every icon and colour of the picker has a name of its own in both languages, and is seen on its square, as is any colour a person picks.
+  for (const t of [en, es]) { check.equal(new Set(GLYPHS.map(name => t.glyphName(name))).size, 24); check.equal(GLYPHS.some(name => t.glyphName(name) === t.iconLabel), false); check.equal(new Set(COLOURS.map((_, at) => t.colourName(at))).size, COLOURS.length); }
+  for (const colour of [...COLOURS, "#000000", "#0000ff", "#400000", "#7f7f7f", "#ffffff"]) { const { ground, ink } = shades(colour); check.equal(contrast(ink, ground) >= 4.5, true, colour); }
+  check.deepEqual([worn(null), worn(""), worn("glyph:bot:#e5a06a"), worn("image:abcd")], [undefined, undefined, { glyph: "bot", colour: "#e5a06a" }, { picture: "abcd" }]);
   check.equal(accepts("entrySave", { entry: envInput, expected: 0, shortNotice: "other" }), false);
   check.equal(accepts("hideShortNotice", undefined), false);
   // ---- the bridge's arguments: exactly the keys of the call, each one within its cap -------------------------------------------------------

@@ -714,10 +714,13 @@ async function polishShoot(tag, { again, after } = {}) {
   await theme("dark"); await sizeWindow(920, 640);
 }
 const reopen = open => async () => { if (!(await exists(".popover .menu-item"))) { await open(); await poll("the menu", () => exists(".popover .menu-item")); } };
+// Icons as people choose them: most entries wear one, some keep the letter, one has a picture of its own.
+const PICTURE = "image:UklGRpoCAABXRUJQVlA4II4CAADwEgCdASpgAGAAPm0ylEckIyIhK5O5uIANiUAaVUAv4DX1/AcaRvGRO50W2A8wH6Z+v/6K/PA6gD0AOlu8kDNQMa9LsTNjkBRQHgDHRv77/s+RGhA9aP7Aexn+wBDwCc4UfUuGtGVZbgEd31mL+g6kdhfTeodUR7mQh8WC68xYSdoRQipu0/B24LGt7G8eWgmLYRe6P3duKK9lSOUeCH8gAP70GLDdCwG1U/pNPcxAbxeprzXPbyD9mx7dyO18HT43dMglelIjbrYjulUQrTZerbO5dU2mWv8aH7YjwPmTvXswvOkgjGi61SYUYzvf/bCHELYzJzPz8B4YsueV1HOpkB8aHAsKJLICrKTsJc3lNv+zfHhlom1CRX0prKFdupmgQ4koEKv+sFPAqBpdRYxofW7zLaLlkpoKf5KevcGCfdVchbOzGS4/eE/wK1s3J/zXWEXW2ReWQ/vYDkMEL6Ib8Hc20Q4F6WP347XeBvEWTuCjGc70lpozb4snie72DaB0HgfGQAh1BnfB/40C1PzHLJAWJ8KKTQGeD90knfGHr/UWmU8gbk78nrYY4AdKCs1z4Mx5Xj49L6ZC63dvb8tfrVeORCkyUyH1t8bu8zyDXIFAneONlZLNQ9J1obmg0hkVHUuTV7BCOmX2Va0924kopC2WhzIO7hZ8/5wXOOK42gFqcQ4zjkDWQn0EIrN/x8FKlPHSdMHcA1hwmN4m+KlSQ8+f77bxjnwkMP7u/FGQf8IULvjH+YOB/35ihWyOIkyG05v1H7qT1EdML8rtvL7vHHi9tOaFFw3ijB9JPnmqaZkA0uV2UI1DZK2U98WrB/xoytD111ChsWfa5KVCqQc4ppWINx61tTeV4AAAAAA=";
+const polishIcon = index => [undefined, "glyph:globe:#83aee6", "glyph:creditCard:#86c290", "glyph:wifi:#72bfbd", "glyph:bot:#e5a06a", PICTURE, "glyph:server:#b39ae0", "glyph:letter:#e88a80", "glyph:codeXml:#d6b46e", "glyph:house:#31409a"][index % 10];
 const polishKinds = ["login", "card", "doc", "note", "key", "apikey", "env", "custom"];
 // Synthetic entries of every kind: fields filled, names that differ, a mix of short and long.
 function polishEntry(core, kind, title, index) {
-  const entry = core.newEntry(kind); entry.title = title; entry.note = kind === "note" || kind === "doc" ? "Synthetic note for the layout checks. It runs over more than one line so that the wrapping can be seen." : "";
+  const entry = core.newEntry(kind); entry.title = title; if (polishIcon(index)) entry.icon = polishIcon(index); entry.note = kind === "note" || kind === "doc" ? "Synthetic note for the layout checks. It runs over more than one line so that the wrapping can be seen." : "";
   for (const field of entry.fields) field.value = field.secret ? "synthetic-secret-" + index : ({ username: "alex.rivera", website: "https://northwind.example", holder: "A. Rivera", expiry: "09/29", bank: "Atlas Bank", apps: "" })[field.id] ?? "Synthetic value";
   if (kind === "env") entry.fields = ["DATABASE_URL", "API_TOKEN", "DEBUG"].map(name => ({ id: name, name, secret: true, value: name === "DEBUG" ? "1" : "synthetic-" + name.toLowerCase() }));
   if (kind === "custom") entry.fields = [{ id: "gate", name: "Gate code", secret: true, value: "1234" }, { id: "alarm", name: "Alarm room", secret: false, value: "Back hall, second door" }];
@@ -813,6 +816,7 @@ async function polishScenario({ core, startService, as }) {
   for (const kind of polishKinds) {
     const title = POLISH_NAMES[kind][0]; await choose(title); await polishShoot(`entry-${kind}`);
     await click(w.edit); await poll("the form", () => exists("form.formpane")); await polishShoot(`edit-${kind}`);
+    if (kind === "apikey") { const reach = async () => { if (!(await exists(".iconpanel"))) { await click(w.iconLabel); await poll("the icon panel", () => exists(".iconpanel")); } }; await reach(); await polishShoot("edit-icon", { again: reach }); await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the panel closed", async () => !(await exists(".iconpanel"))); }
     if (kind === "login") { await set('input[name="title"]', `${title} 2`); await evaluate("[...document.querySelectorAll('.erow')].find(row => row.querySelector('.rname').textContent === 'Atlas Card').click()"); await showing(w.discardTitle); await polishShoot("discard"); await click(w.keepEditing, "document.querySelector('#modal')"); await gone(w.discardTitle); }
     await click(w.cancel); await poll("the form closed", async () => !(await exists("form.formpane")));
   }
@@ -1428,6 +1432,35 @@ async function main() {
   await set('input[name="title"]', "Atlas Card"); await set('input[name="holder"]', "A. Rivera"); await set('input[name="number"]', cardNumber); await set('input[name="expiry"]', "09/29"); await set('input[name="securityCode"]', cardCode);
   await shoot("add-card", true); await click("Save"); await poll("the card", async () => (await entryNow()) === "Atlas Card");
   plain("the card's fields", (await rowOf("Atlas Card")).entry.fields.map(field => [field.id, field.secret, field.value]), [["holder", false, "A. Rivera"], ["number", true, cardNumber], ["expiry", false, "09/29"], ["securityCode", true, cardCode]]);
+
+  say("an entry's own icon: a glyph, a colour, any colour, a picture and the letter again");
+  {
+    const stored = async () => (await rowOf("Atlas Card")).entry.icon, look = selector => evaluate(`(() => { const node = document.querySelector('${selector} .tile'); return [getComputedStyle(node).color, !!node.querySelector("svg"), !!node.querySelector("canvas"), node.textContent]; })()`);
+    const saveIcon = async () => { await click("Save"); await poll("the form closed", async () => !(await exists("form.formpane"))); }, openIcons = async () => { await click("Edit"); await poll("the form", () => exists("form.formpane")); await click("Icon"); await poll("the icon panel", () => exists(".iconpanel")); };
+    plain("the letter at first", [await stored(), (await look(".erow.on")).slice(1)], [undefined, [false, false, "A"]]);
+    await openIcons(); plain("the panel", [await count(".glyphs .ib"), await count(".dots .dot"), await evaluate("document.activeElement.getAttribute('aria-label')"), await evaluate("document.querySelector('.dots').lastElementChild.type")], [24, 9, "Globe", "color"]);
+    await focused(async () => { for (const keyCode of ["Right", "Down"]) for (const type of ["keyDown", "keyUp"]) page().sendInputEvent({ type, keyCode }); await poll("the arrow keys in the grid", async () => (await evaluate("document.activeElement.getAttribute('aria-label')")) === "Code"); });
+    // Giving the focus back closes the panel, as leaving the window does.
+    await wait(300); if (!(await exists(".iconpanel"))) { await click("Icon"); await poll("the icon panel again", () => exists(".iconpanel")); }
+    await click("Card", "document.querySelector('.glyphs')"); await click("Green"); plain("the choice shows before it is saved", [await look(".pickicon"), await stored()], [["rgb(134, 194, 144)", true, false, ""], undefined]);
+    await shoot("icon-panel", true); await click("Cancel"); await poll("the form closed", async () => !(await exists("form.formpane"))); check.equal(await stored(), undefined);
+    await openIcons(); await click("Card", "document.querySelector('.glyphs')"); await click("Green"); await saveIcon();
+    await poll("the saved icon in the list", async () => (await look(".erow.on"))[1]); plain("the saved icon", [await stored(), await look(".erow.on"), await look(".entry .head")], ["glyph:creditCard:#86c290", ["rgb(134, 194, 144)", true, false, ""], ["rgb(134, 194, 144)", true, false, ""]]);
+    // The last colour is any colour; a window that loses the focus to the colour picker keeps the panel, and loses it otherwise.
+    await openIcons(); await evaluate("(() => { const own = document.querySelector('.dot.own'); own.focus(); window.dispatchEvent(new Event('blur')); own.value = '#3366cc'; own.dispatchEvent(new Event('input', { bubbles: true })); return true; })()");
+    plain("the panel stays for its colour picker", [await exists(".iconpanel"), await evaluate("document.querySelector('.dot.own').classList.contains('on')")], [true, true]); await shoot("icon-own-colour", true);
+    await evaluate("(() => { document.querySelector('.glyphs [tabindex=\"0\"]').focus(); window.dispatchEvent(new Event('blur')); return true; })()"); check.equal(await exists(".iconpanel"), false); await saveIcon(); check.equal(await stored(), "glyph:creditCard:#3366cc");
+    // A picture is read in the window: a wide one keeps its middle, and a file that is no picture is refused and changes nothing.
+    const give = make => evaluate(`(async () => { const input = document.querySelector('input[name="icon-file"]'), file = await (${make})(), data = new DataTransfer(); data.items.add(file); input.files = data.files; input.dispatchEvent(new Event("change")); return true; })()`);
+    await click("Edit"); await poll("the form", () => exists("form.formpane")); await give("async () => new File(['not a picture'], 'a.png', { type: 'image/png' })"); await showing("That image cannot be used."); plain("the icon is as it was", (await look(".pickicon")).slice(1), [true, false, ""]);
+    await give("async () => { const c = document.createElement('canvas'); c.width = 900; c.height = 300; const x = c.getContext('2d'); x.fillStyle = '#ff0000'; x.fillRect(0, 0, 900, 300); x.fillStyle = '#00ff00'; x.fillRect(300, 0, 300, 300); return new File([await new Promise(done => c.toBlob(done))], 'a.png', { type: 'image/png' }); }");
+    await poll("the picture", async () => (await look(".pickicon"))[2]); check.equal(await exists("form.formpane .notice.error"), false); await saveIcon(); check.match(await stored(), /^image:UklGR/);
+    const pixels = selector => evaluate(`(() => { const canvas = document.querySelector('${selector} canvas'); if (!canvas) return null; const copy = Object.assign(document.createElement("canvas"), { width: 96, height: 96 }).getContext("2d", { willReadFrequently: true }); copy.drawImage(canvas, 0, 0); const at = (x, y) => [...copy.getImageData(x, y, 1, 1).data].map(value => value > 127 ? 1 : 0).join(""); return [at(6, 48), at(48, 48), at(90, 48)]; })()`);
+    await poll("the picture's middle in the list", async () => String(await pixels(".erow.on")) === "0101,0101,0101"); await click("Lock Vault now"); await showing("Vault is locked"); await type("password", changed); await click("Unlock"); await listShown(); await choose("Atlas Card"); await poll("the picture after a lock", async () => String(await pixels(".entry .head")) === "0101,0101,0101");
+    await openIcons(); await click("Letter"); await saveIcon(); plain("the letter again", [await stored(), (await look(".erow.on")).slice(1)], [undefined, [false, false, "A"]]);
+    // These steps use up most of the minute's calls; the ones that follow start in the next minute.
+    await wait(61000);
+  }
 
   await addKind("Document"); await showing("New document", "Note"); await set('input[name="title"]', "Lease contract"); await set('textarea[name="note"]', leaseNote);
   await showing("Drop a file here or choose one", "Kept encrypted inside Vault");

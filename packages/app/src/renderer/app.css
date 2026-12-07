@@ -223,7 +223,10 @@ form.card { margin: 0; }
 .tile { display: grid; place-items: center; flex: none; border-radius: 8px; background: var(--surface-3); color: var(--title); font-family: var(--display); font-weight: 600; }
 .tile.s32 { width: 32px; height: 32px; font-size: 14px; }
 .tile.s48 { width: 48px; height: 48px; font-size: 21px; }
+.tile.s40 { width: 40px; height: 40px; font-size: 18px; }
 .tile.kind { color: var(--text); }
+.tile.picture { overflow: hidden; }
+.tile canvas { width: 100%; height: 100%; }
 .detail { container: detail / inline-size; position: relative; display: flex; flex-direction: column; min-height: 0; padding: 24px; background: var(--surface); overflow: auto; }
 .pane { display: flex; flex: 1; flex-direction: column; gap: var(--section); min-height: 0; }
 .choose { display: grid; flex: 1; place-items: center; }
@@ -339,6 +342,26 @@ form.card { margin: 0; }
 .vrow .input.w200 { flex: none; width: min(200px, 38%); }
 .vrow .input.grow { flex: 1; min-width: 0; }
 .row.start { display: flex; justify-content: flex-start; }
+.named { display: flex; gap: 8px; }
+.named > .input { flex: 1; min-width: 0; }
+.pickicon { position: relative; flex: none; width: 40px; height: 40px; border-radius: 8px; }
+.pickicon::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--field-line); border-radius: 8px; pointer-events: none; }
+.pickicon:hover::after { border-color: var(--title); }
+.pickicon.open::after { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+.iconpanel { display: flex; flex-direction: column; gap: 12px; padding: 12px; }
+.glyphs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.glyphs .ib { width: 100%; height: 36px; }
+.glyphs .ib[aria-pressed="true"] { background: var(--surface-3); }
+.dots { display: flex; align-items: center; justify-content: space-between; padding: 4px; }
+.dot { flex: none; width: 20px; height: 20px; border-radius: 50%; }
+.dot[aria-pressed="true"], .dot.own.on { outline: 2px solid var(--title); outline-offset: 2px; }
+.dot:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* The last one is any colour: a ring of all of them, with the chosen one in the middle. */
+.dot.own { -webkit-appearance: none; appearance: none; padding: 0; border: 4px solid transparent; cursor: default; background: linear-gradient(var(--own, var(--surface-2)), var(--own, var(--surface-2))) padding-box, conic-gradient(#e88a80, #d6b46e, #86c290, #72bfbd, #83aee6, #b39ae0, #e88a80) border-box; }
+.dot.own::-webkit-color-swatch-wrapper { padding: 0; }
+.dot.own::-webkit-color-swatch { visibility: hidden; }
+.iconways { display: flex; gap: 8px; }
+.iconways .btn { flex: 1; min-width: 0; padding: 0 12px; }
 
 /* Settings */
 .view.page { display: block; min-height: 100%; padding: 0; }

@@ -5,6 +5,8 @@ export type Attachment = { id: string; name: string; type: string; size: number;
 export type Entry = {
   id: string; kind: Kind; title: string; favorite: boolean; fields: Field[]; note: string;
   totp: string; recovery: { value: string; used: boolean }[]; files: Attachment[]; updatedAt: string;
+  /** A glyph and its colour (`glyph:bot:#e5a06a`), or a small WebP picture (`image:` and base64). Left out, the entry shows its first letter. */
+  icon?: string;
 };
 export type Sealed = { iv: string; data: string };
 export type Envelope = {
@@ -21,6 +23,15 @@ export const FIELD_KEYS = {
   login: ["username", "password", "website"], card: ["bank", "number", "expiry", "securityCode", "holder", "pin"],
   doc: [], note: [], key: ["key", "license"], custom: [], env: [], apikey: ["key", "apps"],
 } satisfies Record<Kind, string[]>;
+
+export const MAX_ICON = 32000;
+/** Whether `value` is an icon an entry may keep. A glyph this version does not draw is still kept, so a newer version's choice survives here. */
+export function isIcon(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > MAX_ICON) return false;
+  if (/^glyph:[A-Za-z0-9]{1,40}:#[0-9a-f]{6}$/.test(value)) return true;
+  // The start of a WebP file in base64: "RIFF", its size, "WEBP".
+  return value.length % 4 === 2 && /^image:UklGR[A-Za-z0-9+/]{6}XRUJQ[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
 
 export function filename(value: string): string {
   return value.split(/[\\/]/).at(-1)?.replace(/[\u0000-\u001f\u007f]/g, "").replace(/[<>:"|?*]/g, "").slice(0, 180).trim() || "document";

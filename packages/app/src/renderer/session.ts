@@ -1,5 +1,6 @@
 import type { EntrySummary, Kind } from "../shared/api.js";
 import type { Filter } from "./filter.ts";
+import { forgetPictures } from "./tile.ts";
 /**
  * Where the person is in the open vault: the page, the list with its search and filter, the entry that is open and what is being done to it. It lives as long as
  * the vault stays open; a rebuilt screen (a change of language, say) picks up where it was. No value that is secret is ever in it.
@@ -25,6 +26,7 @@ export const session = {
   tipsShown: false,
 };
 export function resetSession() {
+  forgetPictures();
   session.page = "list"; session.entries = []; session.loaded = false; session.search = ""; session.filter = "all"; session.selected = undefined;
   session.mode = "view"; session.kind = undefined; session.detailOpen = false; session.started = false; session.tips = 0;
 }

@@ -100,7 +100,8 @@ try {
     clean(view, "view"); clean(row, "row");
     check.deepEqual(view.fields.map(field => [field.id, field.secret, field.filled, field.value]), [["username", false, true, "alex.rivera"], ["password", true, true, null], ["website", false, true, "https://northwind.example/login"]]);
     check.deepEqual([view.note, view.totp, view.files, view.version], [{ filled: true }, true, [], 3]);
-    check.deepEqual(row, { id: entry.id, kind: "login", title: "Northwind Mail", favorite: false, version: 3, updatedAt: "2026-10-09T12:00:00.000Z", detail: "alex.rivera", count: 0, search: "northwind mail\nalex.rivera\nhttps://northwind.example/login" });
+    check.deepEqual(row, { id: entry.id, kind: "login", title: "Northwind Mail", favorite: false, version: 3, updatedAt: "2026-10-09T12:00:00.000Z", detail: "alex.rivera", count: 0, search: "northwind mail\nalex.rivera\nhttps://northwind.example/login", icon: null });
+    const worn = { ...entry, icon: "glyph:mail:#83aee6" }; check.deepEqual([view.icon, viewOf(worn, 1).icon, summarize(worn, 1).icon], [null, worn.icon, worn.icon]);
     // A field is secret as its own flag says, whatever its name; an empty secret field says it holds nothing.
     const odd = newEntry("custom"); odd.title = "Gate"; odd.fields = [{ id: "a", name: "Code", secret: false, value: "public-1234" }, { id: "b", name: "Pin", secret: true, value: "hidden-5678" }, { id: "c", name: "Empty", secret: true, value: "" }];
     const shown = viewOf(odd, 1);
@@ -133,6 +134,8 @@ try {
     check.deepEqual(next.fields.map(field => [field.id, field.value]), [["username", "new.name"], ["password", canary], ["website", ""], ["bank", "Riverbank"]]);
     check.deepEqual([next.title, next.favorite, next.note, next.totp, next.updatedAt, next.recovery, next.files], ["Northwind Mail 2", true, note, secret32, "2026-10-10T00:00:00.000Z", old.recovery, old.files]);
     check.notEqual(next.recovery, old.recovery); check.notEqual(next.files[0].chunks, old.files[0].chunks);
+    // An icon the window does not mention stays; one it sends replaces it, and an empty one is passed on for the service to take it away.
+    const faced = { ...old, icon: "glyph:mail:#83aee6" }; check.deepEqual([undefined, "glyph:bot:#e5a06a", ""].map(icon => merge(faced, { ...input, ...icon === undefined ? {} : { icon } }, "2026-10-10T00:00:00.000Z").icon), [faced.icon, "glyph:bot:#e5a06a", ""]); check.equal(Object.hasOwn(next, "icon"), false);
     // A value sent replaces the one kept, and the note and key follow when they are sent.
     const replaced = merge(old, { ...input, fields: [{ id: "password", name: "Password", secret: true, value: "new-value" }], note: "", totp: "" }, "2026-10-10T00:00:00.000Z");
     check.deepEqual([replaced.fields.find(field => field.id === "password").value, replaced.note, replaced.totp], ["new-value", "", ""]);

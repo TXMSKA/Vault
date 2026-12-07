@@ -1,6 +1,7 @@
 import type { EntryView, Kind } from "../shared/api.js";
 import { div, h } from "./dom.ts";
-import { entryPane, tile } from "./entry.ts";
+import { entryPane } from "./entry.ts";
+import { tile } from "./tile.ts";
 import type { EntryPane } from "./entry.ts";
 import { counts, FILTERS, pinnedCount, visible } from "./filter.ts";
 import type { Filter } from "./filter.ts";
@@ -69,7 +70,7 @@ export function listScreen(context: Context): HTMLElement {
     rows.replaceChildren(...shown.length ? shown.flatMap((entry, at) => {
       const on = entry.id === session.selected && session.mode !== "new";
       const row = h("button", { class: `erow${on ? " on" : ""}`, type: "button", "aria-current": on ? "true" : undefined, "data-id": entry.id, onclick: () => { void guard(() => select(entry.id)); } },
-        tile(entry.title, 32), div("rt", h("span", { class: "rname" }, entry.title || "…"), h("span", { class: "rsub" }, t.sub(entry.kind, entry.detail, entry.count))));
+        tile(entry, 32), div("rt", h("span", { class: "rname" }, entry.title || "…"), h("span", { class: "rsub" }, t.sub(entry.kind, entry.detail, entry.count))));
       if (entry.favorite) { const star = icon("star", 16); star.classList.add("pin"); star.setAttribute("role", "img"); star.setAttribute("aria-label", t.favourite); star.removeAttribute("aria-hidden"); row.append(star); }
       // The line between the pinned rows and the rest is drawn only when both are shown. It is decoration, no row and no stop: the arrow keys pass over it.
       return at === pinned - 1 && pinned < shown.length && entry.favorite ? [row, div("pinline")] : [row];

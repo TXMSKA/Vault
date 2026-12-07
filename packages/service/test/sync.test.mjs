@@ -110,9 +110,10 @@ try {
   const a = await make("a"), b = await make("b"), kit = await a.api.create(password), entries = [];
   for (const kind of ["login", "card", "doc", "note", "key", "custom", "env"]) { const entry = newEntry(kind); entry.title = `synthetic-private-title-${kind}`; entry.note = `synthetic-private-note-${kind}`; entry.fields = [{ id: `SYNTHETIC_${kind.toUpperCase()}_FIELD`, name: `synthetic-private-field-name-${kind}`, value: `synthetic-private-value-${kind}`, secret: true }]; hidden.push(entry.title, entry.note, entry.fields[0].id, entry.fields[0].name, entry.fields[0].value); entries.push(entry); }
   const chunkId = randomUUID(), attached = Buffer.from("synthetic-private-attachment-bytes"), document = entries.find(entry => entry.kind === "doc"); document.files = [{ id: randomUUID(), name: "synthetic-private-filename", type: "application/octet-stream", size: attached.length, chunks: [chunkId] }]; hidden.push(document.files[0].name, attached.toString(), password, kit.recovery);
+  entries[0].icon = "glyph:bot:#e5a06a"; entries[1].icon = `image:${Buffer.concat([Buffer.from("RIFF\x10\0\0\0WEBP"), Buffer.alloc(30, 7)]).toString("base64")}`; hidden.push(entries[0].icon, entries[1].icon.slice(6));
   await a.service.vault.store.putChunk(chunkId, await encrypt(key(a), Uint8Array.from(attached), `chunk:${chunkId}`)); for (const entry of entries) await a.api.entries.save(entry, 0);
   const started = performance.now(); await a.api.sync.setup(folder); console.log(`Vault sync initial pulse: ${((performance.now() - started) / 1000).toFixed(3)} s.`);
-  await b.api.sync.join(folder, { password }); await equal(a, b);
+  await b.api.sync.join(folder, { password }); await equal(a, b); for (const entry of entries.slice(0, 3)) { assert.equal((await b.api.entries.get(entry.id)).entry.icon, entry.icon); checks++; }
   const bytes = await decrypt(key(b), await b.service.vault.store.getChunk(chunkId), `chunk:${chunkId}`); assert.equal(Buffer.from(bytes).equals(attached), true); bytes.fill(0); attached.fill(0); checks++;
   const c = await make("c"), d = await make("d"); await c.api.sync.join(folder, { recovery: kit.recovery }); await equal(a, c);
   const checkpointRead = FolderTransport.prototype.read; let checkpointReads = 0, batchReads = 0;

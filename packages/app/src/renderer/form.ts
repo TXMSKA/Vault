@@ -4,7 +4,7 @@ import type { Child } from "./dom.ts";
 import { clampLength, DEFAULT_GENERATOR, generate, LENGTH_MAX, LENGTH_MIN } from "./generator.ts";
 import type { GeneratorOptions } from "./generator.ts";
 import { icon } from "./icons.ts";
-import { tile } from "./entry.ts";
+import { iconPanel, readPicture, tile } from "./tile.ts";
 import { KIND_GLYPH, KNOWN_FIELDS } from "./kinds.ts";
 import { closePopovers, openPopover, opened } from "./menu.ts";
 import { shortValues } from "./overlays.ts";
@@ -73,6 +73,28 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
   // Kept in stored order; an app this form does not offer stays shared as it was.
   const sharedWith = new Set((known.get("apps")?.value ?? "").split(",").map(app => app.trim()).filter(Boolean));
   const mark = () => { dirty = true; };
+  // The entry's icon is chosen beside its name and shown at once; only a save keeps it.
+  let worn = entry?.icon ?? ""; const before = worn;
+  const own = (size: 40 | 48, title: string) => worn || (size === 48 ? entry : title.trim()) ? tile({ title, icon: worn }, size) : div(`tile s${size} kind`, icon(KIND_GLYPH[kind], size === 48 ? 22 : 18));
+  let headTile = own(48, entry?.title ?? "");
+  /** Puts the icon button at the left of the name. A picture is read and drawn here, in the window; the file itself goes nowhere. */
+  function withIcon(control: Control): void {
+    const anchor = h("button", { class: "pickicon", type: "button", "aria-label": t.iconLabel, title: t.iconLabel, "aria-haspopup": "dialog", "aria-expanded": "false" });
+    const paint = () => { anchor.replaceChildren(own(40, control.input.value)); };
+    const change = (value: string) => { worn = value; mark(); paint(); const next = own(48, entry?.title ?? control.input.value); headTile.replaceWith(next); headTile = next; };
+    const chooser = h("input", { type: "file", name: "icon-file", hidden: true, accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon", onchange: async () => {
+      const file = chooser.files?.[0]; chooser.value = ""; if (!file) return;
+      const value = await readPicture(file); if (disposed) return;
+      if (value) { status.replaceChildren(); change(value); } else status.replaceChildren(notice("circleAlert", t.iconUnreadable, "error"));
+    } });
+    anchor.addEventListener("click", () => {
+      if (opened(anchor)) { closePopovers(); return; }
+      const popover = openPopover(anchor, iconPanel(t, worn, { change, browse: () => { popover.close(); anchor.focus(); chooser.click(); } }), { width: 264, label: t.iconLabel });
+      popover.root.querySelector<HTMLElement>('.glyphs [tabindex="0"]')?.focus();
+    });
+    control.input.addEventListener("input", paint); paint();
+    const row = div("named"); control.box.replaceWith(row); row.append(anchor, control.box, chooser);
+  }
   const eyes = new Map<Control, HTMLButtonElement>();
   /** Shows or hides what a secret control holds, and keeps its eye button saying which. */
   function setShown(control: Control, on: boolean) {
@@ -122,6 +144,7 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
     const current: Slot = { target: spec.target, id: spec.id ?? "", name: old?.name ?? "", secret, had, touched: false, control };
     slotRef.current = current; slots.push(current);
     control.input.addEventListener("input", () => { current.touched = true; mark(); });
+    if (spec.target === "title") withIcon(control);
     return control.root;
   }
   const layout: Record<Kind, () => Child[]> = {
@@ -226,7 +249,7 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
     }));
   };
   const title = entry ? entry.title : t.newTitle(kind);
-  const head = div("head", entry ? tile(entry.title, 48) : div("tile s48 kind", icon(KIND_GLYPH[kind], 22)), div("titles", h("h1", { class: "h h20" }, title), h("span", { class: "kind" }, t.kindName(kind))));
+  const head = div("head", headTile, div("titles", h("h1", { class: "h h20" }, title), h("span", { class: "kind" }, t.kindName(kind))));
   body.append(...[...layout[kind](), ...extras()].filter((node): node is string | Node => node != null && node !== false));
   const save = button(t.save, { primary: true, type: "submit" });
   const remove = entry ? button(t.deleteEntry, { danger: true, glyph: "trash2", label: t.deleteEntry, onclick: () => hooks.remove(entry) }) : null;
@@ -258,7 +281,7 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
     }
     if (kind === "apikey") result.fields.push({ id: "apps", name: "", secret: false, value: [...sharedWith].join(",") });
     if (bad) return undefined;
-    return { id: entry?.id ?? crypto.randomUUID(), kind, title: result.title, favorite: entry?.favorite ?? false, fields: result.fields, ...kind === "doc" ? { files: files.map(file => file.id) } : {}, ...result.note !== undefined ? { note: result.note } : {}, ...result.totp !== undefined ? { totp: result.totp } : {} };
+    return { id: entry?.id ?? crypto.randomUUID(), kind, title: result.title, favorite: entry?.favorite ?? false, fields: result.fields, ...worn !== before ? { icon: worn } : {}, ...kind === "doc" ? { files: files.map(file => file.id) } : {}, ...result.note !== undefined ? { note: result.note } : {}, ...result.totp !== undefined ? { totp: result.totp } : {} };
   }
   root.addEventListener("submit", async event => {
     event.preventDefault(); if (attaching || confirming || root.hasAttribute("aria-busy")) return; const input = collect(); if (!input) return;

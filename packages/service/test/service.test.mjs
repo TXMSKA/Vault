@@ -237,6 +237,17 @@ try {
   assert.equal((await nova.entries.get(environment.id)).entry.id, environment.id); checks += 12;
   const publicEnv = structuredClone(environment); publicEnv.fields[0].secret = false; await rejects(() => nova.entries.save(publicEnv, 1), "invalid"); checks += 15;
   await horizon.entries.save(one, 1); await horizon.entries.remove(other.id, 1); assert.equal((await nebula.entries.list()).length, 6); checks += 2;
+  // An icon is a glyph and its colour or a small WebP picture. An app that does not send one keeps it, an empty one takes it away, and nothing else is accepted.
+  {
+    const picture = bytes => `image:${Buffer.concat([Buffer.from("RIFF\x10\0\0\0WEBP"), Buffer.alloc(bytes, 7)]).toString("base64")}`, worn = newEntry("apikey"); worn.title = "Synthetic icon";
+    await cli.entries.save({ ...worn, icon: "" }, 0); assert.equal(Object.hasOwn((await cli.entries.get(worn.id)).entry, "icon"), false);
+    await cli.entries.save({ ...worn, icon: "glyph:bot:#e5a06a" }, 1); assert.equal((await cli.entries.get(worn.id)).entry.icon, "glyph:bot:#e5a06a");
+    await cli.entries.save({ ...worn, title: "Synthetic icon 2" }, 2); const kept = (await cli.entries.get(worn.id)).entry; assert.deepEqual([kept.title, kept.icon], ["Synthetic icon 2", "glyph:bot:#e5a06a"]);
+    for (const icon of [picture(1), picture(2), picture(3), picture(20000)]) { const { version } = await cli.entries.get(worn.id); await cli.entries.save({ ...worn, icon }, version); assert.equal((await cli.entries.get(worn.id)).entry.icon, icon); }
+    const { version } = await cli.entries.get(worn.id);
+    for (const icon of [null, 1, "bot", "glyph:bot", "glyph:bot:red", "glyph:bot:#E5A06A", "glyph:../x:#e5a06a", "image:", "image:PHN2Zz4=", `${picture(3)}x`, picture(30000), "https://example.test/a.png"]) await rejects(() => cli.entries.save({ ...worn, icon }, version), "invalid");
+    await cli.entries.save({ ...worn, icon: "" }, version); assert.equal(Object.hasOwn((await cli.entries.get(worn.id)).entry, "icon"), false); await cli.entries.remove(worn.id, version + 1); checks += 20;
+  }
 
   stage = "document chunks";
   {

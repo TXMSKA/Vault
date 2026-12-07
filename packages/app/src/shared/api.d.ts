@@ -19,21 +19,21 @@ export type Kind = "login" | "card" | "doc" | "note" | "key" | "custom" | "env" 
 /** Who read an API key entry last, by app; never the value. */
 export type KeyUsage = { entry: string; app: string; lastRead: string };
 /** One line of the list. `detail` is a username, a website's host, a bank or a file type: never a secret. `search` is the text a search looks through. */
-export type EntrySummary = { id: string; kind: Kind; title: string; favorite: boolean; version: number; updatedAt: string; detail: string; count: number; search: string };
+export type EntrySummary = { id: string; kind: Kind; title: string; favorite: boolean; version: number; updatedAt: string; detail: string; count: number; search: string; icon: string | null };
 /** A field of an open entry. A secret field has no value here, only whether it holds one. */
 /** `short` is true for an environment value under 8 characters; the value itself never goes with it. */
 export type FieldView = { id: string; name: string; secret: boolean; filled: boolean; short: boolean; value: string | null };
 export type FileView = { id: string; name: string; type: string; size: number };
 export type EntryView = {
   id: string; kind: Kind; title: string; favorite: boolean; version: number; updatedAt: string;
-  fields: FieldView[]; note: { filled: boolean }; totp: boolean; files: FileView[];
+  fields: FieldView[]; note: { filled: boolean }; totp: boolean; files: FileView[]; icon: string | null;
 };
 /**
  * What the window saves. A secret field without `value` keeps the value it has; the main process puts it back from the entry it fetches.
- * `note` and `totp` are the same: left out, they stay as they are.
+ * `note`, `totp` and `icon` are the same: left out, they stay as they are. An empty `icon` goes back to the letter.
  */
 export type FieldInput = { id: string; name: string; secret: boolean; value?: string };
-export type EntryInput = { id: string; kind: Kind; title: string; favorite: boolean; fields: FieldInput[]; note?: string; totp?: string; files?: string[] };
+export type EntryInput = { id: string; kind: Kind; title: string; favorite: boolean; fields: FieldInput[]; note?: string; totp?: string; files?: string[]; icon?: string };
 /** Importing from another manager. Nothing here is a secret except the values of a conflict the person asked to see. */
 export type ImportSource = "auto" | "1password" | "bitwarden" | "chrome" | "edge" | "firefox" | "apple" | "keepass" | "csv";
 export type ImportMapping = { title: number; website: number; username: number; password: number; notes: number; totp: number };

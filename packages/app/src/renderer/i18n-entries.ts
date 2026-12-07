@@ -12,6 +12,7 @@ export type EntriesDictionary = {
   conflict: string; reload: string; entryGone: string; projectTaken(name: string): string; needName: string; badName(name: string): string; sameName(name: string): string; kb(size: number): string;
   // Forms
   save: string; deleteEntry: string; fieldPlaceholder(key: string): string; projectHint: string; unchangedHint: string;
+  iconLabel: string; iconImage: string; iconLetter: string; iconUnreadable: string; colourLabel: string; ownColour: string; glyphName(glyph: string): string; colourName(at: number): string;
   dropFile: string; keptEncrypted: string; downloadFile(name: string): string; removeFile(name: string): string; fileSaved: string; fileTooLarge: string;
   generate: string; makeAnother: string; lengthLabel: string; symbolsLabel: string; numbersLabel: string; uppercaseLabel: string; useGenerated: string;
   shortTitle(count: number): string; shortBody(names: string[]): string; shortMark: string; dontShowAgain: string;
@@ -46,6 +47,9 @@ const enHolder = {
   passphrase: "Optional", project: "sprout", customName: "Gate code", totp: "Optional", apikeyName: "Service name", apikey: "Paste the key",
 };
 export const enEntries: EntriesDictionary = {
+  iconLabel: "Icon", iconImage: "Image", iconLetter: "Letter", iconUnreadable: "That image cannot be used.", colourLabel: "Colour", ownColour: "Custom colour",
+  glyphName: glyph => ({ globe: "Globe", mail: "Mail", landmark: "Bank", creditCard: "Card", shoppingCart: "Shopping", gamepad2: "Games", bot: "Assistant", codeXml: "Code", server: "Server", database: "Database", cloud: "Cloud", wifi: "Wi-Fi", house: "Home", briefcase: "Work", plane: "Travel", car: "Car", music: "Music", camera: "Camera", heart: "Heart", bookOpen: "Book", keyRound: "Key", shield: "Shield", phone: "Phone", star: "Star" } as Record<string, string>)[glyph] ?? "Icon",
+  colourName: at => ["Grey", "Brass", "Red", "Orange", "Green", "Teal", "Blue", "Violet"][at] ?? "Colour",
   dropFile: "Drop a file here or choose one", keptEncrypted: "Kept encrypted inside Vault", downloadFile: name => `Save ${name}`, removeFile: name => `Remove ${name}`, fileSaved: "File saved", fileTooLarge: "The file is larger than 20 MB",
   menuApps: "Apps", menuImport: "Import", menuExport: "Export", menuSettings: "Settings", menuTips: "Show the tips again",
   inCommandLine: command => `In the command line for now: ${command}`,
@@ -97,6 +101,9 @@ const esHolder = {
   passphrase: "Opcional", project: "sprout", customName: "Código del portón", totp: "Opcional", apikeyName: "Nombre del servicio", apikey: "Pegar la clave",
 };
 export const esEntries: EntriesDictionary = {
+  iconLabel: "Ícono", iconImage: "Imagen", iconLetter: "Letra", iconUnreadable: "Esa imagen no se puede usar.", colourLabel: "Color", ownColour: "Color propio",
+  glyphName: glyph => ({ globe: "Globo", mail: "Correo", landmark: "Banco", creditCard: "Tarjeta", shoppingCart: "Compras", gamepad2: "Juegos", bot: "Asistente", codeXml: "Código", server: "Servidor", database: "Base de datos", cloud: "Nube", wifi: "Wi-Fi", house: "Casa", briefcase: "Trabajo", plane: "Viajes", car: "Auto", music: "Música", camera: "Cámara", heart: "Corazón", bookOpen: "Libro", keyRound: "Llave", shield: "Escudo", phone: "Teléfono", star: "Estrella" } as Record<string, string>)[glyph] ?? "Ícono",
+  colourName: at => ["Gris", "Latón", "Rojo", "Naranja", "Verde", "Turquesa", "Azul", "Violeta"][at] ?? "Color",
   dropFile: "Soltar un archivo aquí o elegir uno", keptEncrypted: "Se guarda cifrado dentro de Vault", downloadFile: name => `Guardar ${name}`, removeFile: name => `Quitar ${name}`, fileSaved: "Archivo guardado", fileTooLarge: "El archivo supera los 20 MB",
   menuApps: "Apps", menuImport: "Importar", menuExport: "Exportar", menuSettings: "Ajustes", menuTips: "Mostrar los consejos otra vez",
   inCommandLine: command => `Por ahora, en la línea de comandos: ${command}`,

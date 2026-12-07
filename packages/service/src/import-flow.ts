@@ -260,7 +260,7 @@ export class ImportFlow {
           for (const { existing, at } of swaps) {
             const entry = structuredClone(parsed.entries[at]), added = await attach(entry);
             if (existing.entry.files.length + added.length > 50) { result.unmapped.push(...added.map((item): ImportUnmapped => ({ name: `${entry.title}: ${item.name}`.slice(0, 200), reason: "limits" }))); added.length = 0; }
-            writes.push({ entry: { ...entry, id: existing.entry.id, recovery: existing.entry.recovery, files: [...existing.entry.files, ...added], updatedAt: now }, version: existing.version });
+            writes.push({ entry: { ...entry, id: existing.entry.id, recovery: existing.entry.recovery, ...existing.entry.icon ? { icon: existing.entry.icon } : {}, files: [...existing.entry.files, ...added], updatedAt: now }, version: existing.version });
           }
           for (const write of writes) validateEntry(write.entry);
           for (const write of writes) {

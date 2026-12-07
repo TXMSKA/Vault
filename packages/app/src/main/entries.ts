@@ -27,7 +27,7 @@ export function summarize(entry: Entry, version: number): EntrySummary {
   const text = [entry.title, ...entry.fields.filter(field => !field.secret).map(field => field.value)].join("\n").toLowerCase().slice(0, SEARCH_CAP);
   return {
     id: entry.id, kind: entry.kind, title: entry.title, favorite: entry.favorite, version, updatedAt: entry.updatedAt, detail: detailOf(entry),
-    count: entry.kind === "env" || entry.kind === "custom" ? entry.fields.length : entry.kind === "doc" ? entry.files.length : 0, search: text,
+    count: entry.kind === "env" || entry.kind === "custom" ? entry.fields.length : entry.kind === "doc" ? entry.files.length : 0, search: text, icon: entry.icon ?? null,
   };
 }
 /** An open entry as the window gets it: a secret field says whether it holds a value, and the value stays here; the note and the one-time code key are always hidden. */
@@ -35,7 +35,7 @@ export function viewOf(entry: Entry, version: number): EntryView {
   return {
     id: entry.id, kind: entry.kind, title: entry.title, favorite: entry.favorite, version, updatedAt: entry.updatedAt,
     fields: entry.fields.map(field => ({ id: field.id, name: field.name, secret: field.secret, filled: field.value.length > 0, short: entry.kind === "env" && isShortValue(field.value), value: field.secret ? null : field.value })),
-    note: { filled: entry.note.length > 0 }, totp: entry.totp.length > 0, files: entry.files.map(file => ({ id: file.id, name: file.name, type: file.type, size: file.size })),
+    note: { filled: entry.note.length > 0 }, totp: entry.totp.length > 0, files: entry.files.map(file => ({ id: file.id, name: file.name, type: file.type, size: file.size })), icon: entry.icon ?? null,
   };
 }
 /**
@@ -47,9 +47,10 @@ export function merge(old: Entry | undefined, input: EntryInput, updatedAt: stri
   const before = new Map((old?.fields ?? []).map(field => [field.id, field]));
   const fields: Field[] = input.fields.map(field => ({ id: field.id, name: field.name, secret: field.secret, value: field.value ?? before.get(field.id)?.value ?? "" }));
   if (old && old.kind !== "custom" && old.kind !== "env") for (const field of old.fields) if (!input.fields.some(item => item.id === field.id)) fields.push({ ...field });
+  const icon = input.icon ?? old?.icon;
   return {
     id: input.id, kind: input.kind, title: input.title, favorite: input.favorite, fields, note: input.note ?? old?.note ?? "", totp: input.totp ?? old?.totp ?? "",
-    recovery: old ? old.recovery.map(item => ({ ...item })) : [], files: files.map(file => ({ ...file, chunks: [...file.chunks] })), updatedAt,
+    recovery: old ? old.recovery.map(item => ({ ...item })) : [], files: files.map(file => ({ ...file, chunks: [...file.chunks] })), updatedAt, ...icon === undefined ? {} : { icon },
   };
 }
 const newest = (a: EntrySummary, b: EntrySummary) => a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.title.localeCompare(b.title) || (a.id < b.id ? -1 : 1);

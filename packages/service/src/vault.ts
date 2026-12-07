@@ -3,7 +3,7 @@ import { mkdtemp, open, readFile, rm, unlink, writeFile } from "node:fs/promises
 import type { FileHandle } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { isAbsolute, join } from "node:path";
-import { FileVaultStore, VaultMemory, createVaultUnlock, createEnvelope, encryptJson, decryptJson, encrypt, decrypt, unlock, newEntry, KINDS, id, version, chunkIds, stateInput, sealed as sealedInput, VaultError } from "vault-core";
+import { FileVaultStore, VaultMemory, createVaultUnlock, createEnvelope, encryptJson, decryptJson, encrypt, decrypt, unlock, newEntry, KINDS, id, version, chunkIds, stateInput, sealed as sealedInput, VaultError, isIcon } from "vault-core";
 import type { Entry, Sealed, VaultLogger } from "vault-core";
 import type { AppView, Backup, EntryRow, EnvImportCount, ImportCount, LoginSummary } from "../../client/src/types.ts";
 import { ServiceError, object, text } from "./errors.ts";
@@ -15,7 +15,8 @@ import { appIdPattern } from "../../client/src/paths.ts";
 import { manages, keyReader } from "./secrets.ts";
 import type { Prompts } from "./prompts.ts";
 export function validateEntry(value: unknown): Entry {
-  const v = object(value, "favorite,fields,files,id,kind,note,recovery,title,totp,updatedAt"); id(v.id);
+  const v = object(value, value && typeof value === "object" && Object.hasOwn(value, "icon") ? "favorite,fields,files,icon,id,kind,note,recovery,title,totp,updatedAt" : "favorite,fields,files,id,kind,note,recovery,title,totp,updatedAt"); id(v.id);
+  if (Object.hasOwn(v, "icon") && !isIcon(v.icon)) throw new ServiceError("invalid");
   if (!KINDS.includes(v.kind as Entry["kind"]) || typeof v.favorite !== "boolean" || !Array.isArray(v.fields) || v.fields.length > 100 || !Array.isArray(v.files) || v.files.length > 50 || !Array.isArray(v.recovery) || v.recovery.length > 100) throw new ServiceError("invalid");
   text(v.title, 500); text(v.note, 32000); text(v.totp, 8192); if (!Number.isFinite(Date.parse(text(v.updatedAt, 64)))) throw new ServiceError("invalid");
   const names = new Set<string>();
@@ -214,7 +215,8 @@ export class Vault {
     const entryId = id((input as Entry)?.id);
     const { key, ticket } = this.key(), existing = (await this.rows()).find(row => row.entry.id.toLowerCase() === entryId.toLowerCase());
     if (existing) this.allowed(app, existing.entry.kind);
-    const entry = validateEntry(input); version(expected, true); this.allowed(app, entry.kind);
+    // An app that does not know icons leaves the stored one as it is; an empty icon takes it away, so that an entry without one has no such key.
+    const { icon = existing?.entry.icon, ...rest } = input as Entry, entry = validateEntry(icon === undefined || icon === "" ? rest : { ...rest, icon }); version(expected, true); this.allowed(app, entry.kind);
     if (!existing && expected !== 0) throw new ServiceError("not_found", 404);
     if (entry.kind === "env" && (await this.rows()).some(row => row.entry.kind === "env" && row.entry.title === entry.title && row.entry.id !== entry.id)) throw new ServiceError("conflict", 409);
     const sealed = await encryptJson(key, entry, `entry:${entry.id}`); this.check(ticket);

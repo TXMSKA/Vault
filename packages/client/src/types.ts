@@ -4,6 +4,8 @@ export type Attachment = { id: string; name: string; type: string; size: number;
 export type Entry = {
   id: string; kind: Kind; title: string; favorite: boolean; fields: Field[]; note: string;
   totp: string; recovery: { value: string; used: boolean }[]; files: Attachment[]; updatedAt: string;
+  /** A glyph and its colour (`glyph:bot:#e5a06a`), or a small WebP picture (`image:` and base64). A save that leaves it out keeps the stored one; an empty one takes it away. */
+  icon?: string;
 };
 export type EntryRow = { entry: Entry; version: number };
 export type LoginSummary = { id: string; version: number; title: string; username: string; website: string };

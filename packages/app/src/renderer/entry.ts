@@ -6,7 +6,8 @@ import type { IconName } from "./icons.ts";
 import { fieldTitle, ordered } from "./kinds.ts";
 import { button, iconButton, notice } from "./parts.ts";
 import { protectSelectionCopy } from "./selection-copy.ts";
-import { codeGroups, initial } from "./text.ts";
+import { codeGroups } from "./text.ts";
+import { tile } from "./tile.ts";
 import { bridge } from "./ui.ts";
 import type { Context } from "./ui.ts";
 export type EntryHooks = {
@@ -22,8 +23,6 @@ export type EntryPane = { root: HTMLElement; dispose(): void };
 const DOTS = "•".repeat(14);
 /** How an app that may read an API key is named on the open entry. */
 const appNames: Record<string, string> = { lyra: "Lyra", hivem1nd: "ONEM1ND" };
-/** The tile of an entry: its first letter on a quiet square. */
-export const tile = (title: string, size: 32 | 48) => div(`tile s${size}`, h("span", {}, initial(title)));
 type Row = { label: string; part?: string; secret: boolean; text?: string; mono?: boolean; block?: boolean; site?: boolean; short?: boolean };
 /**
  * An open entry, as the board draws it: its head with the favourite star and Edit, its fields in one bordered group, and a line about the clipboard. A secret field
@@ -126,7 +125,7 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
   }
   if (apps) void paintApps();
   const root = div("entry",
-    div("head", tile(entry.title, 48), div("titles", h("h1", { class: "h h20 selectable" }, entry.title), h("span", { class: "kind" }, t.kindName(entry.kind))), div("headtools", star, edit)),
+    div("head", tile(entry, 48), div("titles", h("h1", { class: "h h20 selectable" }, entry.title), h("span", { class: "kind" }, t.kindName(entry.kind))), div("headtools", star, edit)),
     rows.length ? div("group", ...rows) : null,
     apps,
     div("clip", icon("clock", 14), h("span", {}, t.clipboardNote)));

@@ -23,7 +23,8 @@ export function openPopover(anchor: HTMLElement, content: HTMLElement, options: 
   let closed = false;
   const outside = (event: Event) => { if (!root.contains(event.target as Node) && !anchor.contains(event.target as Node)) close(); };
   const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); anchor.focus(); } };
-  const away = () => close();
+  // The colour picker is a window of its own: while it is open, its field keeps the focus and the popover stays.
+  const away = (event: Event) => { if (event.type === "blur" && root.contains(document.activeElement) && document.activeElement instanceof HTMLInputElement && document.activeElement.type === "color") return; close(); };
   function close() {
     if (closed) return; closed = true;
     document.removeEventListener("pointerdown", outside, true); document.removeEventListener("keydown", escape, true); window.removeEventListener("blur", away); window.removeEventListener("resize", away);
