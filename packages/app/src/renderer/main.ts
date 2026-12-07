@@ -47,7 +47,7 @@ function render() {
   const t = dictionary(state.language), context: Context = { state, t };
   document.documentElement.lang = state.language; document.documentElement.dataset.theme = state.theme; document.documentElement.toggleAttribute("data-request", state.requestWindow);
   // Lock and the menu belong to an open vault, not to setup and not to the locked screens.
-  const open = state.phase === "ready" && state.created && state.unlocked && !flow.setup && !state.requestWindow, barKey = `${state.language}|${open}|${state.maximized}|${state.requestWindow}`;
+  const open = state.phase === "ready" && state.created && state.unlocked && !flow.setup && !state.requestWindow, barKey = `${state.language}|${open}|${state.maximized}|${state.requestWindow}|${state.update}`;
   if (barKey !== shown.bar) { shown.bar = barKey; bar.replaceChildren(titleBar(context, open)); }
   const next = pick(context), screenKey = `${state.language}|${next.id}`;
   if (screenKey !== shown.screen) {

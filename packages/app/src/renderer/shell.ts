@@ -20,7 +20,7 @@ function mainMenu({ t }: Context): MenuItem[] {
     { label: t.menuTips, glyph: "lightbulb", run: () => { if (session.page !== "list") { session.page = "list"; session.tips = 1; view.redraw(); } else view.tips(); } },
   ];
 }
-/** The title bar: the app mark and name, Lock and the menu while the vault is open (not at setup, and not while locked), then minimise, maximise and close. */
+/** The title bar: the app mark and name, the update mark while a downloaded update waits, Lock and the menu while the vault is open (not at setup, and not while locked), then minimise, maximise and close. */
 export function titleBar(context: Context, open: boolean): HTMLElement {
   const { state, t } = context;
   const control = (glyph: IconName, size: number, label: string, action: () => Promise<void>, className = "") => h("button", { class: `wc ${className}`, type: "button", "aria-label": label, title: label, onclick: () => { void action(); } }, icon(glyph, size));
@@ -28,9 +28,10 @@ export function titleBar(context: Context, open: boolean): HTMLElement {
   menuButton.addEventListener("click", () => { if (opened(menuButton)) { closePopovers(); return; } openMenu(menuButton, mainMenu(context), { width: 320, align: "right", label: t.menu }); });
   return h("header", { class: "titlebar" },
     appIcon(20), h("span", { class: "name" }, "Vault"), div("fill"),
-    open && div("tools",
-      h("button", { class: "tool", type: "button", "aria-label": t.lockNow, title: t.lockNow, onclick: () => { void bridge.lock(); } }, icon("lock", 14), h("span", {}, t.lock)),
-      menuButton),
+    (open || state.update) && div("tools",
+      state.update && h("button", { class: "tool icon-only update", type: "button", "aria-label": t.updateReady, title: t.updateReady, onclick: () => { void bridge.installUpdate(); } }, icon("refreshCw", 16)),
+      open && h("button", { class: "tool icon-only", type: "button", "aria-label": t.lockNow, title: t.lockNow, onclick: () => { void bridge.lock(); } }, icon("lock", 16)),
+      open && menuButton),
     div("controls", control("minus", 14, t.minimize, bridge.minimize), !state.requestWindow && control("square", 12, state.maximized ? t.restore : t.maximize, bridge.toggleMaximize), control("x", 14, t.close, bridge.close, "close")));
 }
 

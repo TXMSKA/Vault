@@ -44,13 +44,14 @@ const realTimers: Timers = {
 /**
  * Checks 10 seconds after `start` and every 6 hours after that. A downloaded update is offered once per version in a run: the person installs it
  * now (Vault quits, installs silently and opens again) or later, and later means the question comes back at the next start, when the check finds the
- * same update already downloaded. Nothing installs without the answer.
+ * same update already downloaded. Nothing installs without the answer. While a downloaded update waits, `ready` answers true (the title bar shows it) and
+ * `offerAgain` asks the same question again whenever the person wants.
  */
-export function createUpdates(options: { updater(): Promise<UpdaterPort>; packaged: boolean; disabled?: boolean; language(): Language; ask(text: UpdateText): Promise<"install" | "later">; timers?: Timers }) {
+export function createUpdates(options: { updater(): Promise<UpdaterPort>; packaged: boolean; disabled?: boolean; language(): Language; ask(text: UpdateText): Promise<"install" | "later">; changed?(): void; timers?: Timers }) {
   const timers = options.timers ?? realTimers, offered = new Set<string>();
-  let started = false, stopped = false, asking = false, first: unknown, repeat: unknown, updater: UpdaterPort | undefined;
-  async function offer(version: string) {
-    if (!updater || asking || offered.has(version)) return;
+  let started = false, stopped = false, asking = false, first: unknown, repeat: unknown, updater: UpdaterPort | undefined, waiting: string | undefined;
+  async function offer(version: string, again = false) {
+    if (!updater || asking || (!again && offered.has(version))) return;
     asking = true; offered.add(version);
     try { if (await options.ask(updateText(options.language(), version)) === "install") updater.quitAndInstall(true, true); }
     catch { /* a dialog that cannot show leaves the update downloaded for the next start */ }
@@ -66,11 +67,15 @@ export function createUpdates(options: { updater(): Promise<UpdaterPort>; packag
       started = true;
       try { updater = await options.updater(); configureUpdater(updater); } catch { started = false; updater = undefined; return false; }
       if (stopped) return false;
-      updater.on("update-downloaded", info => { void offer(String(info?.version ?? "")); });
+      updater.on("update-downloaded", info => { const version = String(info?.version ?? ""); if (waiting !== version) { waiting = version; options.changed?.(); } void offer(version); });
       updater.on("error", () => undefined);
       first = timers.after(() => { first = undefined; check(); repeat = timers.every(check, CHECK_EVERY_MS); }, FIRST_CHECK_MS);
       return true;
     },
+    /** Whether a downloaded update waits for the person's answer. */
+    ready: () => !stopped && waiting !== undefined,
+    /** Asks about the downloaded update again; nothing when none waits or the question is already open. */
+    offerAgain: async () => { if (!stopped && waiting !== undefined) await offer(waiting, true); },
     stop() { stopped = true; if (first !== undefined) timers.clear(first); if (repeat !== undefined) timers.clear(repeat); first = repeat = undefined; },
   };
 }

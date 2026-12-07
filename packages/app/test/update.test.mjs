@@ -91,6 +91,27 @@ check.equal(FIRST_CHECK_MS, 10000); check.equal(CHECK_EVERY_MS, 6 * 60 * 60 * 10
   updater.handlers["update-downloaded"](undefined); await settle(); // an event without a version is asked about without one
   check.equal(asked.length, 2); check.doesNotMatch(asked[1].message, /undefined/);
 }
+// ---- a downloaded update stays marked in the title bar, and its mark asks the question again ------------------------------------------------------------
+{
+  let changes = 0;
+  const { updater, asked, updates, say } = open({ changed: () => { changes++; } });
+  check.equal(updates.ready(), false); await updates.offerAgain(); check.equal(asked.length, 0); // nothing waits: nothing is asked
+  await updates.start(); check.equal(updates.ready(), false);
+  say("later"); updater.handlers["update-downloaded"]({ version: "1.0.1-beta.1" }); await settle();
+  check.equal(updates.ready(), true); check.equal(changes, 1); check.equal(asked.length, 1); check.deepEqual(updater.installs, []);
+  updater.handlers["update-downloaded"]({ version: "1.0.1-beta.1" }); await settle(); check.equal(changes, 1); check.equal(asked.length, 1); // the same version changes nothing
+  await updates.offerAgain(); check.equal(asked.length, 2); check.equal(asked[1].message, "A new version of Vault is ready: 1.0.1 beta (build 1)"); check.deepEqual(updater.installs, []); check.equal(updates.ready(), true);
+  say("install"); await updates.offerAgain(); check.equal(asked.length, 3); check.deepEqual(updater.installs, [[true, true]]);
+  updater.handlers["update-downloaded"]({ version: "1.0.1-beta.2" }); await settle(); check.equal(changes, 2); // a newer download is marked too
+  updates.stop(); check.equal(updates.ready(), false); await updates.offerAgain(); check.equal(asked.length, 4);
+}
+{
+  // The mark does not open a second question over one already open.
+  let release; const gate = new Promise(done => { release = done; });
+  const { updater, asked, updates } = open({ ask: async text => { asked.push(text); await gate; return "later"; } });
+  await updates.start(); updater.handlers["update-downloaded"]({ version: "1.0.1-beta.1" }); await settle();
+  void updates.offerAgain(); await settle(); check.equal(asked.length, 1); release(); await settle();
+}
 
 // ---- the question: impersonal, in both languages, with the version only when it is a version -------------------------------------------------------------
 const english = updateText("en", "0.2.0"), spanish = updateText("es", "0.2.0");
@@ -101,7 +122,7 @@ check.equal(updateText("en", "1.2.3-rc.1").message, "A new version of Vault is r
 // ---- the version as the person reads it: 1.0.0 beta (build N); the package files carry 1.0.0-beta.N so that each build is newer than the one before ------
 check.equal(updateText("en", "1.0.0-beta").message, "A new version of Vault is ready: 1.0.0 beta"); check.equal(updateText("es", "1.0.0-beta").message, "Hay una versión nueva de Vault: 1.0.0 beta");
 check.equal(updateText("en", "1.0.0-beta.2").message, "A new version of Vault is ready: 1.0.0 beta (build 2)"); check.equal(updateText("es", "1.0.0-beta.12").message, "Hay una versión nueva de Vault: 1.0.0 beta (build 12)");
-check.equal(versionLabel("1.0.0-beta.1"), "1.0.0 beta (build 1)"); check.equal(versionLabel("1.0.0"), "1.0.0"); check.equal(versionLabel("1.0.0-beta"), "1.0.0 beta"); check.equal(versionLabel("1.0.0-beta.0"), "1.0.0-beta.0");
+check.equal(versionLabel("1.0.0-beta.1"), "1.0.0 beta (build 1)"); check.equal(versionLabel("1.0.1-beta.1"), "1.0.1 beta (build 1)"); check.equal(versionLabel("1.0.0"), "1.0.0"); check.equal(versionLabel("1.0.0-beta"), "1.0.0 beta"); check.equal(versionLabel("1.0.0-beta.0"), "1.0.0-beta.0");
 check.equal(versionLabel("1.0.0-beta.x"), "1.0.0-beta.x"); check.equal(versionLabel("garbage"), ""); check.equal(versionLabel(undefined), ""); check.equal(versionLabel("1.0.0-beta.1\n"), "");
 {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")), root = JSON.parse(await readFile(new URL("../../../package.json", import.meta.url), "utf8"));
@@ -125,6 +146,8 @@ check.equal(versionLabel("1.0.0-beta.x"), "1.0.0-beta.x"); check.equal(versionLa
   check.deepEqual(await found("0.2.1", ["v1.0.0-beta.1", "v0.2.1"], "v0.2.1"), { version: "1.0.0-beta.1", newer: true }); // 0.2.x to 1.0.0 beta
   check.deepEqual(await found("1.0.0-beta.1", ["v1.0.0-beta.2", "v1.0.0-beta.1", "v0.2.1"], "v0.2.1"), { version: "1.0.0-beta.2", newer: true }); // build 1 to build 2
   check.deepEqual(await found("1.0.0-beta.2", ["v1.0.0", "v1.0.0-beta.2", "v1.0.0-beta.1"], "v1.0.0"), { version: "1.0.0", newer: true }); // 1.0.0 beta to 1.0.0
+  check.deepEqual(await found("1.0.0-beta.1", ["v1.0.1-beta.1", "v1.0.0-beta.1", "v0.2.1"], "v1.0.1-beta.1"), { version: "1.0.1-beta.1", newer: true }); // 1.0.0 beta to 1.0.1 beta
+  check.deepEqual(await found("1.0.1-beta.1", ["v1.0.1-beta.1", "v1.0.0-beta.1"], "v1.0.1-beta.1"), { version: "1.0.1-beta.1", newer: false });
   check.deepEqual(await found("1.0.0-beta.2", ["v1.0.0-beta.2", "v1.0.0-beta.1"], "v1.0.0-beta.2"), { version: "1.0.0-beta.2", newer: false }); // nothing newer: nothing offered
   check.deepEqual(await found("1.0.0", ["v1.0.0", "v1.0.0-beta.2"], "v1.0.0"), { version: "1.0.0", newer: false }); // 1.0.0 never goes back to a beta
   check.equal((await found("1.0.0", ["v1.0.0-beta.9", "v1.0.0"], "v1.0.0")).newer, false);
@@ -143,3 +166,4 @@ check.match(config, /^appId: com\.txmska\.vault$/m); check.match(app, /setAppUse
 for (const line of ["oneClick: false", "perMachine: false", "allowElevation: false", "createDesktopShortcut: false", "createStartMenuShortcut: true", "menuCategory: Cosmic", "deleteAppDataOnUninstall: false", "artifactName: Vault-Setup-x64.exe", "asar: true", "productName: Vault"]) check.match(config, new RegExp(`^\\s*${line}\\r?$`, "m"), line);
 check.doesNotMatch(main, /noUpdates/); check.match(main, /start\(\)\.catch/); // production never turns the update check off
 check.doesNotMatch(app, /noUpdates: true|noUpdates = true/); // the app itself sets it nowhere
+check.doesNotMatch(main, /updater/); // nor does production stand anything in for electron-updater

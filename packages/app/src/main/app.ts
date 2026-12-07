@@ -28,7 +28,7 @@ import { BACKGROUND, resolveLanguage, THEME } from "./theme.ts";
 import { createShortNotice, hasShortEnvironmentValue } from "./short-notice.ts";
 import { createTour } from "./tour.ts";
 import { createUpdates } from "./update.ts";
-import type { UpdaterPort } from "./update.ts";
+import type { UpdateText, UpdaterPort } from "./update.ts";
 import { entersRequestMode, requestSize } from "./request-window.ts";
 import { fitSize, loadWindowSize } from "./window-size.ts";
 import { createWindow, enterRequestShape, leaveRequestShape, resizeRequest, secureSession } from "./window.ts";
@@ -58,6 +58,8 @@ export type Platform = {
   clipboard: ClipboardPort;
   /** Opens a website in the person's browser. */
   openUrl(url: string): Promise<void>;
+  /** Asks whether to install a downloaded update now or later. */
+  askUpdate(window: BrowserWindow, text: UpdateText): Promise<"install" | "later">;
 };
 export const systemPlatform: Platform = {
   async saveFile(window) {
@@ -88,13 +90,19 @@ export const systemPlatform: Platform = {
     ? windowsClipboard(formats => clipboard.write([new ClipboardItem(formats)]), clearWindowsClipboard)
     : { readText: () => clipboard.readText(), writeText: text => clipboard.writeText(text), clear: () => clipboard.clear() },
   openUrl: url => shell.openExternal(url),
+  async askUpdate(window, text) {
+    const options = { type: "info" as const, title: "Vault", message: text.message, detail: text.detail, buttons: [text.install, text.later], defaultId: 0, cancelId: 1, noLink: true };
+    const answer = window.isDestroyed() || !window.isVisible() ? await dialog.showMessageBox(options) : await dialog.showMessageBox(window, options);
+    return answer.response === 0 ? "install" : "later";
+  },
   print: contents => new Promise(done => contents.print({ silent: false, printBackground: true, pageSize: "A4", margins: { marginType: "none" } }, (printed, reason) => done(printed ? { ok: true } : { ok: false, code: /cancel/i.test(reason) ? "cancelled" : "print_failed" }))),
 };
 /**
  * `clipboardMs` is for tests only, so that the 30 seconds a copied value stays on the clipboard need not be waited out; the app itself never sets it.
  * `noUpdates` is for tests only too: it keeps the update check off (it is off in a development checkout anyway); the app itself never sets it.
+ * `updater` is for tests only as well: it stands in for electron-updater and makes the check run as in an installed copy; the app itself never sets it.
  */
-export type StartOptions = { argv?: string[]; env?: NodeJS.ProcessEnv; platform?: Partial<Platform>; clipboardMs?: number; noUpdates?: boolean };
+export type StartOptions = { argv?: string[]; env?: NodeJS.ProcessEnv; platform?: Partial<Platform>; clipboardMs?: number; noUpdates?: boolean; updater?: () => Promise<UpdaterPort> };
 export type Running = { window: BrowserWindow; link: Link; compose(): AppState; stop(): Promise<void> };
 /**
  * Does what Electron needs before it is ready: one instance per vault home, the sandbox for every page, the scheme the page is served on.
@@ -108,11 +116,11 @@ export function prepare(options: StartOptions = {}): (() => Promise<Running>) | 
   if (!app.requestSingleInstanceLock()) { app.quit(); return undefined; }
   app.enableSandbox();
   protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
-  return () => run(args.prompts, home, platform, options.clipboardMs, options.noUpdates === true, options.env ?? process.env);
+  return () => run(args.prompts, home, platform, options.clipboardMs, options.noUpdates === true, options.env ?? process.env, options.updater);
 }
 /** Prepares, then opens the window once Electron is ready. */
 export async function start(options: StartOptions = {}): Promise<Running | undefined> { return prepare(options)?.(); }
-async function run(promptsOnly: boolean, home: string, platform: Platform, clipboardMs: number | undefined, noUpdates: boolean, env: NodeJS.ProcessEnv): Promise<Running> {
+async function run(promptsOnly: boolean, home: string, platform: Platform, clipboardMs: number | undefined, noUpdates: boolean, env: NodeJS.ProcessEnv, testUpdater?: () => Promise<UpdaterPort>): Promise<Running> {
   await app.whenReady();
   app.setAppUserModelId("com.txmska.vault"); Menu.setApplicationMenu(null);
   const here = dirname(fileURLToPath(import.meta.url)), root = join(here, "..", "renderer"), icon = join(here, "..", "..", "..", "..", "assets", "icon", "vault-icon-512.png");
@@ -135,14 +143,11 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   const idle = promptsOnly ? quitWhenIdle({ pending: () => link.snapshot().pending, quit: () => app.quit() }) : undefined;
   // Updates are checked once the window has been shown, so a start only for prompts never asks about an update nobody opened Vault for.
   const updates = createUpdates({
-    updater: async () => (await import("electron-updater")).default.autoUpdater as unknown as UpdaterPort,
-    packaged: app.isPackaged, disabled: noUpdates,
+    updater: testUpdater ?? (async () => (await import("electron-updater")).default.autoUpdater as unknown as UpdaterPort),
+    packaged: app.isPackaged || testUpdater !== undefined, disabled: noUpdates,
     language: () => resolveLanguage(link.snapshot().settings.language, app.getLocale()),
-    ask: async text => {
-      const options = { type: "info" as const, title: "Vault", message: text.message, detail: text.detail, buttons: [text.install, text.later], defaultId: 0, cancelId: 1, noLink: true };
-      const answer = window.isDestroyed() || !window.isVisible() ? await dialog.showMessageBox(options) : await dialog.showMessageBox(window, options);
-      return answer.response === 0 ? "install" : "later";
-    },
+    ask: text => platform.askUpdate(window, text),
+    changed: () => { push(); },
   });
   const reveal = () => {
     if (window.isDestroyed()) return; if (window.isMinimized()) window.restore();
@@ -161,7 +166,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     return {
       phase: snapshot.phase, problem: snapshot.problem, created: snapshot.created, unlocked: snapshot.unlocked, hello: snapshot.hello, helloAvailable: snapshot.helloAvailable, settings: snapshot.settings,
       tour: tour.pending(), listWidth: listWidth.get(), doubleClickMs, closing, prompt: snapshot.prompt, waiting: snapshot.pending, requestWindow, shortNotice: shortNotice.shows(),
-      language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: THEME, computer: hostname(), version: versionText, maximized: window.isMaximized(),
+      language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: THEME, computer: hostname(), version: versionText, maximized: window.isMaximized(), update: updates.ready(),
     };
   };
   const push = () => {
@@ -331,6 +336,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     interact: () => { idle?.interact(); },
     retry: () => { link.retry(); },
     minimize: () => { window.minimize(); },
+    installUpdate: () => updates.offerAgain(),
     toggleMaximize: () => { if (window.isMaximized()) window.unmaximize(); else window.maximize(); },
     close: () => { window.close(); },
   };

@@ -69,6 +69,8 @@ export type AppState = {
   /** The version of the app as the person reads it, such as "1.0.0 beta (build 1)"; empty when it cannot be read. */
   version: string;
   maximized: boolean;
+  /** A downloaded update waits for the person's answer; the title bar shows it. */
+  update: boolean;
   /** The preferred list width in pixels before fitting it to the current window. */
   listWidth: number;
   doubleClickMs: number;
@@ -181,5 +183,7 @@ export interface VaultBridge {
   retry(): Promise<void>;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
+  /** Asks again whether to install the downloaded update. */
+  installUpdate(): Promise<void>;
   close(): Promise<void>;
 }

@@ -105,12 +105,16 @@ const board = { text: "", writes: 0, clears: 0 }, opened = [], CLIPBOARD_MS = 12
 // Started the way the service starts it when a prompt waits and nobody is there.
 // The service lets one app make 240 calls a minute; the opening minute of this run sits at that limit (the app polls on its own too), so the reveal section waits for the next minute.
 const launchedAt = Date.now();
-const launch = prepare({ env: process.env, argv: ["--prompts"], clipboardMs: CLIPBOARD_MS, noUpdates: true, platform: {
+// The updater is in memory too: nothing is checked or downloaded; the run says when an update has been downloaded, and records what was asked and installed.
+const updateEvents = {}, updateAsks = [], updateInstalls = [];
+const fakeUpdater = { autoDownload: false, autoInstallOnAppQuit: true, allowPrerelease: false, allowDowngrade: true, setFeedURL() {}, on(event, listener) { updateEvents[event] = listener; }, async checkForUpdates() {}, quitAndInstall(...args) { updateInstalls.push(args); } };
+const launch = prepare({ env: process.env, argv: ["--prompts"], clipboardMs: CLIPBOARD_MS, updater: async () => fakeUpdater, platform: {
   saveFile: async () => saved.kit, openFile: async () => saved.backup, chooseFolder: async () => saved.folder,
   chooseAttachment: async () => saved.attachment, saveAttachment: async () => saved.download, chooseImport: async () => saved.importFile,
   print: async () => { saved.printed++; return { ok: true }; },
   clipboard: { readText: async () => board.text, writeText: async text => { board.text = text; board.writes++; }, clear: () => { board.text = ""; board.clears++; } },
   openUrl: async url => { opened.push(url); },
+  askUpdate: async (_window, text) => { updateAsks.push(text); return "later"; },
 } });
 if (!launch) { console.error("Another Vault app already runs on this home."); app.exit(1); }
 
@@ -1132,7 +1136,7 @@ async function main() {
   { const { screen } = require("electron"), displays = screen.getAllDisplays(); plain("the display the window is on", displays.length > 1 && screen.getDisplayMatching(win.getBounds()).id === screen.getPrimaryDisplay().id, false); }
   check.equal(wc.getURL(), "app://vault/"); check.equal(win.getTitle(), "Vault");
   check.deepEqual(await evaluate("[typeof require, typeof process, typeof module, typeof Buffer, typeof ipcRenderer, typeof window.electron]"), ["undefined", "undefined", "undefined", "undefined", "undefined", "undefined"]);
-  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["allowImport", "allowImportWithHello", "approveRun", "approveRunWithHello", "cancelClose", "chooseBackup", "close", "confirmClose", "create", "disableHello", "dismissPrompt", "dismissTour", "enableHello", "entries", "entryAttach", "entryAttachDropped", "entryCode", "entryCopy", "entryCopyCode", "entryCopySelection", "entryDiscard", "entryDownload", "entryFavorite", "entryOpen", "entryOpenSite", "entryRemove", "entryReveal", "entrySave", "entryUndo", "finishSetup", "fitRequest", "importCancel", "importChoose", "importCommit", "importDetail", "importDropped", "importPreview", "interact", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "lock", "minimize", "onState", "openVault", "printRecoverySheet", "recover", "restoreBackup", "retry", "saveRecoverySheet", "saveSettings", "setListWidth", "state", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "syncCancel", "syncChooseFolder", "syncJoin", "syncLeave", "syncMove", "syncNow", "syncSetup", "syncSignIn", "syncSignOut", "syncStatus", "syncWait", "toggleMaximize", "unlock", "unlockWithHello"]);
+  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["allowImport", "allowImportWithHello", "approveRun", "approveRunWithHello", "cancelClose", "chooseBackup", "close", "confirmClose", "create", "disableHello", "dismissPrompt", "dismissTour", "enableHello", "entries", "entryAttach", "entryAttachDropped", "entryCode", "entryCopy", "entryCopyCode", "entryCopySelection", "entryDiscard", "entryDownload", "entryFavorite", "entryOpen", "entryOpenSite", "entryRemove", "entryReveal", "entrySave", "entryUndo", "finishSetup", "fitRequest", "importCancel", "importChoose", "importCommit", "importDetail", "importDropped", "importPreview", "installUpdate", "interact", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "lock", "minimize", "onState", "openVault", "printRecoverySheet", "recover", "restoreBackup", "retry", "saveRecoverySheet", "saveSettings", "setListWidth", "state", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "syncCancel", "syncChooseFolder", "syncJoin", "syncLeave", "syncMove", "syncNow", "syncSetup", "syncSignIn", "syncSignOut", "syncStatus", "syncWait", "toggleMaximize", "unlock", "unlockWithHello"]);
   check.equal(await evaluate("Object.isFrozen(window.vault)"), true);
   check.equal(await evaluate("(() => { try { window.vault.create = () => 0; } catch {} return typeof window.vault.create; })()"), "function");
   check.equal(await evaluate("typeof window.vault.invoke"), "undefined");
@@ -1849,6 +1853,23 @@ async function main() {
   await setting({ language: "en" }); await showing("Lock after idle");
   await click("Back to the list"); await listShown(); await showing("Choose an entry to see it.");
   await wait(CLIPBOARD_MS + 300);
+
+  say("Lock is an icon alone; a downloaded update is marked left of it, and the mark asks again");
+  const titleTools = () => evaluate("[...document.querySelectorAll('.titlebar .tools button')].map(node => [node.getAttribute('aria-label'), node.textContent, !!node.querySelector('svg')])");
+  plain("the title bar without an update", await titleTools(), [["Lock Vault now", "", true], ["Menu", "", true]]);
+  check.equal(updateAsks.length, 0);
+  await poll("the updater started", () => typeof updateEvents["update-downloaded"] === "function");
+  updateEvents["update-downloaded"]({ version: "1.0.1-beta.2" });
+  await poll("the update mark", () => exists(".titlebar .tools .update"));
+  plain("the title bar with an update", await titleTools(), [["Update available", "", true], ["Lock Vault now", "", true], ["Menu", "", true]]);
+  await poll("the first question", () => updateAsks.length === 1); check.equal(updateAsks[0].message, "A new version of Vault is ready: 1.0.1 beta (build 2)");
+  await capture("update-mark-en");
+  await setting({ language: "es" });
+  plain("the title bar with an update, in Spanish", await titleTools(), [["Actualización disponible", "", true], ["Bloquear Vault ahora", "", true], ["Menú", "", true]]);
+  await capture("update-mark-es");
+  await setting({ language: "en" });
+  await click("Update available"); await poll("the question asked again", () => updateAsks.length === 2);
+  check.deepEqual(updateInstalls, []); check.equal(await exists(".titlebar .tools .update"), true); // later: nothing installs and the mark stays
 
   say("the window controls ask the window, and the page raised no errors");
   controls.length = 0; await click("Minimize"); await click("Maximize"); await click("Close"); await poll("the window calls", async () => controls.join() === "minimize,maximize,close");

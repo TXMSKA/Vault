@@ -8,7 +8,7 @@ import type { SyncDictionary } from "./i18n-sync.ts";
 // The list, the entries, the settings and the tips have theirs in i18n-entries.ts.
 export type Dictionary = EntriesDictionary & SyncDictionary & ImportDictionary & {
   // The title bar
-  lock: string; lockNow: string; menu: string; minimize: string; maximize: string; restore: string; close: string;
+  lock: string; lockNow: string; updateReady: string; menu: string; minimize: string; maximize: string; restore: string; close: string;
   // Shared
   back: string; cancel: string; reveal: string; hide: string; masterPassword: string; repeatIt: string; passwordRange: string; passwordShort: string; passwordMismatch: string;
   unavailable: string; busy: string; limited: string;
@@ -38,7 +38,7 @@ export type Dictionary = EntriesDictionary & SyncDictionary & ImportDictionary &
 const count = (n: number, one: string, many: string) => n === 1 ? one : many;
 export const en: Dictionary = {
   ...enEntries, ...enSync, ...enImport,
-  lock: "Lock", lockNow: "Lock Vault now", menu: "Menu", minimize: "Minimize", maximize: "Maximize", restore: "Restore", close: "Close",
+  lock: "Lock", lockNow: "Lock Vault now", updateReady: "Update available", menu: "Menu", minimize: "Minimize", maximize: "Maximize", restore: "Restore", close: "Close",
   back: "Back", cancel: "Cancel", reveal: "Reveal", hide: "Hide", masterPassword: "Master password", repeatIt: "Repeat it", passwordRange: "15 to 128 characters.", passwordShort: "Use 15 to 128 characters.", passwordMismatch: "The two passwords are not the same.",
   unavailable: "Vault could not be reached. Try again.", busy: "Vault is busy. Try again in a moment.", limited: "Too many attempts. Wait a moment and try again.",
   welcomeTitle: "Welcome to Vault", welcomeBody: "Vault keeps your passwords encrypted on this computer and shares them only with the Cosmic apps you allow.",
@@ -69,7 +69,7 @@ export const en: Dictionary = {
 };
 export const es: Dictionary = {
   ...esEntries, ...esSync, ...esImport,
-  lock: "Bloquear", lockNow: "Bloquear Vault ahora", menu: "Menú", minimize: "Minimizar", maximize: "Maximizar", restore: "Restaurar", close: "Cerrar",
+  lock: "Bloquear", lockNow: "Bloquear Vault ahora", updateReady: "Actualización disponible", menu: "Menú", minimize: "Minimizar", maximize: "Maximizar", restore: "Restaurar", close: "Cerrar",
   back: "Atrás", cancel: "Cancelar", reveal: "Mostrar", hide: "Ocultar", masterPassword: "Contraseña maestra", repeatIt: "Repetirla", passwordRange: "De 15 a 128 caracteres.", passwordShort: "Debe tener de 15 a 128 caracteres.", passwordMismatch: "Las dos contraseñas no coinciden.",
   unavailable: "No se pudo conectar con Vault. Volver a intentar.", busy: "Vault está ocupado. Volver a intentar en un momento.", limited: "Demasiados intentos. Esperar un momento y volver a intentar.",
   welcomeTitle: "Bienvenido a Vault", welcomeBody: "Vault guarda las contraseñas cifradas en este dispositivo y las comparte solo con las apps de Cosmic autorizadas.",

@@ -81,6 +81,7 @@ const bridge = {
   retry: () => call("retry"),
   minimize: () => call("minimize"),
   toggleMaximize: () => call("toggleMaximize"),
+  installUpdate: () => call("installUpdate"),
   close: () => call("close"),
 } satisfies VaultBridge;
 contextBridge.exposeInMainWorld("vault", Object.freeze(bridge));

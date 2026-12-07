@@ -7,7 +7,7 @@ export const CHANNEL = (call: string) => `vault:${call}`;
 /** The one channel the main process pushes state on. */
 export const STATE_CHANNEL = "vault:changed";
 /** What a call answers when it is refused: calls that return a result say so, the others say nothing. */
-const SILENT = new Set<Call>(["state", "interact", "retry", "minimize", "toggleMaximize", "close", "cancelClose", "confirmClose"]);
+const SILENT = new Set<Call>(["state", "interact", "retry", "minimize", "toggleMaximize", "installUpdate", "close", "cancelClose", "confirmClose"]);
 export type Handlers = { [C in Call]: (payload: Payload<C>) => unknown };
 /**
  * One handler per call the bridge offers, and no other channel. A call is answered only when it comes from this window's own page
