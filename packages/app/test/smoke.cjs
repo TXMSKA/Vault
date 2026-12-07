@@ -316,6 +316,8 @@ const passes = async (name, language) => {
   const stops = [];
   for (let press = 0; press < labels.length + 3; press++) {
     for (const type of ["keyDown", "keyUp"]) page().sendInputEvent({ type, keyCode: "Tab" }); await frame();
+    // Going round from the last control to the first passes through the browser itself, which takes longer on a busy machine.
+    for (let more = 0; more < 10 && await evaluate("!document.activeElement || document.activeElement === document.body"); more++) await wait(30);
     stops.push(await evaluate(`(() => {
       const { known, look, rest } = window.__pass, parts = ${LAYER}, node = document.activeElement; if (!node || node === document.body) return null;
       // The ring is drawn on the control, the box beside it or the field around it, and the whole of it has to be inside the window, outline and offset included.
@@ -1888,7 +1890,7 @@ async function main() {
   say("the window controls ask the window, and the page raised no errors");
   controls.length = 0; await click("Minimize"); await click("Maximize"); await click("Close"); await poll("the window calls", async () => controls.join() === "minimize,maximize,close");
   const ignorable = /Failed to load resource|ERR_BLOCKED_BY_CLIENT/;
-  check.deepEqual(problems.filter(message => !ignorable.test(message)), []);
+  plain("errors and warnings of the page", problems.filter(message => !ignorable.test(message)), []);
 
   say("quitting leaves the service, and keeps the size the person gave the window for the next start");
   running.window.setSize(800, 600); await wait(700);
