@@ -73,7 +73,6 @@ export type AppState = {
   update: boolean;
   /** The preferred list width in pixels before fitting it to the current window. */
   listWidth: number;
-  doubleClickMs: number;
   /** The first-open tips were never dismissed. */
   tour: boolean;
   /** Closing the window was asked while the recovery key is on screen and not yet saved or printed; the window asks first. */

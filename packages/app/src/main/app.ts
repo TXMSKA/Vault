@@ -158,14 +158,11 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   // The request window: a start for requests that nobody opened shows only the request card, and closes once the last request is answered or expired.
   let requestWindow = false, openedByHand = false, requestShown = false, requestHeight = 0, deferredArrival = false, requestTimer: NodeJS.Timeout | undefined;
   const workArea = () => screen.getDisplayMatching(window.getBounds()).workArea;
-  // Before the Windows setting is available, wait out the maximum Windows double-click interval.
-  const maxWindowsDoubleClickMs = 5000;
-  let doubleClickMs = process.platform === "win32" ? maxWindowsDoubleClickMs : 500;
   const compose = (): AppState => {
     const snapshot = link.snapshot();
     return {
       phase: snapshot.phase, problem: snapshot.problem, created: snapshot.created, unlocked: snapshot.unlocked, hello: snapshot.hello, helloAvailable: snapshot.helloAvailable, settings: snapshot.settings,
-      tour: tour.pending(), listWidth: listWidth.get(), doubleClickMs, closing, prompt: snapshot.prompt, waiting: snapshot.pending, requestWindow, shortNotice: shortNotice.shows(),
+      tour: tour.pending(), listWidth: listWidth.get(), closing, prompt: snapshot.prompt, waiting: snapshot.pending, requestWindow, shortNotice: shortNotice.shows(),
       language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: THEME, computer: hostname(), version: versionText, maximized: window.isMaximized(), update: updates.ready(),
     };
   };
@@ -174,19 +171,6 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     const state = compose(), key = JSON.stringify(state);
     if (key !== sent) { sent = key; if (!window.webContents.isLoading()) window.webContents.send(STATE_CHANNEL, state); }
   };
-  let readingMouseSettings = false;
-  const refreshMouseSettings = () => {
-    if (process.platform !== "win32" || readingMouseSettings) return;
-    readingMouseSettings = true;
-    const helper = execFile(nativeHelper(), ["double-click-time"], { windowsHide: true, timeout: 60000, maxBuffer: 128 }, (error, stdout) => {
-      readingMouseSettings = false;
-      const ms = Number(/^\{"ms":([1-9]\d{0,3})\}\n$/.exec(stdout)?.[1]);
-      if (!error && ms >= 1 && ms <= maxWindowsDoubleClickMs) { doubleClickMs = ms; push(); }
-    });
-    helper.stdin?.on("error", () => {});
-    helper.stdin?.end("{}\n");
-  };
-  refreshMouseSettings();
   // Nothing deleted can be put back, and no list is kept, once the vault is locked.
   // The window in the shape of the request window is shown once the card has told its height, or after a short wait if it does not.
   const showRequest = () => { if (requestShown || window.isDestroyed()) return; requestShown = true; if (requestTimer) { clearTimeout(requestTimer); requestTimer = undefined; } reveal(); };
@@ -226,7 +210,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   window.on("resize", keepSize); window.on("maximize", keepSize); window.on("unmaximize", keepSize);
   // A resize in the last moment before the window closes is kept too.
   window.on("close", () => { if (sizeTimer) { clearTimeout(sizeTimer); saveSize(); } });
-  window.on("focus", () => { sync.foreground(true); refreshMouseSettings(); void link.refresh(); }); window.on("blur", () => { sync.foreground(false); });
+  window.on("focus", () => { sync.foreground(true); void link.refresh(); }); window.on("blur", () => { sync.foreground(false); });
   app.on("second-instance", (_event, argv) => { if (parseArgs(argv).prompts) return; openedByHand = true; idle?.interact(); leaveRequest(); reveal(); });
   // Closing while the recovery key is on screen and was neither saved nor printed asks first; the window shows the question and answers it.
   // A close the person confirmed passes once.

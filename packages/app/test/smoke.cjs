@@ -101,7 +101,7 @@ BrowserWindow.prototype.close = function close() {
 const saved = { importFile: "", kit: path.join(scratch, "kit.txt"), backup: path.join(scratch, "backup.vault"), attachment: path.join(scratch, "synthetic.keystore"), download: path.join(scratch, "download.keystore"), folder: path.join(scratch, "sync-folder"), printed: 0 };
 const { prepare } = require(path.join(root, "packages", "app", "dist", "main", "app.js"));
 // The clipboard and the browser are in memory here: what was copied, how often it was cleared, and which addresses were asked for.
-const board = { text: "", writes: 0, clears: 0 }, opened = [], CLIPBOARD_MS = 1200;
+const board = { text: "", writes: 0, clears: 0, at: 0 }, opened = [], CLIPBOARD_MS = 1200;
 // Started the way the service starts it when a prompt waits and nobody is there.
 // The service lets one app make 240 calls a minute; the opening minute of this run sits at that limit (the app polls on its own too), so the reveal section waits for the next minute.
 const launchedAt = Date.now();
@@ -112,7 +112,7 @@ const launch = prepare({ env: process.env, argv: ["--prompts"], clipboardMs: CLI
   saveFile: async () => saved.kit, openFile: async () => saved.backup, chooseFolder: async () => saved.folder,
   chooseAttachment: async () => saved.attachment, saveAttachment: async () => saved.download, chooseImport: async () => saved.importFile,
   print: async () => { saved.printed++; return { ok: true }; },
-  clipboard: { readText: async () => board.text, writeText: async text => { board.text = text; board.writes++; }, clear: () => { board.text = ""; board.clears++; } },
+  clipboard: { readText: async () => board.text, writeText: async text => { board.text = text; board.writes++; board.at = performance.now(); }, clear: () => { board.text = ""; board.clears++; } },
   openUrl: async url => { opened.push(url); },
   askUpdate: async (_window, text) => { updateAsks.push(text); return "later"; },
 } });
@@ -1630,7 +1630,13 @@ async function main() {
   // A real press on the row copies and leaves the eye hidden once the pointer moves away: the row's focus does not light it.
   { const beforeCopy = board.writes; await pointAt('.entry .frow:nth-child(2) .label');
     for (const type of ["mouseDown", "mouseUp"]) { const [x, y] = await evaluate("(() => { const box = document.querySelector('.entry .frow:nth-child(2) .label').getBoundingClientRect(); return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)]; })()"); page().sendInputEvent({ type, x, y, button: "left", clickCount: 1 }); }
+    const pressed = performance.now();
     await poll("the password copied by a press", async () => board.writes > beforeCopy);
+    // A click copies at once: it used to wait out the double-click time of Windows, half a second or more.
+    const took = Math.round(board.at - pressed); console.log(`  a press reaches the clipboard in ${took} ms`); check.ok(took < 400, `a press took ${took} ms to copy`);
+    await wait(700); const beforeDouble = board.writes, at = await evaluate("(() => { const box = document.querySelector('.entry .frow:nth-child(2) .label').getBoundingClientRect(); return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)]; })()");
+    for (const clickCount of [1, 2]) for (const type of ["mouseDown", "mouseUp"]) page().sendInputEvent({ type, x: at[0], y: at[1], button: "left", clickCount });
+    await poll("the copy of a double press", async () => board.writes > beforeDouble); await wait(300); check.equal(board.writes, beforeDouble + 1, "a double press copies once");
     await pointAt('.entry .head .titles');
     check.equal(await evaluate("getComputedStyle(document.querySelector('.entry .frow:nth-child(2) .seg')).opacity"), "0", "after a press and the pointer gone, the eye is hidden"); }
   await click("Open website"); await poll("the website", async () => opened.length === 1); plain("the opened address", opened, ["https://northwind.example/"]);

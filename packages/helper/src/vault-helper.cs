@@ -39,7 +39,6 @@ static class VaultHelper {
   [DllImport("combase.dll", PreserveSig = false)] static extern void WindowsDeleteString(IntPtr value);
   [DllImport("combase.dll", PreserveSig = false)] static extern void RoGetActivationFactory(IntPtr name, ref Guid iid, [MarshalAs(UnmanagedType.IInspectable)] out object factory);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] static extern uint GetDoubleClickTime();
   [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wparam, string lparam, uint flags, uint timeout, out UIntPtr result);
   [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
   [DllImport("user32.dll")] static extern bool CloseClipboard();
@@ -72,7 +71,6 @@ static class VaultHelper {
       case "dpapi-protect": return Seal(Request("data")["data"], true);
       case "dpapi-unprotect": return Seal(Request("data")["data"], false);
       case "foreground-window": Request(); return "{\"hwnd\":" + Quote(Foreground()) + "}";
-      case "double-click-time": Request(); return "{\"ms\":" + GetDoubleClickTime().ToString(CultureInfo.InvariantCulture) + "}";
       case "clipboard-clear": ClearClipboard(Request("marker")["marker"]); return "{\"ok\":true}";
       case "protect-folder": ProtectFolder(Absolute(Request("path")["path"])); return "{\"ok\":true}";
       case "check-file": CheckFile(Absolute(Request("path")["path"])); return "{\"ok\":true}";
