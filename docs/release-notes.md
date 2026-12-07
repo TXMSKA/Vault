@@ -4,8 +4,11 @@
 
 ### What's new
 
-- When an update is ready, two arrows show in the title bar, left of Lock. Choosing them asks whether to install it.
-- Lock is an icon in the title bar, without its label.
+- An entry can have its own icon: one of 24 symbols in any colour, or an image. It is chosen beside the name when the entry is edited.
+- A value is copied as soon as it is clicked.
+- In a narrow window, an entry shows its name on one line, and Edit and Delete as icons.
+
+If Vault is synced, update it on every computer before choosing icons. Earlier versions cannot sync an entry that has one.
 
 ### What is in this release
 
@@ -38,8 +41,11 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/TXMSKA/Vault/relea
 
 ### Novedades
 
-- Cuando hay una actualización lista, aparecen dos flechas en la barra de título, a la izquierda de Bloquear. Al elegirlas, Vault pregunta si se instala.
-- Bloquear es un ícono en la barra de título, sin texto.
+- Una entrada puede tener su propio ícono: uno de 24 símbolos en cualquier color, o una imagen. Se elige junto al nombre al editar la entrada.
+- Un valor se copia en el momento en que se hace clic.
+- En una ventana angosta, la entrada muestra su nombre en una sola línea, y Editar y Eliminar como íconos.
+
+Si Vault está sincronizado, conviene actualizarlo en todas las computadoras antes de elegir íconos. Las versiones anteriores no pueden sincronizar una entrada que tenga uno.
 
 ### Qué incluye esta versión
 
