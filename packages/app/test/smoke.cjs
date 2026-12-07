@@ -637,11 +637,11 @@ async function responsiveScenario({ core, startService, as }) {
   await new Promise(resolve => process.send({ checks, shots }, resolve));
 }
 
-// ---- the polish pass (VAULT_SMOKE=polish): every screen and dialog at five window sizes, in both themes, with none, three and forty-eight entries ----------------
+// ---- the polish pass (VAULT_SMOKE=polish): every screen and dialog at six window sizes, in both themes, with none, three and forty-eight entries ----------------
 // One process for each language, each on a vault of its own. Every state is looked at the same way: the window's own checks (overflow, clipped controls),
 // a text audit (contrast, names, untranslated or informal words, tab order), and a screenshot named polish-<language>-<state>-<size>-<theme>.
 // VAULT_POLISH_ONLY keeps the states whose name matches it and VAULT_POLISH_SIZES the sizes named (such as 480x640,920x640); both are for looking at one thing.
-const POLISH_SIZES = [[360, 336], [480, 640], [920, 640], [1280, 800], [1920, 1080]], polishFindings = [];
+const POLISH_SIZES = [[360, 336], [480, 640], [564, 640], [920, 640], [1280, 800], [1920, 1080]], polishFindings = [];
 let polishLang = "en";
 const polishAudit = tag => evaluate(`(() => {
   const found = [], parts = ${LAYER}, nodes = parts.flatMap(part => [part, ...part.querySelectorAll("*")]).filter(node => node instanceof HTMLElement && node.getClientRects().length && !node.closest("[inert]"));
@@ -734,7 +734,7 @@ async function pin(titles, on) {
   await poll("the favourites", () => evaluate(`${JSON.stringify(titles)}.every(title => { const row = [...document.querySelectorAll(".erow")].find(item => item.querySelector(".rname").textContent === title); return !!row && !!row.querySelector(".pin") === ${on}; })`), 20000);
 }
 const POLISH_NAMES = { login: ["Northwind Mail", "Office account", "Streaming", "Bank portal", "Forum", "Travel desk"], card: ["Atlas Card", "Travel card", "Fuel card", "Team card", "Backup card", "Studio card"], doc: ["Lease contract", "Passport scan", "Insurance", "Tax return", "Warranty", "Receipts"],
-  note: ["Home Wi-Fi", "Travel notes", "Garage code", "Recipes", "Reading list", "Meeting notes"], key: ["Build server", "Staging host", "Backup disk", "Licence key", "Deploy key", "Mail server"], apikey: ["Team archive", "Maps service", "Payments", "Search", "Analytics", "Chat bot"],
+  note: ["Home Wi-Fi", "Travel notes", "Garage code", "Recipes", "Reading list", "Meeting notes"], key: ["Build server", "Staging host", "Backup disk", "Licence key", "Deploy key", "Mail server"], apikey: ["Archive (Alternative)", "Maps service", "Payments", "Search", "Analytics", "Chat bot"],
   env: ["sprout", "forge", "harbor", "orchard", "meadow", "lantern"], custom: ["Studio inventory", "Gate code", "Locker", "Router", "Pet records", "Spare keys"] };
 async function polishScenario({ core, startService, as }) {
   polishLang = process.env.VAULT_SMOKE_LANG; const w = words[polishLang], T = polishLang === "es" ? "es" : "en";
@@ -1700,7 +1700,15 @@ async function main() {
 
   say("editing keeps every secret that was not typed again, and saves against the version that was seen");
   await choose("Northwind Mail"); const original = await rowOf("Northwind Mail");
+  // Two panes at their narrowest: Edit and Delete entry are icons with a name, and a form's buttons share one row. At the usual size both show their words.
+  const folded = selector => evaluate(`(() => { const node = document.querySelector('${selector}'); return [getComputedStyle(node.querySelector("span")).display === "none", node.getAttribute("aria-label"), node.title]; })()`);
+  const footRows = () => evaluate("new Set([...document.querySelectorAll('.formpane > .actions > button')].map(node => Math.round(node.getBoundingClientRect().top))).size");
+  plain("Edit with its word", await folded(".entry .folds"), [false, "Edit", "Edit"]);
+  await sizeWindow(564, 640); plain("Edit as an icon", await folded(".entry .folds"), [true, "Edit", "Edit"]); await fits("a narrow entry"); await sizeWindow(920, 640);
   await click("Edit"); await showing("Unchanged. Type to replace it.", "Delete entry", "Cancel", "Save");
+  plain("Delete entry with its word", [await folded(".formpane .folds"), await footRows()], [[false, "Delete entry", "Delete entry"], 1]);
+  for (const [width, height] of [[564, 640], [480, 640], [360, 336]]) { await sizeWindow(width, height); plain(`the form's buttons on one row at ${width}`, await footRows(), 1); await fits(`a form at ${width}`); }
+  await sizeWindow(564, 640); plain("Delete entry as an icon", await folded(".formpane .folds"), [true, "Delete entry", "Delete entry"]); await sizeWindow(920, 640);
   check.deepEqual(await evaluate("[document.querySelector('input[name=password]').value, document.querySelector('input[name=password]').placeholder, document.querySelector('input[name=username]').value, document.querySelector('input[name=totp]').value]"), ["", "••••••••", loginName, ""]);
   await shoot("edit", true);
   await click("Reveal"); await poll("the stored password", async () => (await evaluate("document.querySelector('input[name=password]').value")) === generated);

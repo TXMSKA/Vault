@@ -111,7 +111,7 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
   }
   const star = iconButton("star", entry.favorite ? t.removeFavourite : t.addFavourite, () => hooks.favourite(!entry.favorite));
   star.classList.toggle("on", entry.favorite); star.setAttribute("aria-pressed", String(entry.favorite));
-  const edit = h("button", { class: "small", type: "button", onclick: () => hooks.edit() }, icon("pencil", 14), h("span", {}, t.edit));
+  const edit = h("button", { class: "small folds", type: "button", "aria-label": t.edit, title: t.edit, onclick: () => hooks.edit() }, icon("pencil", 14), h("span", {}, t.edit));
   // An API key lists the apps that may read it, when each last did, and a way to stop each one.
   const apps = entry.kind === "apikey" ? div("keyapps") : null;
   async function paintApps() {
@@ -126,7 +126,7 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
   }
   if (apps) void paintApps();
   const root = div("entry",
-    div("head", tile(entry.title, 48), div("titles", h("h1", { class: "h h20 selectable" }, entry.title), h("span", { class: "kind" }, t.kindName(entry.kind))), star, edit),
+    div("head", tile(entry.title, 48), div("titles", h("h1", { class: "h h20 selectable" }, entry.title), h("span", { class: "kind" }, t.kindName(entry.kind))), div("headtools", star, edit)),
     rows.length ? div("group", ...rows) : null,
     apps,
     div("clip", icon("clock", 14), h("span", {}, t.clipboardNote)));

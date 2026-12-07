@@ -229,7 +229,9 @@ export function formPane({ t }: Context, options: { kind: Kind; entry?: EntryVie
   const head = div("head", entry ? tile(entry.title, 48) : div("tile s48 kind", icon(KIND_GLYPH[kind], 22)), div("titles", h("h1", { class: "h h20" }, title), h("span", { class: "kind" }, t.kindName(kind))));
   body.append(...[...layout[kind](), ...extras()].filter((node): node is string | Node => node != null && node !== false));
   const save = button(t.save, { primary: true, type: "submit" });
-  const foot = div("actions gap", entry ? button(t.deleteEntry, { danger: true, glyph: "trash2", onclick: () => hooks.remove(entry) }) : null, div("fill"), button(t.cancel, { onclick: () => hooks.cancel() }), save);
+  const remove = entry ? button(t.deleteEntry, { danger: true, glyph: "trash2", label: t.deleteEntry, onclick: () => hooks.remove(entry) }) : null;
+  if (remove) { remove.classList.add("folds"); remove.title = t.deleteEntry; }
+  const foot = div("actions gap", remove, div("fill"), button(t.cancel, { onclick: () => hooks.cancel() }), save);
   const root = h("form", { class: "formpane", novalidate: true }, head, body, status, foot);
 
   function collect(): EntryInput | undefined {

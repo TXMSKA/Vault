@@ -217,22 +217,24 @@ form.card { margin: 0; }
 .erow.on { background: var(--selected); }
 .erow .pin { flex: none; margin-left: auto; color: var(--primary); fill: currentColor; }
 .pinline { flex: none; pointer-events: none; height: 1px; margin: 0; border: 0; background: var(--line); }
-.rt { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rt { display: flex; flex-direction: column; min-width: 0; }
 .rname { font: 600 13px/18px var(--sans); color: var(--title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsub { font: 400 12px/17px var(--sans); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile { display: grid; place-items: center; flex: none; border-radius: 8px; background: var(--surface-3); color: var(--title); font-family: var(--display); font-weight: 600; }
 .tile.s32 { width: 32px; height: 32px; font-size: 14px; }
 .tile.s48 { width: 48px; height: 48px; font-size: 21px; }
 .tile.kind { color: var(--text); }
-.detail { position: relative; display: flex; flex-direction: column; min-height: 0; padding: 24px; background: var(--surface); overflow: auto; }
+.detail { container: detail / inline-size; position: relative; display: flex; flex-direction: column; min-height: 0; padding: 24px; background: var(--surface); overflow: auto; }
 .pane { display: flex; flex: 1; flex-direction: column; gap: var(--section); min-height: 0; }
 .choose { display: grid; flex: 1; place-items: center; }
 .empty { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 16px; }
-.empty .ui14 { width: 340px; }
+.empty .ui14 { width: 340px; max-width: 100%; }
+.empty .actions { justify-content: center; }
 .entry { display: flex; flex-direction: column; gap: var(--section); width: 100%; max-width: 752px; margin-inline: auto; }
 .head { display: flex; align-items: center; gap: 16px; }
-.titles { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+.titles { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .titles .h { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.headtools { display: flex; align-items: center; flex: none; gap: 16px; }
 .kind { font: 400 13px/18px var(--sans); color: var(--soft); }
 .small { display: inline-flex; align-items: center; gap: 8px; flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--field-line); border-radius: 8px; font: 500 13px/18px var(--sans); color: var(--title); }
 .small:hover { background: var(--hover); }
@@ -467,3 +469,14 @@ form.card { margin: 0; }
 .syncrows .setting { flex-wrap: wrap; gap: 8px var(--section); }
 .syncrows .scopy { min-width: 160px; }
 .formpane > .head { gap: 16px; }
+/* A narrow entry pane, at any window size: Edit and Delete entry keep only their icon, and the letter tile goes, so the name has room and a form's buttons stay on one row. */
+@container detail (width < 400px) {
+  .folds { justify-content: center; padding: 0; }
+  .folds > span { display: none; }
+  .small.folds { width: 32px; border-color: transparent; }
+  .btn.folds { width: 36px; }
+  .headtools { gap: 0; margin: 0 -8px 0 -4px; }
+  .detail .head > .tile { display: none; }
+  .detail .head .h { font-size: 18px; line-height: 21px; }
+  .entry .kind { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
