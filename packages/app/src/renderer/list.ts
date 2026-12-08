@@ -160,12 +160,15 @@ export function listScreen(context: Context): HTMLElement {
       if (!session.loaded) failure(result.code);
       return;
     }
+    const wasEmpty = session.loaded && session.entries.length === 0;
     session.entries = result.entries; session.loaded = true;
     previewFirstEntry();
     const removed = session.selected && !session.entries.some(entry => entry.id === session.selected);
     if (removed) { session.selected = undefined; session.detailOpen = false; session.mode = "view"; }
     paintList();
-    if (options.detail || removed) await paintDetail();
+    // The empty message and the entry pane are the right pane's two states: when the vault fills or empties from outside, it is drawn again, but never over a form.
+    const flipped = wasEmpty !== (session.entries.length === 0) && session.mode === "view";
+    if (options.detail || removed || flipped) await paintDetail();
     if (!session.tipsShown) {
       session.tipsShown = true;
       if (view.state().tour) { session.tips = 1; paintTips(); }

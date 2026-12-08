@@ -1314,6 +1314,23 @@ async function main() {
   check.equal((await running.compose()).tour, false);
   await shoot("empty");
 
+  say("an empty vault fills when an entry arrives from outside, and a form being typed stays");
+  {
+    // An entry added through the manager reaches the window only with the next refresh or a focus, which does not draw the open entry again by itself.
+    const arrive = async title => { const note = core.newEntry("note"); note.title = title; note.note = "synthetic"; await manager.entries.save(note, 0); await evaluate("window.dispatchEvent(new Event('focus'))"); };
+    const leave = async title => { const row = await rowOf(title); await manager.entries.remove(row.entry.id, row.version); await evaluate("window.dispatchEvent(new Event('focus'))"); };
+    check.equal(await exists(".detail .empty"), true, "the empty message stands in the right pane");
+    await arrive("Arrived outside"); await poll("the arrived row", async () => (await count(".erow")) === 1);
+    await poll("the empty message gone from the right pane", async () => !(await exists(".detail .empty")));
+    await leave("Arrived outside"); await poll("the list empty again", async () => (await count(".erow")) === 0);
+    await poll("the empty message back in the right pane", () => exists(".detail .empty"));
+    await addKind("Note"); await poll("the new note's form", () => exists("form.formpane")); await set('input[name="title"]', "Half typed");
+    await arrive("Arrived while typing"); await poll("the row beside the form", async () => (await count(".erow")) === 1); await wait(300);
+    plain("the form stays with its text", [await exists("form.formpane"), await evaluate("document.querySelector('input[name=title]')?.value")], [true, "Half typed"]);
+    await click("Cancel"); await poll("the form closed", async () => !(await exists("form.formpane")));
+    await leave("Arrived while typing"); await poll("the list empty once more", async () => (await count(".erow")) === 0); await poll("the empty message at the end", () => exists(".detail .empty"));
+  }
+
   say("lock from the menu, a wrong password, the right one");
   await lockVault("Lock"); await showing("Vault is locked", "Use recovery key");
   check.equal(await unlocked(), false);
