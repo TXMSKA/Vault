@@ -915,7 +915,7 @@ async function polishScenario({ core, startService, as }) {
   await lyra.close(); await longApp.close();
   // Last, because an update that waits cannot be undone in this run: the menu with the update row, at every size.
   await poll("the updater started", () => typeof updateEvents["update-downloaded"] === "function");
-  updateEvents["update-downloaded"]({ version: "1.2.0-beta.3" }); await poll("the update dot", () => exists(".titlebar .tool.has-update"));
+  updateEvents["update-downloaded"]({ version: "1.3.0-beta.3" }); await poll("the update dot", () => exists(".titlebar .tool.has-update"));
   await click(w.menuUpdateReady); await poll("the menu", () => exists(".popover .menu-item")); await polishShoot("menu-update", { again: reopen(() => click(w.menuUpdateReady)) });
   fs.mkdirSync(path.join(root, "build"), { recursive: true }); fs.writeFileSync(path.join(root, "build", `polish-findings-${polishLang}.json`), JSON.stringify([...new Set(polishFindings)], null, 1));
   if (process.env.VAULT_SPACING) fs.writeFileSync(path.join(root, "build", `spacing-${polishLang}.json`), JSON.stringify(spacingResults, null, 1));
@@ -2101,28 +2101,28 @@ async function main() {
   await poll("the updater started", () => typeof updateEvents["update-downloaded"] === "function");
   // A menu anchored in the title bar closes when the bar is drawn again for the update.
   await click("Menu"); await poll("the menu", () => exists(".popover .menu-item"));
-  updateEvents["update-downloaded"]({ version: "1.1.0-beta.2" });
+  updateEvents["update-downloaded"]({ version: "1.2.0-beta.2" });
   await poll("the update dot", () => exists(".titlebar .tool.has-update")); check.equal(await exists(".popover"), false);
   plain("the title bar with an update", await titleTools(), [["Menu, update available", "", true]]);
-  await poll("the first question", () => updateAsks.length === 1); check.equal(updateAsks[0].message, "A new version of Vault is ready: 1.1.0 beta (build 2)");
+  await poll("the first question", () => updateAsks.length === 1); check.equal(updateAsks[0].message, "A new version of Vault is ready: 1.2.0 beta (build 2)");
   const dot = await evaluate(`(() => { const style = getComputedStyle(document.querySelector(".titlebar .tool.has-update"), "::after"); return [style.position, style.width, style.height, style.top, style.right, style.borderRadius, style.backgroundColor, style.boxShadow]; })()`);
   const primary = await probe("--primary"), chrome = await probe("--chrome");
   plain("the dot", dot, ["absolute", "8px", "8px", "3px", "3px", "50%", primary, `${chrome} 0px 0px 0px 2px`]);
   // A popover anchored elsewhere stays when a newer update draws the bar again.
   await click("Add an entry"); await poll("the Add menu", () => exists(".popover .menu-item"));
-  updateEvents["update-downloaded"]({ version: "1.2.0-beta.1" });
-  await poll("the second question", () => updateAsks.length === 2); check.equal(updateAsks[1].message, "A new version of Vault is ready: 1.2.0 beta (build 1)");
-  await poll("the state with the newer update", async () => (await evaluate("window.vault.state().then(state => state.update)")) === "1.2.0 beta (build 1)"); await wait(300);
+  updateEvents["update-downloaded"]({ version: "1.3.0-beta.1" });
+  await poll("the second question", () => updateAsks.length === 2); check.equal(updateAsks[1].message, "A new version of Vault is ready: 1.3.0 beta (build 1)");
+  await poll("the state with the newer update", async () => (await evaluate("window.vault.state().then(state => state.update)")) === "1.3.0 beta (build 1)"); await wait(300);
   check.equal(await count(".popover .menu-item"), 8); await evaluate(escapeKey); await poll("the Add menu closed", async () => !(await exists(".popover")));
   await click("Menu, update available"); await poll("the menu", () => exists(".popover .menu-item"));
-  plain("the menu with an update", await menuRows(), [["Update", "1.2.0 beta"], ["Generator", ""], ["Sync", ""], ["Import", ""], ["Settings", ""], ["Lock", ""]]);
+  plain("the menu with an update", await menuRows(), [["Update", "1.3.0 beta"], ["Generator", ""], ["Sync", ""], ["Import", ""], ["Settings", ""], ["Lock", ""]]);
   plain("the menu with an update, rules and brass", await evaluate(`(() => { const rows = [...document.querySelectorAll(".popover .menu-item")], colour = node => getComputedStyle(node).color; return [document.querySelectorAll(".popover .rule").length, colour(rows[0].querySelector(".name")), colour(rows[0].querySelector("svg")), colour(rows[1].querySelector(".name")) !== colour(rows[0].querySelector(".name"))]; })()`), [2, primary, primary, true]);
   await capture("update-menu-en");
   await evaluate(escapeKey); await poll("the menu closed", async () => !(await exists(".popover")));
   await setting({ language: "es" });
   plain("the title bar with an update, in Spanish", await titleTools(), [["Menú, actualización disponible", "", true]]);
   await click("Menú, actualización disponible"); await poll("the menu", () => exists(".popover .menu-item"));
-  plain("the menu with an update, in Spanish", await menuRows(), [["Actualizar", "1.2.0 beta"], ["Generador", ""], ["Sincronización", ""], ["Importar", ""], ["Ajustes", ""], ["Bloquear", ""]]);
+  plain("the menu with an update, in Spanish", await menuRows(), [["Actualizar", "1.3.0 beta"], ["Generador", ""], ["Sincronización", ""], ["Importar", ""], ["Ajustes", ""], ["Bloquear", ""]]);
   await capture("update-menu-es");
   await evaluate(escapeKey); await poll("the menu closed", async () => !(await exists(".popover")));
   await setting({ language: "en" });
@@ -2130,7 +2130,7 @@ async function main() {
   await lockVault("Lock"); await showing("Vault is locked");
   plain("the title bar locked with an update", await titleTools(), [["Menu, update available", "", true]]);
   await click("Menu, update available"); await poll("the menu", () => exists(".popover .menu-item"));
-  plain("the locked menu", await menuRows(), [["Update", "1.2.0 beta"]]);
+  plain("the locked menu", await menuRows(), [["Update", "1.3.0 beta"]]);
   await pick("Update"); await poll("the question asked again", () => updateAsks.length === 3);
   check.deepEqual(updateInstalls, []); check.equal(await exists(".titlebar .tool.has-update"), true); // later: nothing installs and the dot stays
   await type("password", changed); await click("Unlock"); await listShown();
