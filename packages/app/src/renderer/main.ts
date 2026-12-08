@@ -4,7 +4,7 @@ import { dictionary } from "./i18n.ts";
 import { request } from "./requests.ts";
 import type { Dialog } from "./requests.ts";
 import { listScreen } from "./list.ts";
-import { closePopovers } from "./menu.ts";
+import { closePopovers, closePopoversIn } from "./menu.ts";
 import { dialogBox } from "./overlays.ts";
 import { button } from "./parts.ts";
 import { session, resetSession } from "./session.ts";
@@ -48,7 +48,8 @@ function render() {
   document.documentElement.lang = state.language; document.documentElement.dataset.theme = state.theme; document.documentElement.toggleAttribute("data-request", state.requestWindow);
   // Lock and the menu belong to an open vault, not to setup and not to the locked screens.
   const open = state.phase === "ready" && state.created && state.unlocked && !flow.setup && !state.requestWindow, barKey = `${state.language}|${open}|${state.maximized}|${state.requestWindow}|${state.update}`;
-  if (barKey !== shown.bar) { shown.bar = barKey; bar.replaceChildren(titleBar(context, open)); }
+  // A menu or popover anchored in the bar loses its anchor when the bar is drawn again, so it closes first.
+  if (barKey !== shown.bar) { shown.bar = barKey; closePopoversIn(bar); bar.replaceChildren(titleBar(context, open)); }
   const next = pick(context), screenKey = `${state.language}|${next.id}`;
   if (screenKey !== shown.screen) {
     shown.screen = screenKey; view.sheet(undefined);

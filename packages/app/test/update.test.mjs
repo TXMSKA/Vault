@@ -16,9 +16,9 @@ const clock = () => {
 };
 const fake = () => {
   const handlers = {}, updater = {
-    autoDownload: false, autoInstallOnAppQuit: true, allowPrerelease: true, allowDowngrade: true, feed: undefined, checks: 0, installs: [], failing: false, handlers,
+    autoDownload: false, autoInstallOnAppQuit: true, allowPrerelease: true, allowDowngrade: true, feed: undefined, checks: 0, installs: [], failing: false, result: undefined, handlers,
     setFeedURL(feed) { this.feed = feed; }, on(event, listener) { handlers[event] = listener; },
-    async checkForUpdates() { this.checks++; if (this.failing) throw new Error("offline"); },
+    async checkForUpdates() { this.checks++; if (this.failing) throw new Error("offline"); return this.result; },
     quitAndInstall(silent, runAfter) { this.installs.push([silent, runAfter]); },
   };
   return updater;
@@ -111,6 +111,43 @@ check.equal(FIRST_CHECK_MS, 10000); check.equal(CHECK_EVERY_MS, 6 * 60 * 60 * 10
   const { updater, asked, updates } = open({ ask: async text => { asked.push(text); await gate; return "later"; } });
   await updates.start(); updater.handlers["update-downloaded"]({ version: "1.0.1-beta.1" }); await settle();
   void updates.offerAgain(); await settle(); check.equal(asked.length, 1); release(); await settle();
+}
+// ---- the menu's check: what it answers, and a download that fails is never an unhandled rejection --------------------------------------------------------
+{
+  const { updater, updates } = open(), notStarted = await updates.checkNow();
+  check.deepEqual(notStarted, { ok: false, code: "unavailable" }); check.equal(updater.checks, 0); // before start nothing is asked of the updater
+  await updates.start();
+  updater.result = { isUpdateAvailable: true, downloadPromise: Promise.resolve([]) };
+  check.deepEqual(await updates.checkNow(), { ok: true, found: true }); check.equal(updater.checks, 1);
+  updater.result = { isUpdateAvailable: false, downloadPromise: null };
+  check.deepEqual(await updates.checkNow(), { ok: true, found: false });
+  updater.result = null; // electron-updater answers null when it is inactive
+  check.deepEqual(await updates.checkNow(), { ok: false, code: "unavailable" });
+  updater.result = undefined; check.deepEqual(await updates.checkNow(), { ok: false, code: "unavailable" });
+  updater.result = { isUpdateAvailable: "yes" }; check.deepEqual(await updates.checkNow(), { ok: true, found: false }); // only a true answer is a found update
+  updater.failing = true; check.deepEqual(await updates.checkNow(), { ok: false, code: "unavailable" }); updater.failing = false;
+  check.equal(updater.installs.length, 0); // a check never installs, and never asks
+  updates.stop(); updater.result = { isUpdateAvailable: true }; const checks = updater.checks;
+  check.deepEqual(await updates.checkNow(), { ok: false, code: "unavailable" }); check.equal(updater.checks, checks); // after stop nothing is asked either
+}
+{
+  // A download that fails after a check, from the menu or from the timer, has its rejection handled here: nobody else waits for it.
+  const unhandled = []; const listen = reason => { unhandled.push(reason); }; process.on("unhandledRejection", listen);
+  try {
+    const { updater, timers, updates } = open(); await updates.start();
+    let attached = 0; const download = () => { const promise = Promise.reject(new Error("download failed")), catcher = promise.catch.bind(promise); promise.catch = handler => { attached++; return catcher(handler); }; return promise; };
+    updater.result = { isUpdateAvailable: true, downloadPromise: download() };
+    check.deepEqual(await updates.checkNow(), { ok: true, found: true }); check.equal(attached, 1);
+    updater.result = { isUpdateAvailable: true, downloadPromise: download() }; timers.list[0].run(); await settle(); check.equal(attached, 2);
+    updater.result = { isUpdateAvailable: true, downloadPromise: download() }; timers.list[1].run(); await settle(); check.equal(attached, 3);
+    await new Promise(done => setTimeout(done, 20)); check.deepEqual(unhandled, []);
+    updates.stop();
+  } finally { process.off("unhandledRejection", listen); }
+  // The label of a waiting update is its version as the person reads it, and nothing while none waits.
+  const { updater, updates } = open(); check.equal(updates.label(), null); await updates.start(); check.equal(updates.label(), null);
+  updater.handlers["update-downloaded"]({ version: "1.2.0-beta.3" }); await settle(); check.equal(updates.label(), "1.2.0 beta (build 3)");
+  updater.handlers["update-downloaded"]({ version: "garbage" }); await settle(); check.equal(updates.label(), ""); // not a version: waiting, with no label to show
+  updates.stop(); check.equal(updates.label(), null);
 }
 
 // ---- the question: impersonal, in both languages, with the version only when it is a version -------------------------------------------------------------

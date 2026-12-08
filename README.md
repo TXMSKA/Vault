@@ -341,8 +341,10 @@ favourites, and the + button, whose menu offers the seven kinds: login, card, do
 environment and custom. An open entry shows its fields hidden: a secret field shows dots until the person
 reveals it, a login's one-time code counts down its 30 seconds, and every value can be copied. Edit, Delete (with
 Undo for as long as the toast is up) and the favourite star work on every kind; a login's form has a password
-generator (length, symbols, numbers, uppercase). The title bar's menu has Import, Settings and Show the tips again;
-Apps and Export say they are in the command line for now (`vault apps`, `vault export`). Import (also in the settings and on the
+generator (length, symbols, numbers, uppercase). The three dots in the title bar open the menu: the password generator (it copies
+a password the same protected way as a row, and clears it after 30 seconds), Sync, Import, Settings, Updates (checks for an update
+and answers in its own row) and Lock. While a downloaded update waits, the three dots carry a dot and the menu starts with Update;
+the tips can be shown again from the settings. Import (also in the settings and on the
 empty list) takes the file of another manager or browser: source and file, a summary, each conflict side by side, and the result
 (formats in `docs/import-formats.md`). The settings are the idle lock (1, 5, 15, 30 minutes, 1 and 4 hours), lock when the last app
 closes, Windows Hello (turned on with the master password, off with one press), language and theme; each is

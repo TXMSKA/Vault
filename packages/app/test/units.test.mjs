@@ -14,7 +14,7 @@ import { readBackup, writeKit, kitName } from "../dist/main/files.js";
 import { resolveLanguage, THEME } from "../dist/main/theme.js";
 import { parseArgs } from "../dist/main/args.js";
 import { codeOf } from "../dist/main/link.js";
-import { clockLeft, commandLine, commandsShown, keyLines, minutesLeft, pathCuts, shortNames, SHORT_VALUE, visible, visiblePath } from "../dist/renderer/text.js";
+import { clockLeft, commandLine, commandsShown, keyLines, minutesLeft, pathCuts, shortNames, SHORT_VALUE, visible, visiblePath, withoutBuild } from "../dist/renderer/text.js";
 import { COLOURS, contrast, GLYPHS, shades, worn } from "../dist/renderer/tile.js";
 import { pinnedCount, visible as visibleEntries } from "../dist/renderer/filter.js";
 import { REQUEST_WIDTH, entersRequestMode, requestSize } from "../dist/main/request-window.js";
@@ -80,7 +80,7 @@ try {
   check.equal(accepts("entrySave", { entry: envInput, expected: 0, shortNotice: "other" }), false);
   check.equal(accepts("hideShortNotice", undefined), false);
   // ---- the bridge's arguments: exactly the keys of the call, each one within its cap -------------------------------------------------------
-  const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowImport", "allowImportWithHello", "dismissPrompt", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCopySelection", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "installUpdate", "close", "syncStatus", "syncSignIn", "syncWait", "syncCancel", "syncChooseFolder", "syncSetup", "syncJoin", "syncMove", "syncNow", "syncLeave", "syncSignOut", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "fitRequest", "openVault"];
+  const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowImport", "allowImportWithHello", "dismissPrompt", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCopySelection", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "installUpdate", "checkUpdate", "close", "syncStatus", "syncSignIn", "syncWait", "syncCancel", "syncChooseFolder", "syncSetup", "syncJoin", "syncMove", "syncNow", "syncLeave", "syncSignOut", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "fitRequest", "openVault"];
   const preload = await readFile(new URL("../dist/preload/preload.cjs", import.meta.url), "utf8");
   let exposed, filePath = "", invoked = [];
   const dropped = {};
@@ -89,6 +89,10 @@ try {
   filePath = "C:\\synthetic.keystore"; await exposed.entryAttachDropped(dropped); check.equal(invoked[0][0], "vault:entryAttachDropped"); check.equal(invoked[0][1].path, filePath);
   filePath = ""; check.equal((await exposed.importDropped(dropped)).code, "invalid"); check.equal(invoked.length, 1);
   filePath = "C:/synthetic.1pux"; await exposed.importDropped(dropped); check.equal(invoked[1][0], "vault:importDropped"); check.equal(invoked[1][1].path, filePath);
+  // The update check takes nothing and answers a result: one channel, no payload, and it is not one of the silent calls.
+  await exposed.checkUpdate(); check.deepEqual(invoked.at(-1), ["vault:checkUpdate", undefined]); check.equal(SHAPES.checkUpdate, null);
+  check.equal(accepts("checkUpdate", undefined), true); check.equal(accepts("checkUpdate", {}), false); check.equal(accepts("checkUpdate", null), false);
+  check.match(await readFile(new URL("../src/main/ipc.ts", import.meta.url), "utf8"), /SILENT = new Set<Call>\(\[(?:(?!checkUpdate)[^\]])*\]\)/);
   // The preload stands alone, so its channels are written out there and the main process knows them from SHAPES: they must be the same set.
   const named = [...preload.matchAll(/call\("([A-Za-z]+)"/g)].map(match => match[1]).sort();
   check.deepEqual(named, Object.keys(SHAPES).sort());
@@ -153,7 +157,7 @@ try {
   check.equal(accepts("syncJoin", { via: "quantum", password: "x" }), true); check.equal(accepts("syncJoin", { via: "folder", recovery: "ABCD" }), true); check.equal(accepts("syncJoin", { via: "quantum", password: "x", recovery: "y" }), false); check.equal(accepts("syncJoin", { via: "quantum", password: "" }), false); check.equal(accepts("syncJoin", { via: "quantum" }), false);
   check.equal(accepts("syncLeave", { remove: false, signOut: true }), true); check.equal(accepts("syncLeave", { remove: "no", signOut: true }), false); check.equal(accepts("syncLeave", { remove: false }), false);
   for (const call of ["syncStatus", "syncSignIn", "syncWait", "syncCancel", "syncChooseFolder", "syncMove", "syncNow", "syncSignOut", "syncAcceptance", "syncAcceptanceWait", "syncAcceptanceOpen"]) { check.equal(accepts(call, undefined), true); check.equal(accepts(call, {}), false); }
-  for (const call of ["interact", "retry", "minimize", "toggleMaximize", "installUpdate", "close", "state", "chooseBackup", "unlockWithHello", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "entries", "disableHello", "dismissTour", "cancelClose", "confirmClose"]) { check.equal(accepts(call, undefined), true); check.equal(accepts(call, {}), false); check.equal(accepts(call, null), false); check.equal(accepts(call, { password }), false); }
+  for (const call of ["interact", "retry", "minimize", "toggleMaximize", "installUpdate", "checkUpdate", "close", "state", "chooseBackup", "unlockWithHello", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "entries", "disableHello", "dismissTour", "cancelClose", "confirmClose"]) { check.equal(accepts(call, undefined), true); check.equal(accepts(call, {}), false); check.equal(accepts(call, null), false); check.equal(accepts(call, { password }), false); }
   check.equal(accepts("create", { password }), true); check.equal(accepts("create", { password: short }), false); check.equal(accepts("create", { password: "x".repeat(129) }), false); check.equal(accepts("create", { password: "x".repeat(128) }), true);
   check.equal(accepts("unlock", { password: "x" }), true); check.equal(accepts("unlock", { password: "" }), false); check.equal(accepts("unlock", { password: "x".repeat(129) }), false); check.equal(accepts("unlock", { password: `a${"\0"}b` }), false);
   check.equal(accepts("unlock", { password, extra: 1 }), false); check.equal(accepts("unlock", {}), false); check.equal(accepts("unlock", { pass: password }), false); check.equal(accepts("unlock", undefined), false);
@@ -341,7 +345,22 @@ try {
   }
   // The list, the entries and the menu: the words the board gives, in both languages.
   check.equal(en.copied("Password"), "Password copied. It clears in 30 seconds."); check.equal(es.copied("Contraseña"), "Copiado: contraseña. Se borra en 30 segundos."); check.equal(en.deleted("Northwind Mail"), "Northwind Mail deleted."); check.equal(es.deleted("Northwind Mail"), "Se eliminó Northwind Mail.");
-  check.equal(en.inCommandLine("vault apps"), "In the command line for now: vault apps"); check.equal(es.inCommandLine("vault export"), "Por ahora, en la línea de comandos: vault export");
+  // The menu: Lock, Sync and the generator are rows of it, and what the old rows said is gone from both languages.
+  for (const name of ["lockNow", "menuApps", "menuExport", "menuTips", "inCommandLine", "updateReady"]) { check.equal(name in en, false, name); check.equal(name in es, false, name); }
+  check.deepEqual([en.lock, en.syncTitle, en.menuGenerator, en.menuImport, en.menuSettings, en.menuUpdate, en.menuUpdates, en.menuUpdateReady], ["Lock", "Sync", "Generator", "Import", "Settings", "Update", "Updates", "Menu, update available"]);
+  check.deepEqual([es.lock, es.syncTitle, es.menuGenerator, es.menuImport, es.menuSettings, es.menuUpdate, es.menuUpdates, es.menuUpdateReady], ["Bloquear", "Sincronización", "Generador", "Importar", "Ajustes", "Actualizar", "Actualizaciones", "Menú, actualización disponible"]);
+  check.deepEqual([en.updateChecking, en.updateCurrent, en.updateDownloading, en.updateNone, en.copyHint, en.copiedShort, en.clearsIn, en.tipsTitle, en.tipsShow], ["Checking", "Up to date", "Downloading", "No answer", "Copy", "Copied", "Clears in 30 seconds", "Tips", "Show"]);
+  check.deepEqual([es.updateChecking, es.updateCurrent, es.updateDownloading, es.updateNone, es.copyHint, es.copiedShort, es.clearsIn, es.tipsTitle, es.tipsShow], ["Buscando", "Al día", "Descargando", "Sin respuesta", "Copiar", "Copiada", "Se borra en 30 segundos", "Consejos", "Mostrar"]);
+  check.equal(en.tipLockLine, "Lock, in the menu, closes Vault for every app. It also locks itself when idle."); check.equal(es.tipLockLine, "Bloquear, en el menú, cierra Vault para todas las apps. También se bloquea solo cuando está inactivo.");
+  // The menu hint is the version without its build.
+  check.deepEqual(["1.2.0 beta (build 3)", "1.0.0", "1.1.0 beta", "", "1.0.0-rc.1 (build 2)x", "1.2.0 beta (build 12)"].map(withoutBuild), ["1.2.0 beta", "1.0.0", "1.1.0 beta", "", "1.0.0-rc.1 (build 2)x", "1.2.0 beta"]);
+  // No menu row, icon or rule is left over from the old title bar and menu.
+  {
+    const icons = await readFile(new URL("../src/renderer/icons.ts", import.meta.url), "utf8"), css = await readFile(new URL("../src/renderer/app.css", import.meta.url), "utf8");
+    for (const name of ["layoutGrid", "lightbulb"]) check.equal(icons.includes(`${name}:`), false, name);
+    check.match(icons, /circleArrowUp: `<circle cx="12" cy="12" r="10"\/><path d="m16 12-4-4-4 4"\/><path d="M12 16V8"\/>`/);
+    for (const selector of [".menu-item.tall", ".menu-item.off", ".menu-item .line", ".tool.update"]) check.equal(css.includes(selector), false, selector);
+  }
   check.deepEqual(["all", "favourites", "login", "card", "doc", "note", "key", "env", "custom", "results"].map(name => en.filterName(name)), ["All entries", "Favourites", "Logins", "Cards", "Documents", "Notes", "Keys", "Environment", "Custom", "Results"]);
   check.deepEqual(["login", "card", "doc", "note", "key", "env", "custom"].map(kind => es.newTitle(kind)), ["Nuevo inicio de sesión", "Nueva tarjeta", "Nuevo documento", "Nueva nota", "Nueva clave", "Nuevo entorno", "Nueva entrada personalizada"]);
   check.deepEqual([en.sub("env", "", 6), en.sub("env", "", 1), en.sub("doc", "PDF", 1), en.sub("doc", "", 3), en.sub("card", "", 0), en.sub("note", "", 0), en.sub("login", "alex", 0), en.sub("login", "", 0), es.sub("env", "", 6), es.sub("doc", "PDF", 1)], ["Environment, 6 values", "Environment, 1 value", "Document, PDF", "Document, 3 files", "Card", "Note", "alex", "Login", "Entorno, 6 valores", "Documento, PDF"]);

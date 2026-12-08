@@ -11,7 +11,7 @@ import { icon, mark } from "./icons.ts";
 import type { IconName } from "./icons.ts";
 import { ADD_ORDER, KIND_GLYPH } from "./kinds.ts";
 import { listSeparator } from "./list-split.ts";
-import { closePopovers, openMenu, opened } from "./menu.ts";
+import { closePopovers, closePopoversIn, openMenu, opened } from "./menu.ts";
 import { clearToast, confirm, showToast } from "./overlays.ts";
 import { button, heading, iconButton, reason } from "./parts.ts";
 import { session } from "./session.ts";
@@ -105,7 +105,7 @@ export function listScreen(context: Context): HTMLElement {
   }
   async function paintDetail() {
     const mine = ++token;
-    pane?.dispose(); pane = undefined; form?.dispose(); form = undefined; closePopovers();
+    pane?.dispose(); pane = undefined; form?.dispose(); form = undefined; closePopoversIn(root);
     const set = (...nodes: HTMLElement[]) => { if (mine === token) content.replaceChildren(...nodes); };
     if (session.mode === "new" && session.kind) {
       clearToast(root); form = formPane(context, { kind: session.kind, hooks: formHooks }); set(form.root); return;
@@ -206,8 +206,7 @@ export function listScreen(context: Context): HTMLElement {
   window.addEventListener("focus", onFocus);
   // What other apps add while the window stays open shows within a quarter of a minute.
   const refresh = window.setInterval(onFocus, REFRESH_MS);
-  view.tips = () => { session.tips = 1; paintTips(); };
-  view.leave(() => { narrow.removeEventListener("change", layoutChanged); window.removeEventListener("focus", onFocus); clearInterval(refresh); view.tips = () => {}; pane?.dispose(); form?.dispose(); token++; closePopovers(); });
+  view.leave(() => { narrow.removeEventListener("change", layoutChanged); window.removeEventListener("focus", onFocus); clearInterval(refresh); pane?.dispose(); form?.dispose(); token++; closePopovers(); });
   paintList(); paintTips(); void paintDetail(); void load();
   return root;
 }

@@ -69,8 +69,8 @@ export type AppState = {
   /** The version of the app as the person reads it, such as "1.0.0 beta (build 1)"; empty when it cannot be read. */
   version: string;
   maximized: boolean;
-  /** A downloaded update waits for the person's answer; the title bar shows it. */
-  update: boolean;
+  /** The label of a downloaded update that waits for the person's answer ("" when it is not a version), or null when none waits; the menu shows it. */
+  update: string | null;
   /** The preferred list width in pixels before fitting it to the current window. */
   listWidth: number;
   /** The first-open tips were never dismissed. */
@@ -123,7 +123,7 @@ export interface VaultBridge {
   /** The one-time code now, and the seconds until it changes. */
   entryCode(input: { id: string }): Promise<Result<{ code: string; remaining: number }>>;
   entryCopyCode(input: { id: string }): Promise<Result>;
-  /** Puts text the person selected inside a revealed field on the clipboard, the same way a row copy does. */
+  /** Puts text on the clipboard the way a row copy does, outside the clipboard history and cleared after 30 seconds: the text the person selected inside a revealed field, or the password the generator made. */
   entryCopySelection(input: { text: string }): Promise<Result>;
   entryOpenSite(input: { id: string }): Promise<Result>;
   entryFavorite(input: { id: string; favorite: boolean }): Promise<Result<{ version: number }>>;
@@ -184,5 +184,7 @@ export interface VaultBridge {
   toggleMaximize(): Promise<void>;
   /** Asks again whether to install the downloaded update. */
   installUpdate(): Promise<void>;
+  /** Checks for an update now. `found` says one was found and its download has started; a failed check, or updates that do not run in this copy, is a failure. */
+  checkUpdate(): Promise<Result<{ found: boolean }>>;
   close(): Promise<void>;
 }

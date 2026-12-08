@@ -4,7 +4,7 @@ import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
 import { dialogBox } from "./overlays.ts";
 import { busy, button, checkbox, choice, field, iconButton, link, notice, reason } from "./parts.ts";
-import { session } from "./session.ts";
+import { origin, session } from "./session.ts";
 import { bridge, flow, go, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
 import type { Dictionary } from "./i18n.ts";
@@ -31,13 +31,15 @@ const waitingScreen = (t: Dictionary, body: string, status: HTMLElement, again: 
     status);
 const minutesSince = (iso: string | null) => iso ? Math.max(0, (Date.now() - Date.parse(iso)) / 60000) : 0;
 
+/** Opens the sync page from the list or from the settings, where its back button returns to. Where it already is, nothing changes. */
+export function openSync() { if (session.page === "sync") return; restart(); session.from = origin(); session.page = "sync"; view.redraw(); }
+
 /** The Sync row of the settings page: Set up while sync is off; where it goes and Manage while it is on. */
 export function syncSetting(t: Dictionary): HTMLElement {
   const control = div("synccontrol");
-  const open = () => { restart(); session.page = "sync"; view.redraw(); };
   const paint = (status?: SyncView) => control.replaceChildren(...status?.configured
-    ? [h("span", { class: "dim" }, t.syncOn(status.origin ?? "quantum")), button(t.manage, { onclick: open })]
-    : [button(t.setUp, { onclick: open })]);
+    ? [h("span", { class: "dim" }, t.syncOn(status.origin ?? "quantum")), button(t.manage, { onclick: openSync })]
+    : [button(t.setUp, { onclick: openSync })]);
   paint();
   void bridge.syncStatus().then(result => { if (result.ok) paint(result.status); });
   return div("setting", div("scopy", h("strong", { class: "strong" }, t.syncTitle), h("span", { class: "line" }, t.syncLine)), control);
@@ -159,7 +161,7 @@ export function syncScreen(context: Context): HTMLElement {
     show(progress.step === "signing" ? signingView() : progress.step === "accepting" ? acceptingView() : progress.step === "signed" ? signedView() : chooseView());
   }
   async function load() { const result = await bridge.syncStatus(); if (disposed) return; if (result.ok) current = result.status; else fail(result.code); draw(); }
-  const back = iconButton("arrowLeft", t.backToList, () => { session.page = "settings"; view.redraw(); }, 18);
+  const back = iconButton("arrowLeft", t.backToList, () => { session.page = session.from; view.redraw(); }, 18);
   void load();
   return div("view page syncpage", div("sectionhead", back, h("h1", { class: "h h18" }, t.syncPageTitle)), content);
 }

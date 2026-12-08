@@ -163,7 +163,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     return {
       phase: snapshot.phase, problem: snapshot.problem, created: snapshot.created, unlocked: snapshot.unlocked, hello: snapshot.hello, helloAvailable: snapshot.helloAvailable, settings: snapshot.settings,
       tour: tour.pending(), listWidth: listWidth.get(), closing, prompt: snapshot.prompt, waiting: snapshot.pending, requestWindow, shortNotice: shortNotice.shows(),
-      language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: THEME, computer: hostname(), version: versionText, maximized: window.isMaximized(), update: updates.ready(),
+      language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: THEME, computer: hostname(), version: versionText, maximized: window.isMaximized(), update: updates.label(),
     };
   };
   const push = () => {
@@ -321,6 +321,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     retry: () => { link.retry(); },
     minimize: () => { window.minimize(); },
     installUpdate: () => updates.offerAgain(),
+    checkUpdate: () => updates.checkNow(),
     toggleMaximize: () => { if (window.isMaximized()) window.unmaximize(); else window.maximize(); },
     close: () => { window.close(); },
   };

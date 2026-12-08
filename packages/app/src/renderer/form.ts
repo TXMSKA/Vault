@@ -1,8 +1,7 @@
 import type { EntryInput, EntryView, FieldInput, FieldView, FileView, Kind } from "../shared/api.js";
 import { div, h } from "./dom.ts";
 import type { Child } from "./dom.ts";
-import { clampLength, DEFAULT_GENERATOR, generate, LENGTH_MAX, LENGTH_MIN } from "./generator.ts";
-import type { GeneratorOptions } from "./generator.ts";
+import { generatorPanel } from "./generator-panel.ts";
 import { icon } from "./icons.ts";
 import { iconPanel, readPicture, tile } from "./tile.ts";
 import { KIND_GLYPH, KNOWN_FIELDS } from "./kinds.ts";
@@ -12,7 +11,6 @@ import { busy, button, checkbox, field, iconButton, notice, reason } from "./par
 import { shortNames } from "./text.ts";
 import { bridge, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
-import type { Dictionary } from "./i18n.ts";
 export type FormHooks = {
   cancel(): void;
   /** The entry was saved. */
@@ -28,7 +26,6 @@ type Control = { root: HTMLElement; input: HTMLInputElement | HTMLTextAreaElemen
 type Slot = { target: "title" | "field" | "note" | "totp"; id: string; name: string; secret: boolean; had: boolean; touched: boolean; control: Control };
 type VRow = { existing: FieldView | undefined; id: string; name: HTMLInputElement; value: HTMLInputElement; secret: boolean; touched: boolean; root: HTMLElement; gone: boolean };
 const DOTS = "••••••••";
-let generator: GeneratorOptions = { ...DEFAULT_GENERATOR };
 /** A multi-line control in the look of the board's fields; `tall` is its height in pixels. */
 function area(options: { label: string; name: string; mono?: boolean; placeholder?: string; tall: number; hint?: string; trail?: HTMLElement[] }): Control {
   const input = h("textarea", { name: options.name, placeholder: options.placeholder, autocomplete: "off", spellcheck: "false", "aria-label": options.label });
@@ -38,26 +35,6 @@ function area(options: { label: string; name: string; mono?: boolean; placeholde
   const hint = () => { below.replaceChildren(...options.hint ? [h("span", { class: "hint" }, options.hint)] : []); box.classList.remove("error"); input.removeAttribute("aria-invalid"); };
   hint(); input.addEventListener("input", () => { if (box.classList.contains("error")) hint(); });
   return { root, input, box, error(message) { if (!message) { hint(); return; } below.replaceChildren(notice("circleAlert", message, "error")); box.classList.add("error"); input.setAttribute("aria-invalid", "true"); } };
-}
-/**
- * The generator under a password field: a length and three switches, a new password each time something changes, and one button that puts it in the field.
- * The password only exists here until it is used.
- */
-function generatorPanel(t: Dictionary, use: (password: string) => void): HTMLElement {
-  let current = generate(generator);
-  const preview = h("div", { class: "preview mono selectable" }, current), length = h("span", { class: "strong" }, String(generator.length));
-  const again = () => { current = generate(generator); preview.textContent = current; };
-  const slider = h("input", { type: "range", class: "slider", min: LENGTH_MIN, max: LENGTH_MAX, step: 1, value: generator.length, "aria-label": t.lengthLabel });
-  const fill = () => slider.style.setProperty("--fill", `${(generator.length - LENGTH_MIN) / (LENGTH_MAX - LENGTH_MIN) * 100}%`);
-  fill();
-  slider.addEventListener("input", () => { generator.length = clampLength(Number(slider.value)); length.textContent = String(generator.length); fill(); again(); });
-  const option = (text: string, key: "symbols" | "numbers" | "uppercase") => checkbox(text, generator[key], on => { generator[key] = on; again(); }).root;
-  return div("generator",
-    div("row", h("strong", { class: "strong" }, t.generate), div("fill"), iconButton("refreshCw", t.makeAnother, again)),
-    preview,
-    div("fg", div("row", h("span", { class: "label" }, t.lengthLabel), div("fill"), length), slider),
-    div("row gap16", option(t.symbolsLabel, "symbols"), option(t.numbersLabel, "numbers"), option(t.uppercaseLabel, "uppercase")),
-    div("row", div("fill"), button(t.useGenerated, { primary: true, onclick: () => use(current) })));
 }
 /**
  * The form of an entry, new or being edited, as the board draws each kind. What the person did not change stays as it is: a secret value the form never held is

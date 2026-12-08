@@ -7,7 +7,7 @@ import { forgetPictures } from "./tile.ts";
  */
 export const session = {
   page: "list" as "list" | "settings" | "sync" | "import",
-  /** The page the import was opened from, which its back button returns to. */
+  /** The page the import or sync page was opened from, which its back button returns to. */
   from: "list" as "list" | "settings",
   entries: [] as EntrySummary[],
   loaded: false,
@@ -25,6 +25,8 @@ export const session = {
   /** The tips shown on their own for the first time in this run. */
   tipsShown: false,
 };
+/** The page that a page opened now returns to: the one in view, or, from the import or sync page, the one that page returns to. */
+export const origin = (): "list" | "settings" => session.page === "list" || session.page === "settings" ? session.page : session.from;
 export function resetSession() {
   forgetPictures();
   session.page = "list"; session.entries = []; session.loaded = false; session.search = ""; session.filter = "all"; session.selected = undefined;

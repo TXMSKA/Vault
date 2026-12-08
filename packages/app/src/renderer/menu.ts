@@ -1,11 +1,14 @@
 import { div, h } from "./dom.ts";
 import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
-export type MenuItem = { label: string; line?: string; hint?: string; glyph?: IconName; on?: boolean; disabled?: boolean; run?(): void } | "rule";
+/** A row of a menu. One that `stay`s keeps the menu open and answers in its own hint: `run` gets the function that sets the hint, which does nothing once the menu has closed. `brass` writes it in the accent. */
+export type MenuItem = { label: string; hint?: string; glyph?: IconName; on?: boolean; brass?: boolean; stay?: boolean; run?(answer: (text: string) => void): void } | "rule";
 export type Popover = { root: HTMLElement; close(): void };
 let open: { popover: Popover; anchor: HTMLElement } | undefined;
 /** Closes whatever is open: a menu or a popover, at most one at a time. */
 export function closePopovers() { open?.popover.close(); }
+/** Closes the menu or popover that is open only when its anchor is inside `root`, which is about to be drawn again. */
+export function closePopoversIn(root: HTMLElement) { if (open && root.contains(open.anchor)) open.popover.close(); }
 /**
  * Puts `content` under `anchor`, in the board's open-list look: it closes on a press outside it, on Escape, when the window loses focus or changes size,
  * and gives the focus back to the anchor. `align` says which edge of the anchor it lines up with.
@@ -37,31 +40,34 @@ export function openPopover(anchor: HTMLElement, content: HTMLElement, options: 
   open = { popover, anchor };
   return popover;
 }
-/** A list of choices under `anchor`. A choice that is `on` carries the check; one that is `disabled` shows its line and does nothing. */
-export function openMenu(anchor: HTMLElement, items: MenuItem[], options: { width: number; align?: "left" | "right"; label: string; choose?: boolean }): Popover {
+/** A list of choices under `anchor`. A choice that is `on` carries the check. `flush` takes the gap between rows away, for a menu of plain rows. */
+export function openMenu(anchor: HTMLElement, items: MenuItem[], options: { width: number; align?: "left" | "right"; label: string; choose?: boolean; flush?: boolean }): Popover {
   const buttons: HTMLButtonElement[] = [];
-  const list = div("menu", ...items.map(item => {
+  const list = div(`menu${options.flush ? " flush" : ""}`, ...items.map(item => {
     if (item === "rule") return div("rule");
-    const button = h("button", { class: `menu-item${item.line ? " tall" : ""}${item.disabled ? " off" : ""}`, type: "button", role: options.choose ? "menuitemradio" : "menuitem", "aria-checked": options.choose ? String(!!item.on) : undefined, "aria-disabled": item.disabled ? "true" : undefined, title: item.disabled ? item.line : undefined,
-      onclick: () => { if (item.disabled) return; popover.close(); anchor.focus(); item.run?.(); } },
+    const hint = item.hint !== undefined || item.stay ? h("span", { class: "hint", "aria-live": item.stay ? "polite" : undefined }, item.hint ?? "") : undefined;
+    const button = h("button", { class: `menu-item${item.brass ? " brass" : ""}`, type: "button", role: options.choose ? "menuitemradio" : "menuitem", "aria-checked": options.choose ? String(!!item.on) : undefined,
+      onclick: () => {
+        if (item.stay) { item.run?.(text => { if (hint && popover.root.isConnected) hint.textContent = text; }); return; }
+        popover.close(); anchor.focus(); item.run?.(() => {});
+      } },
       item.glyph && icon(item.glyph, 16),
-      div("copy", h("span", { class: "name" }, item.label), item.line && h("span", { class: "line" }, item.line)),
-      item.hint && h("span", { class: "hint" }, item.hint),
+      div("copy", h("span", { class: "name" }, item.label)),
+      hint,
       item.on && icon("check", 16));
     buttons.push(button); return button;
   }));
   list.setAttribute("role", "menu");
   const popover = openPopover(anchor, list, { ...options, role: "presentation" });
-  const enabled = () => buttons.filter(button => button.getAttribute("aria-disabled") !== "true");
   list.addEventListener("keydown", event => {
-    const keys = enabled(), at = keys.indexOf(document.activeElement as HTMLButtonElement);
+    const keys = buttons, at = keys.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === "ArrowDown") { event.preventDefault(); keys[(at + 1) % keys.length]?.focus(); }
     else if (event.key === "ArrowUp") { event.preventDefault(); keys[(at - 1 + keys.length) % keys.length]?.focus(); }
     else if (event.key === "Home") { event.preventDefault(); keys[0]?.focus(); }
     else if (event.key === "End") { event.preventDefault(); keys.at(-1)?.focus(); }
     else if (event.key === "Tab") popover.close();
   });
-  (buttons.find(button => button.getAttribute("aria-checked") === "true") ?? enabled()[0])?.focus();
+  (buttons.find(button => button.getAttribute("aria-checked") === "true") ?? buttons[0])?.focus();
   return popover;
 }
 /** Whether `anchor` has its menu open, so that pressing it again closes the menu instead of opening another. */

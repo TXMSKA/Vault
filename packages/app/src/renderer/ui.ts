@@ -28,8 +28,6 @@ export const view = {
   leave: (_cleanup: () => void) => {},
   /** Calls the listener with each state the main process sends, until the screen is replaced. */
   watch: (_listener: (state: AppState) => void) => {},
-  /** Shows the first-open tips again on the list. */
-  tips: () => {},
   state: undefined as unknown as () => AppState,
 };
 /** Moves to another screen of a flow. */

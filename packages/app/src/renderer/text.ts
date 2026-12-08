@@ -50,3 +50,5 @@ export const shortNames = (rows: readonly { name: string; value: string }[]) => 
 export const initial = (title: string) => (Array.from(title.trim())[0] ?? "?").toLocaleUpperCase();
 /** A one-time code in two halves, as it is easier to read and to type. */
 export const codeGroups = (code: string) => code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+/** A version as the menu hints it: the label without its build ("1.2.0 beta (build 3)" is "1.2.0 beta"). */
+export const withoutBuild = (label: string) => label.replace(/ \(build \d+\)$/, "");

@@ -105,9 +105,9 @@ const board = { text: "", writes: 0, clears: 0, at: 0 }, opened = [], CLIPBOARD_
 // Started the way the service starts it when a prompt waits and nobody is there.
 // The service lets one app make 240 calls a minute; the opening minute of this run sits at that limit (the app polls on its own too), so the reveal section waits for the next minute.
 const launchedAt = Date.now();
-// The updater is in memory too: nothing is checked or downloaded; the run says when an update has been downloaded, and records what was asked and installed.
-const updateEvents = {}, updateAsks = [], updateInstalls = [];
-const fakeUpdater = { autoDownload: false, autoInstallOnAppQuit: true, allowPrerelease: false, allowDowngrade: true, setFeedURL() {}, on(event, listener) { updateEvents[event] = listener; }, async checkForUpdates() {}, quitAndInstall(...args) { updateInstalls.push(args); } };
+// The updater is in memory too: nothing is checked or downloaded; the run says when an update has been downloaded and what a check answers (null, as electron-updater does when it is inactive, unless the run says otherwise), and records what was asked and installed.
+const updateEvents = {}, updateAsks = [], updateInstalls = [], updateCheck = { calls: 0, answer: () => null };
+const fakeUpdater = { autoDownload: false, autoInstallOnAppQuit: true, allowPrerelease: false, allowDowngrade: true, setFeedURL() {}, on(event, listener) { updateEvents[event] = listener; }, async checkForUpdates() { updateCheck.calls++; return updateCheck.answer(); }, quitAndInstall(...args) { updateInstalls.push(args); } };
 const launch = prepare({ env: process.env, argv: ["--prompts"], clipboardMs: CLIPBOARD_MS, updater: async () => fakeUpdater, platform: {
   saveFile: async () => saved.kit, openFile: async () => saved.backup, chooseFolder: async () => saved.folder,
   chooseAttachment: async () => saved.attachment, saveAttachment: async () => saved.download, chooseImport: async () => saved.importFile,
@@ -238,6 +238,12 @@ const pickFrom = (button, label) => poll(`the menu item ${label}`, async () => {
   if (await evaluate(`!document.querySelector(".popover .menu-item")`)) { await click(button); await wait(500); return false; }
   return pickNow(label);
 });
+// Vault is locked the way a person does it, through the three dots, whatever the button is called at that moment (an update waiting changes its name).
+const lockVault = label => poll(`Lock "${label}" in the menu`, () => evaluate(`(() => {
+  const open = document.querySelector(".popover .menu-item") !== null, button = document.querySelector(".titlebar .tools .tool");
+  if (!open) { button?.click(); return false; }
+  const item = [...document.querySelectorAll(".popover .menu-item")].find(node => node.querySelector(".name")?.textContent === ${JSON.stringify(label)});
+  if (!item) return false; item.click(); return true; })()`));
 const press = (selector, label) => poll(`${selector} "${label}"`, () => evaluate(`(() => { const node = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.textContent.trim() === ${JSON.stringify(label)}); if (!node) return false; node.click(); return true; })()`));
 const rowsText = () => evaluate(`[...document.querySelectorAll(".erow")].map(row => [row.querySelector(".rname").textContent, row.querySelector(".rsub").textContent])`);
 const entryNow = () => evaluate(`document.querySelector(".entry .titles .h")?.textContent ?? null`);
@@ -853,6 +859,11 @@ async function polishScenario({ core, startService, as }) {
 
   say(`polish ${polishLang}: the menu, settings, import and sync`);
   await click(w.menu); await poll("the menu", () => exists(".popover .menu-item")); await polishShoot("menu", { again: reopen(() => click(w.menu)) });
+  // The generator of the menu, as it opens and after Copy; the window changing size closes it, so each size opens it again.
+  const showGenerator = async () => { if (await exists(".popover .generator")) return; await reopen(() => click(w.menu))(); await pick(w.menuGenerator); await poll("the menu generator", () => exists(".popover .generator")); };
+  await showGenerator(); await polishShoot("menu-generator", { again: showGenerator });
+  await polishShoot("menu-generator-copied", { again: async () => { await showGenerator(); if (!(await text()).includes(w.clearsIn)) await click(w.copyHint, "document.querySelector('.popover')"); await showing(w.copiedShort, w.clearsIn); } });
+  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the generator closed", async () => !(await exists(".popover")));
   await reopen(() => click(w.menu))(); await pick(w.menuSettings); await showing(w.settingsTitle); await polishShoot("settings");
   await click(`${w.idleTitle}: ${w.idleChoice(15)}`); await poll("the idle menu", () => exists(".popover .menu-item")); await polishShoot("settings-select", { again: reopen(() => click(`${w.idleTitle}: ${w.idleChoice(15)}`)) });
   await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the menu closed", async () => !(await exists(".popover")));
@@ -871,7 +882,7 @@ async function polishScenario({ core, startService, as }) {
   await listShown();
 
   say(`polish ${polishLang}: locked, an unlock request, a run request and a permission request`);
-  await click(w.lockNow); await showing(w.lockedTitle); await polishShoot("locked");
+  await lockVault(w.lock); await showing(w.lockedTitle); await polishShoot("locked");
   await type("password", wrong); await click(w.unlock); await showing(w.lockedError); await polishShoot("locked-error");
   await click(w.useRecovery); await showing(w.recoveryUnlockTitle); await polishShoot("recovery-unlock"); await click(w.back); await showing(w.lockedTitle);
   const asker = await as("field-notes", "Field Notes"); await manager.apps.allow("field-notes"); await asker.present();
@@ -902,6 +913,10 @@ async function polishScenario({ core, startService, as }) {
   const longApp = await as("northwind-sync", "Northwind Customer Records Synchronisation Service Beta"); await manager.apps.allow("northwind-sync"); await longApp.present();
   const longPermit = await longApp.permissions.request(); await showing("Northwind Customer Records Synchronisation Service Beta (northwind-sync)"); await polishShoot("permission-request-long"); await click(w.deny); await longApp.prompts.wait(longPermit.id);
   await lyra.close(); await longApp.close();
+  // Last, because an update that waits cannot be undone in this run: the menu with the update row, at every size.
+  await poll("the updater started", () => typeof updateEvents["update-downloaded"] === "function");
+  updateEvents["update-downloaded"]({ version: "1.2.0-beta.3" }); await poll("the update dot", () => exists(".titlebar .tool.has-update"));
+  await click(w.menuUpdateReady); await poll("the menu", () => exists(".popover .menu-item")); await polishShoot("menu-update", { again: reopen(() => click(w.menuUpdateReady)) });
   fs.mkdirSync(path.join(root, "build"), { recursive: true }); fs.writeFileSync(path.join(root, "build", `polish-findings-${polishLang}.json`), JSON.stringify([...new Set(polishFindings)], null, 1));
   if (process.env.VAULT_SPACING) fs.writeFileSync(path.join(root, "build", `spacing-${polishLang}.json`), JSON.stringify(spacingResults, null, 1));
   await running.stop(); await manager.close(); await service.shutdown();
@@ -1076,6 +1091,46 @@ async function responsiveProcesses() {
   }
 }
 
+/** The rows of the open menu: each one's name and its hint. */
+const menuRows = () => evaluate("[...document.querySelectorAll('.popover .menu-item')].map(node => [node.querySelector('.name').textContent, node.querySelector('.hint')?.textContent ?? ''])");
+/**
+ * The three dots menu in one language: its rows in order, their shape, and the Updates row answering in place with the menu still open, a press while it checks doing
+ * nothing, and an answer that comes after the menu closed being ignored. The hint and the name never wrap or touch.
+ */
+async function menuScenario(w, language) {
+  const version = (await running.compose()).version.replace(/ \(build \d+\)$/, ""), escape = "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))";
+  check.match(version, /^\d+\.\d+\.\d+/);
+  const open = async () => { await click(w.menu); await poll("the menu", () => exists(".popover .menu-item")); };
+  const row = `[...document.querySelectorAll('.popover .menu-item')].find(node => node.querySelector('.name').textContent === ${JSON.stringify(w.menuUpdates)})`;
+  const hint = () => evaluate(`${row}.querySelector('.hint').textContent`);
+  const fits = async what => plain(`${language}: ${what} fits its row`, await evaluate(`(() => { const item = ${row}, name = item.querySelector('.name'), note = item.querySelector('.hint'), range = document.createRange(); range.selectNodeContents(name); const text = range.getBoundingClientRect(), place = note.getBoundingClientRect(), box = item.getBoundingClientRect(); return [text.right <= place.left, place.right <= box.right - 12 + 0.5, place.height < 20, name.getBoundingClientRect().height < 24, Math.round(box.height)]; })()`), [true, true, true, true, 36]);
+  await open();
+  plain(`${language}: the menu rows`, await menuRows(), [[w.menuGenerator, ""], [w.syncTitle, ""], [w.menuImport, ""], [w.menuSettings, ""], [w.menuUpdates, version], [w.lock, ""]]);
+  plain(`${language}: the menu's shape`, await evaluate(`(() => { const items = [...document.querySelectorAll(".popover .menu-item")].map(node => node.getBoundingClientRect()); return [Math.round(document.querySelector(".popover").getBoundingClientRect().width), items.map(item => Math.round(item.height)), items.slice(1).map((item, at) => Math.round(item.top - items[at].bottom)), document.querySelectorAll(".popover .rule").length, document.querySelectorAll(".popover .line").length, document.querySelector(".popover .menu").classList.contains("flush")]; })()`),
+    [264, [36, 36, 36, 36, 36, 36], [0, 0, 0, 17, 0], 1, 0, true]);
+  check.equal(await evaluate(`${row}.querySelector('.hint').getAttribute('aria-live')`), "polite");
+  await fits(version);
+  let release; const calls = updateCheck.calls;
+  updateCheck.answer = () => new Promise(done => { release = done; });
+  await evaluate(`${row}.click()`); check.equal(await hint(), w.updateChecking); await fits(w.updateChecking);
+  check.equal(await exists(".popover .menu-item"), true); // the menu stays open
+  await evaluate(`${row}.click()`); check.equal(updateCheck.calls, calls + 1); // a press while a check runs does nothing
+  release({ isUpdateAvailable: false, downloadPromise: null }); await poll("up to date", async () => (await hint()) === w.updateCurrent); await fits(w.updateCurrent);
+  updateCheck.answer = () => ({ isUpdateAvailable: true, downloadPromise: Promise.resolve([]) });
+  await evaluate(`${row}.click()`); await poll("downloading", async () => (await hint()) === w.updateDownloading); await fits(w.updateDownloading);
+  updateCheck.answer = () => null; // the updater is inactive
+  await evaluate(`${row}.click()`); await poll("no answer", async () => (await hint()) === w.updateNone); await fits(w.updateNone);
+  updateCheck.answer = () => { throw new Error("offline"); };
+  await evaluate(`${row}.click()`); await poll("no answer after a failure", async () => (await hint()) === w.updateNone);
+  check.equal(await exists(".popover .menu-item"), true);
+  // An answer that comes after the menu closed is ignored: the next menu starts from the version again.
+  updateCheck.answer = () => new Promise(done => { release = done; });
+  await evaluate(`${row}.click()`); check.equal(await hint(), w.updateChecking); await evaluate(escape); await poll("the menu closed", async () => !(await exists(".popover")));
+  release({ isUpdateAvailable: false, downloadPromise: null }); await wait(300);
+  await open(); check.equal(await hint(), version);
+  updateCheck.answer = () => null;
+  await evaluate(escape); await poll("the menu closed", async () => !(await exists(".popover")));
+}
 async function main() {
   const { connect } = await import(pathToFileURL(path.join(root, "packages", "client", "dist", "index.js")).href);
   const { startService } = await import(pathToFileURL(path.join(root, "packages", "service", "dist", "service", "src", "server.js")).href);
@@ -1142,7 +1197,7 @@ async function main() {
   { const { screen } = require("electron"), displays = screen.getAllDisplays(); plain("the display the window is on", displays.length > 1 && screen.getDisplayMatching(win.getBounds()).id === screen.getPrimaryDisplay().id, false); }
   check.equal(wc.getURL(), "app://vault/"); check.equal(win.getTitle(), "Vault");
   check.deepEqual(await evaluate("[typeof require, typeof process, typeof module, typeof Buffer, typeof ipcRenderer, typeof window.electron]"), ["undefined", "undefined", "undefined", "undefined", "undefined", "undefined"]);
-  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["allowImport", "allowImportWithHello", "approveRun", "approveRunWithHello", "cancelClose", "chooseBackup", "close", "confirmClose", "create", "disableHello", "dismissPrompt", "dismissTour", "enableHello", "entries", "entryAttach", "entryAttachDropped", "entryCode", "entryCopy", "entryCopyCode", "entryCopySelection", "entryDiscard", "entryDownload", "entryFavorite", "entryOpen", "entryOpenSite", "entryRemove", "entryReveal", "entrySave", "entryUndo", "finishSetup", "fitRequest", "importCancel", "importChoose", "importCommit", "importDetail", "importDropped", "importPreview", "installUpdate", "interact", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "lock", "minimize", "onState", "openVault", "printRecoverySheet", "recover", "restoreBackup", "retry", "saveRecoverySheet", "saveSettings", "setListWidth", "state", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "syncCancel", "syncChooseFolder", "syncJoin", "syncLeave", "syncMove", "syncNow", "syncSetup", "syncSignIn", "syncSignOut", "syncStatus", "syncWait", "toggleMaximize", "unlock", "unlockWithHello"]);
+  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["allowImport", "allowImportWithHello", "approveRun", "approveRunWithHello", "cancelClose", "checkUpdate", "chooseBackup", "close", "confirmClose", "create", "disableHello", "dismissPrompt", "dismissTour", "enableHello", "entries", "entryAttach", "entryAttachDropped", "entryCode", "entryCopy", "entryCopyCode", "entryCopySelection", "entryDiscard", "entryDownload", "entryFavorite", "entryOpen", "entryOpenSite", "entryRemove", "entryReveal", "entrySave", "entryUndo", "finishSetup", "fitRequest", "importCancel", "importChoose", "importCommit", "importDetail", "importDropped", "importPreview", "installUpdate", "interact", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "lock", "minimize", "onState", "openVault", "printRecoverySheet", "recover", "restoreBackup", "retry", "saveRecoverySheet", "saveSettings", "setListWidth", "state", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait", "syncCancel", "syncChooseFolder", "syncJoin", "syncLeave", "syncMove", "syncNow", "syncSetup", "syncSignIn", "syncSignOut", "syncStatus", "syncWait", "toggleMaximize", "unlock", "unlockWithHello"]);
   check.equal(await evaluate("Object.isFrozen(window.vault)"), true);
   check.equal(await evaluate("(() => { try { window.vault.create = () => 0; } catch {} return typeof window.vault.create; })()"), "function");
   check.equal(await evaluate("typeof window.vault.invoke"), "undefined");
@@ -1246,21 +1301,21 @@ async function main() {
   check.equal(await evaluate("[...document.querySelectorAll('button')].find(item => item.textContent.trim() === 'Open Vault').disabled"), false);
   await click("Open Vault"); await showing("Your vault is empty", "Import", "Add an entry");
   check.equal(await evaluate("!!document.querySelector('.sheet, .page')"), false);
-  check.equal(await evaluate("document.querySelectorAll('.titlebar .tool').length"), 2);
+  check.equal(await evaluate("document.querySelectorAll('.titlebar .tool').length"), 1);
   check.equal(await exists(".empty button[disabled]"), false);
 
   say("the tips show once after the first open, two cards, and the dismissal is kept in the app's own folder");
   await showing("Welcome to Vault", "1 of 2", "Add or import", "Add an entry with +, or bring passwords from a browser or another manager with Import.", "Copy, then it clears", "One unlock for every app", "Got it", "More");
   check.equal((await running.compose()).tour, true); check.equal(fs.existsSync(path.join(home, "app", "tour.json")), false);
   await shoot("tour", true);
-  await click("More"); await showing("A few more things", "2 of 2", "Lock in the title bar closes Vault for every app. It also locks itself when idle.", "Recovery key", "Done"); await shoot("tour-more", true);
+  await click("More"); await showing("A few more things", "2 of 2", "Lock, in the menu, closes Vault for every app. It also locks itself when idle.", "Recovery key", "Done"); await shoot("tour-more", true);
   await click("Done"); await gone("A few more things");
   await poll("the dismissal kept", async () => fs.existsSync(path.join(home, "app", "tour.json"))); plain("the file", JSON.parse(fs.readFileSync(path.join(home, "app", "tour.json"), "utf8")), { dismissed: true });
   check.equal((await running.compose()).tour, false);
   await shoot("empty");
 
-  say("lock from the title bar, a wrong password, the right one");
-  await click("Lock Vault now"); await showing("Vault is locked", "Use recovery key");
+  say("lock from the menu, a wrong password, the right one");
+  await lockVault("Lock"); await showing("Vault is locked", "Use recovery key");
   check.equal(await unlocked(), false);
   check.equal(await evaluate("document.querySelectorAll('.titlebar .tool').length"), 0);
   check.equal(await evaluate("[...document.querySelectorAll('button')].some(item => item.textContent.trim() === 'Windows Hello')"), false);
@@ -1456,7 +1511,7 @@ async function main() {
     await give("async () => { const c = document.createElement('canvas'); c.width = 900; c.height = 300; const x = c.getContext('2d'); x.fillStyle = '#ff0000'; x.fillRect(0, 0, 900, 300); x.fillStyle = '#00ff00'; x.fillRect(300, 0, 300, 300); return new File([await new Promise(done => c.toBlob(done))], 'a.png', { type: 'image/png' }); }");
     await poll("the picture", async () => (await look(".pickicon"))[2]); check.equal(await exists("form.formpane .notice.error"), false); await saveIcon(); check.match(await stored(), /^image:UklGR/);
     const pixels = selector => evaluate(`(() => { const canvas = document.querySelector('${selector} canvas'); if (!canvas) return null; const copy = Object.assign(document.createElement("canvas"), { width: 96, height: 96 }).getContext("2d", { willReadFrequently: true }); copy.drawImage(canvas, 0, 0); const at = (x, y) => [...copy.getImageData(x, y, 1, 1).data].map(value => value > 127 ? 1 : 0).join(""); return [at(6, 48), at(48, 48), at(90, 48)]; })()`);
-    await poll("the picture's middle in the list", async () => String(await pixels(".erow.on")) === "0101,0101,0101"); await click("Lock Vault now"); await showing("Vault is locked"); await type("password", changed); await click("Unlock"); await listShown(); await choose("Atlas Card"); await poll("the picture after a lock", async () => String(await pixels(".entry .head")) === "0101,0101,0101");
+    await poll("the picture's middle in the list", async () => String(await pixels(".erow.on")) === "0101,0101,0101"); await lockVault("Lock"); await showing("Vault is locked"); await type("password", changed); await click("Unlock"); await listShown(); await choose("Atlas Card"); await poll("the picture after a lock", async () => String(await pixels(".entry .head")) === "0101,0101,0101");
     await openIcons(); await click("Letter"); await saveIcon(); plain("the letter again", [await stored(), (await look(".erow.on")).slice(1)], [undefined, [false, false, "A"]]);
     // These steps use up most of the minute's calls; the ones that follow start in the next minute.
     await wait(61000);
@@ -1469,7 +1524,7 @@ async function main() {
   await evaluate("document.querySelector('.dropzone').click()"); await showing("synthetic.keystore", "4 KB");
   await shoot("add-document", true); await click("Save"); await poll("the document", async () => (await entryNow()) === "Lease contract");
   check.equal((await rowOf("Lease contract")).entry.files.length, 1); await showing("synthetic.keystore", "4 KB");
-  await click("Lock Vault now"); await showing("Vault is locked"); await type("password", changed); await click("Unlock"); await listShown(); await choose("Lease contract");
+  await lockVault("Lock"); await showing("Vault is locked"); await type("password", changed); await click("Unlock"); await listShown(); await choose("Lease contract");
   await click("Save synthetic.keystore"); await poll("the downloaded file", () => fs.existsSync(saved.download)); await showing("File saved");
   const downloadedFile = fs.readFileSync(saved.download); check.equal(createHash("sha256").update(downloadedFile).digest("hex") === createHash("sha256").update(attachmentBytes).digest("hex"), true); attachmentBytes.fill(0); downloadedFile.fill(0);
   await click("Edit"); await click("Remove synthetic.keystore"); check.equal(await count(".filelist .frow"), 0); await click("Save"); await poll("the document without files", async () => (await entryNow()) === "Lease contract" && (await rowOf("Lease contract")).entry.files.length === 0);
@@ -1793,23 +1848,78 @@ async function main() {
   }
   await poll("the list again", async () => (await count(".erow")) === 8);
 
-  say("the menu: Apps and Export say where they are; Import, Settings and the tips work");
-  await click("Menu"); await poll("the menu", () => exists(".popover .menu-item"));
-  await showing("Apps", "In the command line for now: vault apps", "Import", "Export", "In the command line for now: vault export", "Settings", "Show the tips again");
-  // Only a line that gives a state stays: the two entries that exist only in the command line say so, and nothing else carries one.
-  plain("the menu lines that stay", await evaluate("[...document.querySelectorAll('.popover .menu-item')].filter(node => node.querySelector('.line')).map(node => node.querySelector('.name').textContent)"), ["Apps", "Export"]);
-  plain("the menu lines", await evaluate("[...document.querySelectorAll('.popover .menu-item')].map(node => [node.querySelector('.name').textContent, node.getAttribute('aria-disabled')])"),
-    [["Apps", "true"], ["Import", null], ["Export", "true"], ["Settings", null], ["Show the tips again", null]]);
-  await evaluate("[...document.querySelectorAll('.popover .menu-item')][0].click()"); check.equal(await exists(".popover"), true); check.equal(await exists(".main"), true);
-  await shoot("menu-open", true);
-  await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); await poll("the menu to close", async () => !(await exists(".popover")));
-  await click("Menu"); await pick("Show the tips again"); await showing("Welcome to Vault", "1 of 2", "Add or import"); await click("Got it"); await gone("Welcome to Vault");
+  say("the menu: Generator, Sync, Import, Settings, Updates and Lock, in both languages; Updates answers in its own row");
+  await menuScenario(words.en, "en"); await setting({ language: "es" }); await listShown(); await menuScenario(words.es, "es"); await setting({ language: "en" }); await listShown();
+
+  say("the generator of the menu: a password, Copy puts exactly it on the clipboard and the panel stays open, nothing else is touched");
+  {
+    const entriesBefore = (await manager.entries.list()).length, previewNow = () => read(".popover .generator .preview"), button = `[...document.querySelectorAll('.popover .generator .foot .btn')][0]`, escape = "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))";
+    await click("Menu"); await pick("Generator"); await poll("the generator", () => exists(".popover .generator"));
+    plain("the panel", await evaluate(`(() => { const box = document.querySelector(".popover").getBoundingClientRect(), anchor = document.querySelector(".titlebar .tool").getBoundingClientRect(); return [document.querySelector(".popover").getAttribute("aria-label"), Math.round(box.width), Math.round(box.right) === Math.round(anchor.right), document.activeElement === ${button}, ${button}.textContent, document.querySelector(".popover .generator .foot [role=status]").textContent]; })()`), ["Generate a password", 340, true, true, "Copy", ""]);
+    await set(".popover .generator .slider", "20");
+    const first = await previewNow(); check.match(first, /^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[!@#$%^&*\-_=+?])[A-Za-z0-9!@#$%^&*\-_=+?]{20}$/);
+    const width = await evaluate(`${button}.getBoundingClientRect().width`);
+    const writes = board.writes; await click("Copy", "document.querySelector('.popover')");
+    await poll("the copy", async () => board.writes === writes + 1 && board.text === first);
+    await showing("Copied", "Clears in 30 seconds"); check.equal(await exists(".popover .generator"), true);
+    plain("the button after Copy", await evaluate(`[${button}.textContent, ${button}.getBoundingClientRect().width === ${width}, !!${button}.querySelector("svg"), document.querySelector(".popover .generator .foot [role=status]").textContent]`), ["Copied", true, true, "Clears in 30 seconds"]);
+    await capture("generator-menu-copied");
+    await poll("the clipboard cleared", async () => board.text === ""); // the protected path clears it by itself
+    await click("Make another"); await poll("the button back", async () => (await evaluate(`${button}.textContent`)) === "Copy");
+    // Another password, the slider and a switch each put the button back.
+    for (const change of [() => click("Make another"), () => set(".popover .generator .slider", "24"), () => press(".popover .generator .checkbox", "Symbols")]) {
+      await click("Copy", "document.querySelector('.popover')"); await showing("Copied");
+      await change(); await poll("the button back", async () => (await evaluate(`[${button}.textContent, document.querySelector(".popover .generator .foot [role=status]").textContent, ${button}.getBoundingClientRect().width === ${width}]`)).join("|") === "Copy||true");
+    }
+    check.match(await previewNow(), /^[A-Za-z0-9]{24}$/);
+    await press(".popover .generator .checkbox", "Symbols"); await set(".popover .generator .slider", "20"); // the choices of the next panel are the defaults again
+    // A selection of the preview copied with Ctrl+C goes the same protected way.
+    const chosen = await previewNow(), writes2 = board.writes;
+    check.equal(await evaluate(`(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector(".popover .generator .preview")); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); return document.dispatchEvent(new ClipboardEvent("copy", { cancelable: true, bubbles: true })); })()`), false);
+    await poll("the selection copied", async () => board.writes === writes2 + 1 && board.text === chosen);
+    // The three dots close it, and Escape closes it and gives the focus back to them.
+    await click("Menu"); await poll("the panel closed", async () => !(await exists(".popover")));
+    await click("Menu"); await pick("Generator"); await poll("the generator", () => exists(".popover .generator"));
+    await evaluate(escape); await poll("the panel closed", async () => !(await exists(".popover")));
+    check.equal(await evaluate("document.activeElement?.getAttribute('aria-label')"), "Menu");
+    // With the panel closed a copy of a selection is the browser's own again.
+    check.equal(await evaluate(`(() => { const probe = document.createElement("span"); probe.textContent = "x"; document.body.append(probe); const range = document.createRange(); range.selectNodeContents(probe); getSelection().removeAllRanges(); getSelection().addRange(range); const result = document.dispatchEvent(new ClipboardEvent("copy", { cancelable: true, bubbles: true })); probe.remove(); return result; })()`), true);
+    // Nothing was created, and a form with text in it is not touched.
+    check.equal((await manager.entries.list()).length, entriesBefore);
+    await click("Add an entry"); await pick("Login"); await set('input[name="title"]', "Half typed"); await set('input[name="username"]', "half.typed");
+    await click("Menu"); await pick("Generator"); await poll("the generator", () => exists(".popover .generator")); await click("Copy", "document.querySelector('.popover')"); await showing("Copied");
+    await evaluate(escape); await poll("the panel closed", async () => !(await exists(".popover")));
+    plain("the form as it was", await evaluate("[document.querySelector('form.formpane') !== null, document.querySelector('input[name=title]').value, document.querySelector('input[name=username]').value, document.querySelector('input[name=password]').value]"), [true, "Half typed", "half.typed", ""]);
+    check.equal((await manager.entries.list()).length, entriesBefore);
+    await click("Cancel"); await poll("the form closed", async () => !(await exists("form.formpane")));
+  }
+
+  say("Sync and Import from the menu open their page, and Back returns to the page they were opened from");
+  {
+    const w = words.en;
+    await click("Menu"); await pick("Sync"); await showing(w.syncPageTitle, w.viaAccount);
+    await click("Menu"); await pick("Sync"); await showing(w.syncPageTitle, w.viaAccount); // already there: nothing breaks
+    await click(w.backToList); await listShown();
+    await click("Menu"); await pick("Settings"); await showing(w.idleTitle);
+    await click("Menu"); await pick("Sync"); await showing(w.syncPageTitle, w.viaAccount);
+    await click("Menu"); await pick("Sync"); await showing(w.syncPageTitle);
+    await click(w.backToList); await showing(w.idleTitle); check.equal(await exists(".main"), false); // back goes to the settings, not the list
+    await click("Menu"); await pick("Import"); await showing(w.importTitle);
+    await click("Menu"); await pick("Import"); await showing(w.importTitle);
+    await click(w.backToList); await showing(w.idleTitle); check.equal(await exists(".main"), false);
+    await click("Menu"); await pick("Sync"); await showing(w.syncPageTitle); await click("Menu"); await pick("Import"); await showing(w.importTitle); // from one page to the other
+    await click(w.backToList); await showing(w.idleTitle);
+    await click(w.backToList); await listShown();
+  }
 
   say("the settings: each choice is saved when it is made and applied at once");
   await click("Menu"); await pick("Settings"); await showing("Settings", "Lock after idle", "Lock when the last app closes", "Windows Hello", "Language", "Sync", "Keep this vault the same on every computer, encrypted before it leaves.", "Set up");
   check.equal(await exists(".main"), false);
   plain("the controls", await evaluate("[...document.querySelectorAll('.select, .toggle')].map(node => node.getAttribute('aria-label') + '|' + (node.getAttribute('aria-checked') ?? ''))"),
     ["Lock after idle: 15 minutes|", "Lock when the last app closes|false", "Windows Hello|false", "Language: English|"]);
+  // The tips are shown again from here: Show goes to the list with the first card on it.
+  await showing("Tips", "Show"); await click("Show"); await showing("Welcome to Vault", "1 of 2", "Add or import"); check.equal(await exists(".main"), true); await click("Got it"); await gone("Welcome to Vault");
+  await click("Menu"); await pick("Settings"); await showing("Lock after idle", "Set up");
   const resync = async () => { settings = await manager.settings.get(); };
   await shoot("settings", true);
   await click("Lock after idle: 15 minutes"); await showing("1 minute", "5 minutes", "30 minutes", "1 hour", "4 hours"); check.equal(await count(".popover .menu-item"), 6); await shoot("idle-open", true);
@@ -1903,22 +2013,49 @@ async function main() {
   await click("Back to the list"); await listShown(); await showing("Choose an entry to see it.");
   await wait(CLIPBOARD_MS + 300);
 
-  say("Lock is an icon alone; a downloaded update is marked left of it, and the mark asks again");
+  // The stages above used most of the calls the service takes in a minute; this one locks and unlocks, so it starts on a new minute.
+  await wait(61000);
+  say("a downloaded update puts a dot on the three dots and Update first in the menu; locked, the menu has that row alone");
   const titleTools = () => evaluate("[...document.querySelectorAll('.titlebar .tools button')].map(node => [node.getAttribute('aria-label'), node.textContent, !!node.querySelector('svg')])");
-  plain("the title bar without an update", await titleTools(), [["Lock Vault now", "", true], ["Menu", "", true]]);
-  check.equal(updateAsks.length, 0);
+  const probe = property => evaluate(`(() => { const node = document.createElement("i"); node.style.color = "var(${property})"; document.body.append(node); const value = getComputedStyle(node).color; node.remove(); return value; })()`);
+  const escapeKey = "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))";
+  plain("the title bar without an update", await titleTools(), [["Menu", "", true]]); check.equal(await exists(".titlebar .tool.has-update"), false); check.equal(updateAsks.length, 0);
   await poll("the updater started", () => typeof updateEvents["update-downloaded"] === "function");
+  // A menu anchored in the title bar closes when the bar is drawn again for the update.
+  await click("Menu"); await poll("the menu", () => exists(".popover .menu-item"));
   updateEvents["update-downloaded"]({ version: "1.1.0-beta.2" });
-  await poll("the update mark", () => exists(".titlebar .tools .update"));
-  plain("the title bar with an update", await titleTools(), [["Update available", "", true], ["Lock Vault now", "", true], ["Menu", "", true]]);
+  await poll("the update dot", () => exists(".titlebar .tool.has-update")); check.equal(await exists(".popover"), false);
+  plain("the title bar with an update", await titleTools(), [["Menu, update available", "", true]]);
   await poll("the first question", () => updateAsks.length === 1); check.equal(updateAsks[0].message, "A new version of Vault is ready: 1.1.0 beta (build 2)");
-  await capture("update-mark-en");
+  const dot = await evaluate(`(() => { const style = getComputedStyle(document.querySelector(".titlebar .tool.has-update"), "::after"); return [style.position, style.width, style.height, style.top, style.right, style.borderRadius, style.backgroundColor, style.boxShadow]; })()`);
+  const primary = await probe("--primary"), chrome = await probe("--chrome");
+  plain("the dot", dot, ["absolute", "8px", "8px", "3px", "3px", "50%", primary, `${chrome} 0px 0px 0px 2px`]);
+  // A popover anchored elsewhere stays when a newer update draws the bar again.
+  await click("Add an entry"); await poll("the Add menu", () => exists(".popover .menu-item"));
+  updateEvents["update-downloaded"]({ version: "1.2.0-beta.1" });
+  await poll("the second question", () => updateAsks.length === 2); check.equal(updateAsks[1].message, "A new version of Vault is ready: 1.2.0 beta (build 1)");
+  await poll("the state with the newer update", async () => (await evaluate("window.vault.state().then(state => state.update)")) === "1.2.0 beta (build 1)"); await wait(300);
+  check.equal(await count(".popover .menu-item"), 8); await evaluate(escapeKey); await poll("the Add menu closed", async () => !(await exists(".popover")));
+  await click("Menu, update available"); await poll("the menu", () => exists(".popover .menu-item"));
+  plain("the menu with an update", await menuRows(), [["Update", "1.2.0 beta"], ["Generator", ""], ["Sync", ""], ["Import", ""], ["Settings", ""], ["Lock", ""]]);
+  plain("the menu with an update, rules and brass", await evaluate(`(() => { const rows = [...document.querySelectorAll(".popover .menu-item")], colour = node => getComputedStyle(node).color; return [document.querySelectorAll(".popover .rule").length, colour(rows[0].querySelector(".name")), colour(rows[0].querySelector("svg")), colour(rows[1].querySelector(".name")) !== colour(rows[0].querySelector(".name"))]; })()`), [2, primary, primary, true]);
+  await capture("update-menu-en");
+  await evaluate(escapeKey); await poll("the menu closed", async () => !(await exists(".popover")));
   await setting({ language: "es" });
-  plain("the title bar with an update, in Spanish", await titleTools(), [["Actualización disponible", "", true], ["Bloquear Vault ahora", "", true], ["Menú", "", true]]);
-  await capture("update-mark-es");
+  plain("the title bar with an update, in Spanish", await titleTools(), [["Menú, actualización disponible", "", true]]);
+  await click("Menú, actualización disponible"); await poll("the menu", () => exists(".popover .menu-item"));
+  plain("the menu with an update, in Spanish", await menuRows(), [["Actualizar", "1.2.0 beta"], ["Generador", ""], ["Sincronización", ""], ["Importar", ""], ["Ajustes", ""], ["Bloquear", ""]]);
+  await capture("update-menu-es");
+  await evaluate(escapeKey); await poll("the menu closed", async () => !(await exists(".popover")));
   await setting({ language: "en" });
-  await click("Update available"); await poll("the question asked again", () => updateAsks.length === 2);
-  check.deepEqual(updateInstalls, []); check.equal(await exists(".titlebar .tools .update"), true); // later: nothing installs and the mark stays
+  // Locked, the button stays while an update waits, with that one row; Update asks again and never installs by itself.
+  await lockVault("Lock"); await showing("Vault is locked");
+  plain("the title bar locked with an update", await titleTools(), [["Menu, update available", "", true]]);
+  await click("Menu, update available"); await poll("the menu", () => exists(".popover .menu-item"));
+  plain("the locked menu", await menuRows(), [["Update", "1.2.0 beta"]]);
+  await pick("Update"); await poll("the question asked again", () => updateAsks.length === 3);
+  check.deepEqual(updateInstalls, []); check.equal(await exists(".titlebar .tool.has-update"), true); // later: nothing installs and the dot stays
+  await type("password", changed); await click("Unlock"); await listShown();
 
   say("the window controls ask the window, and the page raised no errors");
   controls.length = 0; await click("Minimize"); await click("Maximize"); await click("Close"); await poll("the window calls", async () => controls.join() === "minimize,maximize,close");

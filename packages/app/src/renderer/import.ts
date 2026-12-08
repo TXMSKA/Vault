@@ -4,7 +4,7 @@ import { icon } from "./icons.ts";
 import { fieldTitle } from "./kinds.ts";
 import { closePopovers, openMenu, opened } from "./menu.ts";
 import { busy, button, checkbox, choice, iconButton, notice, reason } from "./parts.ts";
-import { session } from "./session.ts";
+import { origin, session } from "./session.ts";
 import { bridge, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
 import type { Dictionary } from "./i18n.ts";
@@ -22,8 +22,8 @@ const progress = {
 const restart = () => {
   progress.step = "start"; progress.source = "auto"; progress.file = ""; progress.preview = undefined; progress.mapping = null; progress.at = 0; progress.choices = new Map(); progress.rest = undefined; progress.result = undefined; progress.reveal = false;
 };
-/** Opens the import page from the list or from the settings, always at its first step. */
-export function openImport() { restart(); session.from = session.page === "settings" ? "settings" : "list"; session.page = "import"; view.redraw(); }
+/** Opens the import page from the list or from the settings, always at its first step. Where it already is, nothing changes. */
+export function openImport() { if (session.page === "import") return; restart(); session.from = origin(); session.page = "import"; view.redraw(); }
 
 const failureText = (t: Dictionary, code: string) => reason(t, code, {
   wrong_format: t.importWrongFormat, encrypted_export: t.importEncrypted, invalid: t.importEmptyFile, too_large: t.importTooLarge, vault_full: t.importFull,

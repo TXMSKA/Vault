@@ -46,6 +46,8 @@ p, h1 { margin: 0; }
 .tool.icon-only { width: 28px; padding: 0; justify-content: center; }
 .tool:hover:not(:disabled) { background: var(--hover); }
 .tool:disabled { opacity: 0.5; }
+.tool.has-update { position: relative; }
+.tool.has-update::after { content: ""; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 2px var(--chrome); }
 /* The window controls fill the bar above its bottom line; at 36 px they stood half a pixel out of the window and over the line. */
 .controls { display: flex; align-self: stretch; margin-left: 8px; }
 .wc { display: grid; place-items: center; width: 44px; height: 100%; color: var(--soft); }
@@ -298,21 +300,25 @@ form.card { margin: 0; }
 /* Menus and popovers: an open list under its control */
 .popover { position: fixed; z-index: 60; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-2); }
 .menu { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+.menu.flush { gap: 0; }
 .menu .rule { height: 1px; margin: 8px 0; background: var(--line); }
 .menu-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 12px; border-radius: 8px; }
-.menu-item.tall { align-items: flex-start; padding: 8px 12px; }
-.menu-item:hover:not(.off), .menu-item:focus-visible { background: var(--surface-3); }
-.menu-item.off { opacity: 0.62; }
+.menu-item:hover, .menu-item:focus-visible { background: var(--surface-3); }
 .menu-item > .icon { flex: none; color: var(--soft); }
 .menu-item[aria-checked="true"] > .icon:last-child { color: var(--primary); }
 .menu-item .copy { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
 .menu-item .name { font: 500 14px/20px var(--sans); color: var(--title); }
-.menu-item .line { font: 400 12px/17px var(--sans); color: var(--soft); }
 .menu-item .hint { font: 400 12px/17px var(--sans); color: var(--soft); }
+.menu.flush .name, .menu.flush .hint { white-space: nowrap; }
+.menu.flush .hint { flex: none; }
+.menu-item.brass > .icon, .menu-item.brass .name { color: var(--primary); }
 .generator { display: flex; flex-direction: column; gap: 16px; padding: 16px; }
 .generator .row { display: flex; align-items: center; gap: 8px; }
 .generator .row.gap16 { gap: 16px; }
 .generator .row { flex-wrap: wrap; }
+.generator .row.foot { flex-wrap: nowrap; }
+.generator .foot > .hint { flex: 1; min-width: 0; }
+.generator .foot > .btn { flex: none; min-width: 112px; }
 .preview { padding: 8px 12px; border-radius: 8px; background: var(--surface); font: 400 14px/20px var(--mono); color: var(--title); overflow-wrap: anywhere; }
 .slider { -webkit-appearance: none; appearance: none; width: 100%; height: 20px; margin: 0; background: transparent; }
 .slider::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: linear-gradient(to right, var(--primary) var(--fill, 0%), var(--surface-3) var(--fill, 0%)); }
@@ -472,7 +478,7 @@ form.card { margin: 0; }
 }
 
 /* Pressed: every control that shades on hover shades one step further while it is held. */
-.btn:active:not(:disabled), .ib:active:not(:disabled), .tool:active:not(:disabled), .wc:active, .erow:active, .filter:active, .menu-item:active:not(.off), .toast-action:active, .small:active, .dropzone:active:not(:disabled), .frow.copyable:active { background: var(--surface-3); }
+.btn:active:not(:disabled), .ib:active:not(:disabled), .tool:active:not(:disabled), .wc:active, .erow:active, .filter:active, .menu-item:active, .toast-action:active, .small:active, .dropzone:active:not(:disabled), .frow.copyable:active { background: var(--surface-3); }
 .btn.primary:active:not(:disabled), .add:active:not(:disabled) { background: var(--primary-hover); filter: brightness(0.9); }
 .wc.close:active { background: var(--error-wash); color: var(--error); filter: brightness(0.92); }
 .select:active, .toggle:active { filter: brightness(0.92); }

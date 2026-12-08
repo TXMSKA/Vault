@@ -79,5 +79,6 @@ export function settingsScreen(context: Context): HTMLElement {
       setting(t.languageTitle, undefined, select("language", t.languageTitle, LANGUAGE_CHOICES, t.languageChoice)),
       syncSetting(t),
       importSetting(t),
+      setting(t.tipsTitle, undefined, div("synccontrol", button(t.tipsShow, { onclick: () => { session.page = "list"; session.tips = 1; view.redraw(); } }))),
       status, state.version ? h("p", { class: "line about" }, `Vault ${state.version}`) : null));
 }

@@ -10,6 +10,7 @@ export type UpdaterPort = {
   setFeedURL(feed: typeof FEED): void;
   on(event: "update-downloaded", listener: (info: { version: string }) => void): unknown;
   on(event: "error", listener: (error: unknown) => void): unknown;
+  /** electron-updater 6 answers null when it is inactive, else the result of the check: whether an update was found and the download that started. */
   checkForUpdates(): Promise<unknown>;
   quitAndInstall(silent: boolean, runAfter: boolean): void;
 };
@@ -45,7 +46,7 @@ const realTimers: Timers = {
  * Checks 10 seconds after `start` and every 6 hours after that. A downloaded update is offered once per version in a run: the person installs it
  * now (Vault quits, installs silently and opens again) or later, and later means the question comes back at the next start, when the check finds the
  * same update already downloaded. Nothing installs without the answer. While a downloaded update waits, `ready` answers true (the title bar shows it) and
- * `offerAgain` asks the same question again whenever the person wants.
+ * `offerAgain` asks the same question again whenever the person wants, and `checkNow` checks at once for the menu's Updates row.
  */
 export function createUpdates(options: { updater(): Promise<UpdaterPort>; packaged: boolean; disabled?: boolean; language(): Language; ask(text: UpdateText): Promise<"install" | "later">; changed?(): void; timers?: Timers }) {
   const timers = options.timers ?? realTimers, offered = new Set<string>();
@@ -57,7 +58,9 @@ export function createUpdates(options: { updater(): Promise<UpdaterPort>; packag
     catch { /* a dialog that cannot show leaves the update downloaded for the next start */ }
     finally { asking = false; }
   }
-  const check = () => { void updater?.checkForUpdates().catch(() => undefined); };
+  /** A download that fails is not an unhandled rejection: its error reaches the updater's error listener, and nobody else needs it. */
+  const settled = (result: unknown) => { const download = (result as { downloadPromise?: Promise<unknown> | null } | null)?.downloadPromise; if (download && typeof download.catch === "function") download.catch(() => undefined); };
+  const check = () => { void updater?.checkForUpdates().then(settled, () => undefined); };
   return {
     /** Answers whether updates run. A second call does nothing. */
     async start(): Promise<boolean> {
@@ -74,6 +77,18 @@ export function createUpdates(options: { updater(): Promise<UpdaterPort>; packag
     },
     /** Whether a downloaded update waits for the person's answer. */
     ready: () => !stopped && waiting !== undefined,
+    /** The label of the downloaded update that waits ("" when it is not a version), or null when none waits. */
+    label: (): string | null => !stopped && waiting !== undefined ? versionLabel(waiting) : null,
+    /** Checks now, for the person's press. `found` says an update was found, and its download has started; any failure, null included, is a failed check. */
+    async checkNow(): Promise<{ ok: true; found: boolean } | { ok: false; code: string }> {
+      if (stopped || !started || !updater) return { ok: false, code: "unavailable" };
+      try {
+        const result = await updater.checkForUpdates() as { isUpdateAvailable?: unknown } | null;
+        if (result === null || typeof result !== "object") return { ok: false, code: "unavailable" };
+        settled(result);
+        return { ok: true, found: result.isUpdateAvailable === true };
+      } catch { return { ok: false, code: "unavailable" }; }
+    },
     /** Asks about the downloaded update again; nothing when none waits or the question is already open. */
     offerAgain: async () => { if (!stopped && waiting !== undefined) await offer(waiting, true); },
     stop() { stopped = true; if (first !== undefined) timers.clear(first); if (repeat !== undefined) timers.clear(repeat); first = repeat = undefined; },

@@ -125,6 +125,7 @@ export const SHAPES = {
   minimize: null,
   toggleMaximize: null,
   installUpdate: null,
+  checkUpdate: null,
   close: null,
   state: null,
 } as const satisfies Record<string, Record<string, Check> | Check | null>;
