@@ -85,22 +85,30 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
   })));
   if (entry.note.filled) rows.push(rowFor({ label: entry.kind === "note" ? t.fieldLabel("text") : t.noteLabel, part: "note", secret: true, block: true }));
   function codeRow(): HTMLElement {
-    let code: string | undefined, expires = 0, bad = false, fetching = false;
-    const value = h("div", { class: "value mono accent" }, `${"•".repeat(3)} ${"•".repeat(3)}`), seconds = h("span", { class: "seconds" }, "");
+    let code: string | undefined, expires = 0, retryAt = 0, bad = false, fetching = false;
+    const hidden = `${"•".repeat(3)} ${"•".repeat(3)}`;
+    const value = h("div", { class: "value mono accent" }, hidden), seconds = h("span", { class: "seconds" }, "");
     seconds.setAttribute("aria-label", t.secondsAria);
     const paint = () => {
       if (bad) { value.className = "value"; value.textContent = t.codeInvalid; seconds.textContent = ""; return; }
+      value.className = "value mono accent";
       if (code) { value.textContent = codeGroups(code); seconds.textContent = t.secondsLeft(Math.max(0, Math.ceil((expires - Date.now()) / 1000))); }
+      else { value.textContent = hidden; seconds.textContent = ""; }
     };
     const fetchCode = async () => {
       fetching = true; const result = await bridge.entryCode({ id: entry.id }); fetching = false;
       if (disposed) return;
-      if (result.ok) { code = result.code; expires = Date.now() + result.remaining * 1000; bad = false; } else { code = undefined; bad = true; }
+      // Only a key that cannot be read is final; any other failure (a busy service, a locked vault) clears the code and asks again in 5 seconds.
+      if (result.ok) { code = result.code; expires = Date.now() + result.remaining * 1000; bad = false; }
+      else { code = undefined; bad = result.code === "invalid_code_key"; retryAt = Date.now() + 5000; }
       paint();
     };
     void fetchCode();
-    // Once a second the seconds go down; at zero the next code is asked for.
-    timer ??= window.setInterval(() => { if (code) { paint(); if (!fetching && Date.now() >= expires) void fetchCode(); } }, 1000);
+    // Once a second the seconds go down; at zero the next code is asked for, and after a failure it is asked for again once the wait is over.
+    timer ??= window.setInterval(() => {
+      if (code) { paint(); if (!fetching && Date.now() >= expires) void fetchCode(); }
+      else if (!bad && !fetching && Date.now() >= retryAt) void fetchCode();
+    }, 1000);
     value.setAttribute("data-protected", "");
     const label = t.oneTimeCode;
     return copyTarget(div("frow", div("fcopy", h("span", { class: "label" }, label), value), seconds, copyHint()), t.copyField(label), async () => {

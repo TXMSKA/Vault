@@ -1685,6 +1685,36 @@ async function main() {
   }
   await shoot("list", true);
 
+  say("a one-time code that cannot be asked for goes back to its dots and is asked for again; only a key that is not valid says so and stops");
+  {
+    // The window's call is answered here, not by the app: the ipcMain handler of vault:entryCode is swapped for a stand-in (the original is read from ipcMain's own table
+    // and put back at the end of this block, also when a check fails).
+    const { ipcMain } = require("electron"), channel = "vault:entryCode", original = ipcMain._invokeHandlers.get(channel);
+    check.equal(typeof original, "function", "the entryCode handler is registered");
+    let answer = "unavailable", calls = 0, active = 0, mostActive = 0;
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, async (event, payload) => {
+      if (answer === "real") return original(event, payload);
+      calls++; active++; mostActive = Math.max(mostActive, active); await wait(1200); active--;
+      return { ok: false, code: answer };
+    });
+    const codeRow = () => evaluate(`(() => { const row = [...document.querySelectorAll(".entry .frow")].find(item => item.querySelector(".seconds")); return [row.querySelector(".value").textContent, row.querySelector(".seconds").textContent]; })()`);
+    const answered = async (total, what) => { await poll(what, async () => calls === total && active === 0, 20000); await frame(); await wait(100); };
+    const reopen = async () => { await choose("Atlas Card"); await choose("Northwind Mail"); };
+    try {
+      await reopen(); await answered(1, "the first failed answer");
+      plain("a failed answer goes back to the dots, no seconds, nothing said", [await codeRow(), (await text()).includes("The one-time code key is not valid.")], [["••• •••", ""], false]);
+      await answered(2, "the second asking, five seconds later"); plain("still the dots after the second failure", await codeRow(), ["••• •••", ""]);
+      plain("one request in flight at most", mostActive, 1);
+      answer = "real"; await poll("the code by itself", async () => /^\d{3} \d{3}$/.test((await codeRow())[0]), 20000);
+      check.match((await codeRow())[1], /^\d+ s$/);
+      answer = "invalid_code_key"; calls = 0; await reopen(); await poll("the key not valid", async () => (await text()).includes("The one-time code key is not valid."), 20000);
+      plain("not valid has no seconds", (await codeRow())[1], "");
+      await wait(7500); plain("a key that is not valid is not asked again", calls, 1); check.equal((await text()).includes("The one-time code key is not valid."), true);
+    } finally { ipcMain.removeHandler(channel); ipcMain.handle(channel, original); }
+    await reopen(); await poll("the code again", async () => /^\d{3} \d{3}$/.test(await read(".value.accent") ?? ""));
+  }
+
   await wait(Math.max(0, 65000 - (Date.now() - launchedAt)));
   say("reveal shows one value until the entry closes; copy puts it on the clipboard and clears it when the time is up, only if it is still there");
   check.equal(await evaluate("[...document.querySelectorAll('.entry .frow button')].some(node => (node.getAttribute('aria-label') || '').startsWith('Copy '))"), false);
