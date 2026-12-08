@@ -4,11 +4,13 @@
 
 ### What's new
 
-- An entry can have its own icon: one of 24 symbols in any colour, or an image. It is chosen beside the name when the entry is edited.
-- A value is copied as soon as it is clicked.
-- In a narrow window, an entry shows its name on one line, and Edit and Delete as icons.
-
-If Vault is synced, update it on every computer before choosing icons. Earlier versions cannot sync an entry that has one.
+- The three dots menu is reorganised: Generator, Sync, Import, Settings, Updates and Lock.
+- Generator makes a password and copies it without creating an entry. The copy clears after 30 seconds.
+- Updates looks for a new version when it is pressed. While one is ready to install, the three dots carry a dot and the menu starts with Update.
+- Lock is now in the menu, and the tips are in Settings.
+- A one-time code that could not be read is asked for again by itself.
+- A long web address uses the whole width of a narrow window.
+- The empty vault message goes away when entries arrive from another app or by sync.
 
 ### What is in this release
 
@@ -41,11 +43,13 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/TXMSKA/Vault/relea
 
 ### Novedades
 
-- Una entrada puede tener su propio ícono: uno de 24 símbolos en cualquier color, o una imagen. Se elige junto al nombre al editar la entrada.
-- Un valor se copia en el momento en que se hace clic.
-- En una ventana angosta, la entrada muestra su nombre en una sola línea, y Editar y Eliminar como íconos.
-
-Si Vault está sincronizado, conviene actualizarlo en todas las computadoras antes de elegir íconos. Las versiones anteriores no pueden sincronizar una entrada que tenga uno.
+- El menú de los tres puntos se reorganizó: Generador, Sincronización, Importar, Ajustes, Actualizaciones y Bloquear.
+- Generador crea una contraseña y la copia sin crear una entrada. La copia se borra a los 30 segundos.
+- Actualizaciones busca una versión nueva al presionarla. Mientras hay una lista para instalar, los tres puntos muestran un punto y el menú empieza con Actualizar.
+- Bloquear está ahora en el menú, y los consejos, en Ajustes.
+- Un código de un solo uso que no se pudo leer se vuelve a pedir solo.
+- Una dirección web larga usa todo el ancho de una ventana angosta.
+- El mensaje de bóveda vacía desaparece cuando llegan entradas desde otra app o por la sincronización.
 
 ### Qué incluye esta versión
 
