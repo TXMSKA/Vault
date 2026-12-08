@@ -1818,6 +1818,37 @@ async function main() {
   }
   await wait(CLIPBOARD_MS + 300);
 
+  say("in a narrow pane the Copy hint leaves the row's line, so a long web address has the width up to the segment");
+  {
+    const long = core.newEntry("login"); long.title = "Long address";
+    for (const field of long.fields) field.value = ({ username: "alex.rivera", password: "synthetic-secret", website: "https://accounts.northwind-internal.example.com/organizations/engineering/projects/billing-platform/settings/security/credentials" })[field.id] ?? "";
+    await manager.entries.save(long, 0); await evaluate("window.dispatchEvent(new Event('focus'))"); await choose("Long address");
+    // The website row as the page lays it out: the gap from the value to the segment, whether the focused row shows its hint, where the hint sits, and whether it touches
+    // the text of the label, the text of the value or the segment.
+    const websiteRow = `[...document.querySelectorAll(".entry .frow.copyable")].find(item => item.querySelector(".label").textContent === "Website")`;
+    const measure = () => evaluate(`(() => {
+      const row = ${websiteRow}, hintNode = row.querySelector(".hint-copy");
+      const box = node => node.getBoundingClientRect(), lines = node => { const range = document.createRange(); range.selectNodeContents(node); return [...range.getClientRects()]; };
+      const touches = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      const value = box(row.querySelector(".value")), segment = box(row.querySelector(".seg")), hint = box(hintNode);
+      return { gap: Math.round(segment.left - value.right), opacity: getComputedStyle(hintNode).opacity, position: getComputedStyle(hintNode).position,
+        touches: [...lines(row.querySelector(".label")), ...lines(row.querySelector(".value")), segment].some(rect => touches(rect, hint)) };
+    })()`);
+    for (const [width, height] of [[480, 640], [360, 336]]) {
+      await sizeWindow(width, height);
+      await focused(async () => {
+        await evaluate(`${websiteRow}.focus({ focusVisible: true })`);
+        await poll("the website row focused", () => evaluate(`${websiteRow}.matches(":focus-visible")`));
+        const found = await measure();
+        plain(`the website row at ${width} by ${height}: the hint is out of the line, shown, and touches nothing`, [found.position, found.opacity, found.touches], ["absolute", "1", false]);
+        check.ok(found.gap >= 0 && found.gap <= 12, `the value reaches within 12px of the segment at ${width} (gap ${found.gap})`);
+      });
+    }
+    await sizeWindow(920, 640); plain("a wide pane keeps the hint in the line", (await measure()).position, "static");
+    const stored = await rowOf("Long address"); await manager.entries.remove(stored.entry.id, stored.version); await evaluate("window.dispatchEvent(new Event('focus'))");
+    await poll("the long address gone", async () => !(await rowsText()).some(row => row[0] === "Long address"));
+  }
+
   say("editing keeps every secret that was not typed again, and saves against the version that was seen");
   await choose("Northwind Mail"); const original = await rowOf("Northwind Mail");
   // Two panes at their narrowest: Edit and Delete entry are icons with a name, and a form's buttons share one row. At the usual size both show their words.

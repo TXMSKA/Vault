@@ -509,3 +509,12 @@ form.card { margin: 0; }
   .detail .head .h { font-size: 18px; line-height: 21px; }
   .entry .kind { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+/* A narrow pane: "Copy" leaves the row's flow and sits at the right of the label's line, so a long value has the whole width up to the segment. The label keeps room for it.
+   A row with seconds (the one-time code) keeps the hint in line. */
+@container detail (width < 520px) {
+  .frow { position: relative; }
+  .frow:not(:has(.seconds)) .hint-copy { position: absolute; top: 8px; right: 16px; }
+  .frow:not(:has(.seconds)):has(> .seg) .hint-copy { right: 64px; }
+  .frow:not(:has(.seconds)) .fcopy .label { padding-right: 56px; }
+  .frow .ib.seg { margin-left: 0; }
+}
