@@ -514,7 +514,8 @@ try {
     // The phone left the sealed record and the service ended before the file followed.
     await V.ui.remote.phoneUnlock(other.id); check.equal((await V.service.remote.unlockFile.read()).phones.length, 1);
     await V.ui.lock(); await writeFile(path, both); await V.ui.unlock(password);
-    await until(async () => (await V.service.remote.unlockFile.read()).phones.length === 1, "one row");
+    // The file is read once the repair ended: Windows does not replace a file that is being read, and reading it over and over here could keep the repair out.
+    await until(() => !V.service.remote.loading, "the repair ended"); check.equal((await V.service.remote.unlockFile.read()).phones.length, 1);
     await V.ui.remote.phoneUnlock(mine.id); await V.ui.lock(); await writeFile(path, both); check.equal((await V.cli.status()).phoneUnlock, true);
     await V.ui.unlock(password); await gone(path); check.equal((await V.cli.status()).phoneUnlock, false);
     // A file that cannot be read keeps nobody from being turned on.

@@ -30,9 +30,9 @@ if (process.platform === "win32") {
     assert.ok(Buffer.concat(chunks).equals(expected));
   };
   const held = Promise.withResolvers(), waiting = Promise.withResolvers();
-  const left = [], all = Promise.withResolvers(), talking = Promise.withResolvers(); let asking = 0;
+  const left = [], all = Promise.withResolvers(), talking = Promise.withResolvers(), asked = new Set(); let asking = 0;
   const answer = async (path, app, packet, gone) => {
-    if (packet[0] === 15) { asking++; await Promise.race([all.promise, once(gone, "abort").then(() => { left.push(gone.aborted); })]); asking--; return Buffer.of(6); }
+    if (packet[0] === 15) { asked.add(packet[1]); asking++; await Promise.race([all.promise, once(gone, "abort").then(() => { left.push(gone.aborted); })]); asking--; return Buffer.of(6); }
     calls.push(path.toLowerCase() === process.execPath.toLowerCase() && !!app.trim());
     if (packet[0] === 11) { waiting.resolve(); await held.promise; return large; }
     if (packet[0] === 13) return Buffer.from(packet);
@@ -77,12 +77,12 @@ if (process.platform === "win32") {
     // More clients than slots: 32 wait for an answer at once, the rest wait their turn, and the name stays taken all along. A client that connects and says nothing is one of the 32.
     const until = async (ready, what) => { for (let i = 0; i < 200 && !ready(); i++) await new Promise(done => setTimeout(done, 50)); assert.ok(ready(), what); };
     const helper = second.child, silent = await connect(), crowd = Array.from({ length: 40 }, () => createConnection(pipe)); sockets.push(...crowd);
-    for (const socket of crowd) { socket.on("error", () => {}); socket.write(frame([15])); }
+    for (const [i, socket] of crowd.entries()) { socket.on("error", () => {}); socket.write(frame([15, i])); }
     // The client of before holds a slot too, as an open connection that asks nothing.
     await until(() => asking === 30, "30 requests at once"); await new Promise(done => setTimeout(done, 600)); assert.equal(asking, 30);
     const outsider = new SshPipe(pipe, answer, home); await outsider.start(); assert.equal(outsider.busy, true); outsider.close();
-    // Ten that leave tell the service so within a moment, and give their places to ten others.
-    const leaving = crowd.filter(socket => !socket.connecting).slice(0, 10); assert.equal(leaving.length, 10); for (const socket of leaving) socket.destroy();
+    // Ten that leave tell the service so within a moment, and give their places to ten others. One more client is connected to the next instance without a slot: only those the service heard count.
+    const leaving = crowd.filter((socket, i) => asked.has(i)).slice(0, 10); assert.equal(leaving.length, 10); for (const socket of leaving) socket.destroy();
     await until(() => left.length === 10 && asking === 30, "the ones that left are replaced");
     all.resolve(); await Promise.all(crowd.filter(socket => !leaving.includes(socket)).map(socket => receive(socket, frame([6]))));
     // A client whose process is killed while it waits is noticed the same way, and so is one killed in silence: every place comes back.
