@@ -394,7 +394,8 @@ run("server-pulse", async () => {
   const pulses = new Map([[a, 0], [c, 0]]); for (const v of [a, c]) { const inner = v.service.sync.pulse; v.service.sync.pulse = function (...args) { pulses.set(v, pulses.get(v) + 1); return inner.apply(this, args); }; v.mute = false; }
   quantum.controls.feedFailure = 1e9; quantum.controls.feedRetryAfter = 1;
   const until = async check => { for (let i = 0; i < 2400 && !check(); i++) await new Promise(done => setTimeout(done, 50)); return check(); };
-  const idle = async () => { for (const v of [a, c]) { for (let i = 0; i < 2400 && (v.service.sync.pulsing > 0); i++) await new Promise(done => setTimeout(done, 50)); } };
+  // A round that only waits its turn counts as well: on a quick computer the first one of c, which it owes after joining, is still queued here.
+  const idle = async () => { for (const v of [a, c]) { await v.service.serial(async () => {}); for (let i = 0; i < 2400 && (v.service.sync.pulsing > 0); i++) await new Promise(done => setTimeout(done, 50)); } };
   now += 61000; a.service.checkSync(); c.service.checkSync(); await idle(); const base = new Map(pulses);
   for (let round = 1; round <= 3; round++) { now += 61000; a.service.checkSync(); c.service.checkSync(); assert.equal(await until(() => pulses.get(a) >= base.get(a) + round), true); await idle(); }
   assert.equal(pulses.get(c), base.get(c)); quantum.controls.feedFailure = 0; quantum.controls.feedHoldMs = hold; checks += 4;

@@ -15,6 +15,8 @@ const { app, BrowserWindow } = require("electron");
 // A computer that runs unattended has its display off at times; a window Windows reports as hidden or occluded then stops painting, and every frame wait hangs.
 // These switches keep this test window painting; the app itself sets neither.
 app.commandLine.appendSwitch("disable-renderer-backgrounding"); app.commandLine.appendSwitch("disable-backgrounding-occluded-windows"); app.commandLine.appendSwitch("disable-background-timer-throttling");
+// Windows with its animations off, as on a build server, asks for less motion: the run always starts with motion, and the parts that need less ask for it.
+app.commandLine.appendSwitch("force-prefers-no-reduced-motion");
 // The window opens on a second display when there is one (below), and that display may be scaled: at 175 % no window is exactly 920 by 640. One pixel per
 // point everywhere keeps the sizes and the screens the same on every display and in CI.
 // VAULT_SCALE (such as 1.25 or 1.5) runs the same screens as Windows display scaling does, to look at them at 125 and 150 %.
