@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "no
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { KINDS, newEntry, encrypt, decrypt, decryptJson, encryptJson, unlock } from "vault-core";
+import { sshKey } from "../src/ssh-key.ts";
 import { Vault } from "../src/vault.ts";
 
 const parent = resolve(fileURLToPath(new URL("../../../.test-tmp/", import.meta.url))); await mkdir(parent, { recursive: true });
@@ -21,13 +22,14 @@ const entries = async vault => (await vault.rows()).map(row => row.entry);
 const normalized = values => values.map(value => { const entry = structuredClone(value); for (const file of entry.files) file.chunks = []; return entry; }).sort((a, b) => a.id.localeCompare(b.id));
 const chunkNames = async vault => (await readdir(vault.store.folder)).filter(name => name.startsWith("chunk-")).sort();
 async function fixture(vault, count, size) {
-  const values = KINDS.map(kind => { const entry = newEntry(kind); entry.title = `synthetic-private-backup-${kind}`; entry.note = `synthetic-private-backup-note-${kind}`; if (kind === "login") entry.icon = "glyph:mail:#83aee6"; if (kind === "apikey") { entry.fields.find(field => field.id === "key").value = `synthetic-private-backup-value-${kind}`; } else entry.fields = [{ id: "SYNTHETIC_BACKUP_FIELD", name: "Synthetic field", value: `synthetic-private-backup-value-${kind}`, secret: true }]; return entry; });
+  const values = KINDS.filter(kind => kind !== "signing").map(kind => { const entry = newEntry(kind); entry.title = `synthetic-private-backup-${kind}`; entry.note = `synthetic-private-backup-note-${kind}`; if (kind === "login") entry.icon = "glyph:mail:#83aee6"; if (kind === "ssh") { const key = sshKey(undefined, undefined, entry.title); for (const field of entry.fields) field.value = key[field.id]; } else if (kind === "apikey") { entry.fields.find(field => field.id === "key").value = `synthetic-private-backup-value-${kind}`; } else entry.fields = [{ id: "SYNTHETIC_BACKUP_FIELD", name: "Synthetic field", value: `synthetic-private-backup-value-${kind}`, secret: true }]; return entry; });
   const document = values.find(entry => entry.kind === "doc"), chunks = [], hash = createHash("sha256"), bytes = Buffer.alloc(size);
   try {
     await vault.store.staged(async store => { for (let index = 0; index < count; index++) { bytes.fill(index % 251); if (size >= 4) bytes.writeUInt32BE(index); const id = randomUUID(); chunks.push(id); hash.update(bytes); await store.putChunk(id, await encrypt(key(vault), Uint8Array.from(bytes), `chunk:${id}`)); } });
     document.files = [{ id: randomUUID(), name: "synthetic-private-backup-file.bin", type: "application/octet-stream", size: count * size, chunks }];
     for (const entry of values) await vault.save(app, entry, 0);
-    return { entries: values, document, digest: hash.digest("hex") };
+    await vault.signingCreate("synthetic-private-backup-signing");
+    return { entries: await entries(vault), document, digest: hash.digest("hex") };
   } finally { bytes.fill(0); }
 }
 async function attachmentHash(vault, document) {
@@ -95,6 +97,17 @@ try {
   }
   check.deepEqual(cleanAfterFailure, [true, true]);
 
+  stage = "full restore checks the installed count before committing";
+  const short = await make("short-install"), staged = short.store.staged.bind(short.store);
+  let counted = false;
+  short.store.staged = operation => staged(store => operation({ ...store, entries: async () => {
+    const rows = await store.entries();
+    if (rows.length) { counted = true; rows.pop(); }
+    return rows;
+  } }));
+  await unchanged(short, () => short.restoreFromFile(app, smallPath, backupPassword));
+  check.equal(counted, true);
+
   stage = "invalid files apply nothing";
   const lines = (await readFile(smallPath, "utf8")).trimEnd().split("\n"), firstChunk = KINDS.length + 1, empty = await make("invalid-destination"), badPath = name => join(scratch, `${name}.vault`);
   const mutations = [
@@ -138,9 +151,10 @@ try {
   try { await check.rejects(() => smallSource.exportToFile(backupPassword, failed)); } finally { smallSource.store.getChunk = originalGetChunk; }
   check.equal(reads, 2); await check.rejects(() => stat(failed), error => error.code === "ENOENT");
   const syncFailed = join(scratch, "sync-failed.vault"), originalOpen = fs.promises.open; let synced = false, closed = false;
-  fs.promises.open = async function (path, ...args) { const file = await originalOpen.call(this, path, ...args); if (path === syncFailed) { check.deepEqual(args, ["wx", 0o600]); const close = file.close.bind(file); file.sync = async () => { synced = true; throw new Error("synthetic_sync_failure"); }; file.close = async () => { closed = true; return close(); }; } return file; }; syncBuiltinESMExports();
+  let temporary;
+  fs.promises.open = async function (path, ...args) { const file = await originalOpen.call(this, path, ...args); if (dirname(path) === scratch && /^\.vault-export-/.test(path.slice(scratch.length + 1))) { temporary = path; check.deepEqual(args, ["wx", 0o600]); const close = file.close.bind(file); file.sync = async () => { synced = true; throw new Error("synthetic_sync_failure"); }; file.close = async () => { closed = true; return close(); }; } return file; }; syncBuiltinESMExports();
   try { await check.rejects(() => smallSource.exportToFile(backupPassword, syncFailed)); } finally { fs.promises.open = originalOpen; syncBuiltinESMExports(); }
-  check.equal(synced, true); check.equal(closed, true); await check.rejects(() => stat(syncFailed), error => error.code === "ENOENT");
+  check.equal(synced, true); check.equal(closed, true); await check.rejects(() => stat(syncFailed), error => error.code === "ENOENT"); await check.rejects(() => stat(temporary), error => error.code === "ENOENT");
 
   stage = "6400 chunks across entries";
   // Tiny synthetic chunks exercise the store's full claim limit without repeating the 20 MiB memory measurement.
@@ -151,7 +165,7 @@ try {
   scaleSource.store.entries = async () => scaleRows; scaleSource.store.getChunk = async id => encrypt(key(scaleSource), Uint8Array.of(7), `chunk:${id}`);
   scaleDestination.rows = async () => [];
   scaleDestination.store.staged = operation => operation({
-    entries: async () => [],
+    entries: async () => saved.map(({ id }) => ({ id, version: 1 })),
     save: async (id, sealed) => { saved.push(await decryptJson(key(scaleDestination), sealed, `entry:${id}`)); return { version: 1 }; },
     putChunk: async (id, sealed) => { check.equal(stored.has(id), false); stored.set(id, sealed); return { version: 1 }; },
   });

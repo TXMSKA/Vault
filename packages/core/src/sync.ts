@@ -57,4 +57,5 @@ export async function openSync(key: CryptoKey, address: SyncAddress, input: stri
   try { if (Buffer.byteLength(input) > cap) throw new VaultError("limited"); const parsed = JSON.parse(input); shape(parsed, "format,sealed,version"); if (parsed.format !== SYNC_FORMAT || parsed.version !== SYNC_VERSION) throw new VaultError("invalid"); bytes = await decrypt(key, sealed(parsed.sealed, cap), context(address)); return syncPlaintext(address.type, JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))); }
   catch (error) { throw error instanceof VaultError ? error : new VaultError("invalid"); } finally { bytes?.fill(0); }
 }
-export function syncWinner(a: SyncOperation, b: SyncOperation): SyncOperation { return a.time !== b.time ? a.time > b.time ? a : b : a.deviceId !== b.deviceId ? a.deviceId > b.deviceId ? a : b : a.revision > b.revision ? a : b; }
+// An equal time is settled by revision alone: a relayed operation carries another computer's device id.
+export function syncWinner(a: SyncOperation, b: SyncOperation): SyncOperation { return a.time !== b.time ? a.time > b.time ? a : b : a.revision > b.revision ? a : b; }

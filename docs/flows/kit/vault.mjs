@@ -65,7 +65,7 @@ export const DIRECTIONS = {
   },
 };
 
-/** Tom's pick (2026-10-07): Dial's theme, faces and corners, with Seal's keyhole as the mark. */
+/** The chosen direction (2026-10-07): Dial's theme, faces and corners, with Seal's keyhole as the mark. */
 export const CHOSEN = {
   ...DIRECTIONS.dial,
   id: "chosen",

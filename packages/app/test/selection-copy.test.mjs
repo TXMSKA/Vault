@@ -1,6 +1,6 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
-import { protectSelectionCopy } from "../src/renderer/selection-copy.ts";
+import { protectFieldCopy, protectSelectionCopy } from "../src/renderer/selection-copy.ts";
 import { counts } from "./units.test.mjs";
 
 // A copy of part of a revealed field goes through the protected path of the app, never through the browser's own clipboard.
@@ -36,4 +36,20 @@ const setup = (selection) => {
 {
   const { listeners, dispose } = setup(() => null);
   check.equal(typeof listeners.copy, "function"); dispose(); check.equal(listeners.copy, undefined, "the listener goes with the entry pane");
+}
+// The same for a secret inside a form's field, whose selection the page's own does not reach.
+{
+  const held = globalThis.document, listeners = {}, sent = [], edits = []; let secret = true, hidden = true;
+  globalThis.document = { execCommand: name => { edits.push(name); return true; } };
+  const field = { value: "first line\nsecond line", selectionStart: 6, selectionEnd: 17, addEventListener(type, fn) { listeners[type] = fn; } };
+  protectFieldCopy(field, () => secret, () => hidden, text => { sent.push(text); });
+  const fire = type => { const event = { prevented: false, preventDefault() { this.prevented = true; } }; listeners[type](event); return event.prevented; };
+  for (const type of ["copy", "cut", "dragstart"]) check.equal(fire(type), true, `${type} of a hidden value is stopped`);
+  check.deepEqual([sent, edits], [[], []], "nothing hidden leaves the field, and nothing is deleted");
+  hidden = false;
+  check.equal(fire("copy"), true, "the browser's own copy of a shown secret is stopped"); check.deepEqual([sent, edits], [["line\nsecond"], []], "the selected part goes the protected way, with its line breaks");
+  check.equal(fire("cut"), true); check.deepEqual([sent, edits], [["line\nsecond", "line\nsecond"], ["delete"]], "a cut also deletes it, as an edit"); check.equal(fire("dragstart"), false);
+  field.selectionEnd = 6; fire("copy"); fire("cut"); check.deepEqual([sent.length, edits.length], [2, 1], "with nothing selected nothing is copied");
+  secret = false; field.selectionEnd = 17; for (const type of ["copy", "cut", "dragstart"]) check.equal(fire(type), false, "a value that is not secret is the browser's"); check.equal(sent.length, 2);
+  if (held === undefined) delete globalThis.document; else globalThis.document = held;
 }

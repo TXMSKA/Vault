@@ -73,6 +73,7 @@ try {
   }
   checks += 6;
   stage = "DPAPI synthetic round trip";
+  if (process.platform !== "win32") console.log("Skipped on this system: the DPAPI round trip (Windows data protection).");
   if (process.platform === "win32") {
     const bytes = randomBytes(32); let protectedBytes, opened;
     try {
@@ -132,12 +133,14 @@ try {
       await write(missing); await fake("record", () => runHelper("hello-available", {}), { VAULT_FAKE_LOG: record }); assert.equal(JSON.parse(await readFile(record, "utf8")).verb, "hello-available"); await rm(record); checks++;
       await write(process.execPath); await fake("record", () => runHelper("hello-available", {}), { VAULT_HELPER: undefined, VAULT_FAKE_LOG: record }); assert.equal(JSON.parse(await readFile(record, "utf8")).verb, "hello-available"); checks++;
       for (const bad of [5, null, "", "relative.exe"]) { await write(bad); await fake("ok", () => assert.rejects(() => runHelper("hello-available", {}), refused("invalid_install")), { VAULT_HELPER: undefined }); checks++; }
+      if (process.platform !== "win32") console.log("Skipped on this system: the real helper's availability answer (needs the Windows helper).");
       if (process.platform === "win32") { await write(missing); await fake("ok", async () => assert.equal(typeof (await runHelper("hello-available", {})).available, "boolean"), { VAULT_HELPER: undefined, NODE_OPTIONS: undefined }); checks++; }
     } finally { process.env.VAULT_HOME = home; }
     // A caller's own home wins over the resolved one, as connect's home option does.
     await write("relative.exe"); await fake("ok", () => assert.rejects(() => runHelper("hello-available", {}, { home: recordHome }), refused("invalid_install")), { VAULT_HELPER: undefined }); checks++;
   }
 
+  if (process.platform !== "win32") console.log("Skipped on this system: the native helper (Windows only).");
   if (process.platform === "win32") {
     stage = "native helper";
     const exe = fileURLToPath(new URL("../../helper/bin/vault-helper.exe", import.meta.url)), raw = (args, input) => spawnSync(exe, args, { input, windowsHide: true });
@@ -189,10 +192,12 @@ try {
 
   stage = "registration and grants";
   const cliTokens = tokenStore(), cli = await connect({ home, app: { id: "vault-cli", name: "Synthetic CLI", kind: "cosmic" }, tokens: cliTokens }); clients.push(cli);
+  // The console shows the person's proof to allow an app or change an entry: the app's own window allows without it, and the console's entries go through with the master password.
+  const owner = await app("vault-app"), consoleEntries = cli.entries; cli.entries = { ...consoleEntries, save: (entry, expected) => consoleEntries.save(entry, expected, { masterPassword: password }), remove: (id, expected) => consoleEntries.remove(id, expected, { masterPassword: password }) };
   const horizon = await app("horizon"), nova = await app("nova"), nebula = await app("nebula");
   const unknown = await app("synthetic-app", "app"), agent = await app("synthetic-agent", "agent"), lyra = await app("lyra");
-  await rejects(() => unknown.status(), "pending"); await cli.apps.allow("synthetic-app"); await unknown.present(); assert.equal((await unknown.status()).created, false);
-  await cli.apps.allow("synthetic-agent"); const allowedAgent = (await cli.apps.list()).find(row => row.id === "synthetic-agent"); assert.equal(allowedAgent.kind, "agent"); assert.deepEqual(allowedAgent.kinds, []); await rejects(() => agent.status(), "forbidden"); await rejects(() => agent.entries.list(), "forbidden"); assert.equal((await cli.apps.allow("lyra")).status, "granted"); assert.deepEqual((await lyra.apps.self()).kinds, []);
+  await rejects(() => unknown.status(), "pending"); await owner.apps.allow("synthetic-app"); await unknown.present(); assert.equal((await unknown.status()).created, false);
+  await owner.apps.allow("synthetic-agent"); const allowedAgent = (await cli.apps.list()).find(row => row.id === "synthetic-agent"); assert.equal(allowedAgent.kind, "agent"); assert.deepEqual(allowedAgent.kinds, []); await rejects(() => agent.status(), "forbidden"); await rejects(() => agent.entries.list(), "forbidden"); assert.equal((await owner.apps.allow("lyra")).status, "granted"); assert.deepEqual((await lyra.apps.self()).kinds, []);
   const host = await app("hivem1nd"); assert.equal((await host.apps.self()).status, "granted"); assert.deepEqual((await host.apps.self()).kinds, []); assert.deepEqual((await host.apps.self()).permissions, []); await rejects(() => host.entries.list(), "forbidden"); await rejects(() => host.logins("https://example.invalid"), "forbidden"); await rejects(() => app("hivem1nd", "app"), "invalid"); await rejects(() => app("onem1nd"), "invalid"); await rejects(() => app("lyra-worker"), "invalid"); checks += 8;
   await cli.apps.revoke("synthetic-app"); await rejects(() => unknown.status(), "revoked"); checks += 7;
   const hashFile = await readFile(join(home, "secrets", "apps.json"), "utf8"); assert.equal(hashFile.includes(cliTokens.token()), false); checks++;
@@ -206,7 +211,7 @@ try {
   }
   assert.equal(await readFile(join(home, "secrets", "apps.json"), "utf8"), storedApps); assert.deepEqual((await cli.apps.list()).map(row => row.id), knownApps); checks += 2;
   await rejects(() => horizon.apps.list(), "forbidden");
-  const limitedTokens = tokenStore(), limited = await connect({ home, app: { id: "limited-app", name: "Synthetic", kind: "app" }, tokens: limitedTokens }); clients.push(limited); await cli.apps.allow("limited-app"); await limited.present();
+  const limitedTokens = tokenStore(), limited = await connect({ home, app: { id: "limited-app", name: "Synthetic", kind: "app" }, tokens: limitedTokens }); clients.push(limited); await owner.apps.allow("limited-app"); await limited.present(); await owner.close();
   for (const route of routes.filter(route => route.access === "manage")) { assert.equal((await probe(service, route.path.replace("{id}", "limited-app"), { method: route.method, auth: `Bearer ${limitedTokens.token()}`, ...(route.method === "GET" ? {} : { body: {} }) })).status, 403); checks++; }
   const auth = `Bearer ${cliTokens.token()}`;
   assert.equal((await probe(service, "/v1/status?actor=nebula", { auth })).status, 400);
@@ -253,25 +258,27 @@ try {
   {
     const bytes = randomBytes(32768), tail = randomBytes(13), data = [...Array(63).fill(bytes.toString("base64")), tail.toString("base64")];
     try {
+      const reader = await app("vault-app");
       const { ids } = await cli.chunks.put(data); assert.equal(ids.length, 64); assert.equal(new Set(ids).size, 64); checks += 2;
       const document = entry("doc"), another = entry("doc");
       document.files = [{ id: randomUUID(), name: "synthetic.keystore", type: "application/octet-stream", size: 63 * bytes.length + tail.length, chunks: ids.map(id => id.toUpperCase()) }];
       await cli.entries.save(document, 0); await cli.entries.save(another, 0);
-      assert.equal(JSON.stringify((await cli.chunks.get(document.id, ids)).data) === JSON.stringify(data), true);
-      assert.equal((await cli.chunks.get(document.id.toUpperCase(), [ids[63].toUpperCase(), ids[0]])).data.join() === [data[63], data[0]].join(), true); checks += 2;
-      const hidden = await probe(service, "/v1/chunks/get", { auth, method: "POST", body: { entry: another.id, ids: [ids[0]] } }); assert.equal(hidden.status, 404); assert.equal(hidden.value.error.code, "not_found"); checks += 2;
-      await rejects(() => cli.chunks.get(randomUUID(), [ids[0]]), "not_found");
+      await rejects(() => cli.chunks.get(document.id, ids), "proof_required"); assert.equal(JSON.stringify((await cli.chunks.get(document.id, ids, { masterPassword: password })).data) === JSON.stringify(data), true); checks += 2;
+      assert.equal(JSON.stringify((await reader.chunks.get(document.id, ids)).data) === JSON.stringify(data), true);
+      assert.equal((await reader.chunks.get(document.id.toUpperCase(), [ids[63].toUpperCase(), ids[0]])).data.join() === [data[63], data[0]].join(), true); checks += 2;
+      const hidden = await probe(service, "/v1/chunks/get", { auth, method: "POST", body: { entry: another.id, ids: [ids[0]] } }); assert.equal(hidden.status, 403); assert.equal(hidden.value.error.code, "proof_required"); checks += 2;
+      await rejects(() => reader.chunks.get(randomUUID(), [ids[0]]), "not_found");
       for (const actor of [horizon, nova]) {
         await rejects(() => actor.chunks.put([data[0]]), "not_found"); await rejects(() => actor.chunks.get(document.id, [ids[0]]), "not_found"); await rejects(() => actor.chunks.remove([ids[0]]), "not_found"); checks += 3;
       }
       for (const bad of [[], Array(65).fill("YQ=="), [""], ["YQ"], ["YR=="], ["!bad!"], [Buffer.alloc(32769).toString("base64")], [1]]) { await rejects(() => cli.chunks.put(bad), "invalid"); checks++; }
-      for (const bad of [[], Array(65).fill(ids[0]), ["not-a-uuid"]]) { await rejects(() => cli.chunks.get(document.id, bad), "invalid"); await rejects(() => cli.chunks.remove(bad), "invalid"); checks += 2; }
+      for (const bad of [[], Array(65).fill(ids[0]), ["not-a-uuid"]]) { await rejects(() => reader.chunks.get(document.id, bad), "invalid"); await rejects(() => cli.chunks.remove(bad), "invalid"); checks += 2; }
       const spare = await cli.chunks.put([data[63]]); await cli.chunks.remove(spare.ids); await cli.chunks.remove(spare.ids);
       await assert.rejects(() => service.vault.store.getChunk(spare.ids[0]), error => error.code === "not_found");
       await rejects(() => cli.chunks.remove([ids[0]]), "conflict"); checks += 2;
-      await cli.lock(); await rejects(() => cli.chunks.get(document.id, ids), "locked"); await rejects(() => cli.chunks.put([data[63]]), "locked"); await rejects(() => cli.chunks.remove(spare.ids), "locked");
-      await cli.unlock(password); assert.equal(JSON.stringify((await cli.chunks.get(document.id, ids)).data) === JSON.stringify(data), true); checks += 4;
-      await cli.entries.save({ ...document, files: [] }, 1); await rejects(() => cli.chunks.get(document.id, [ids[0]]), "not_found");
+      await cli.lock(); await rejects(() => reader.chunks.get(document.id, ids), "locked"); await rejects(() => cli.chunks.put([data[63]]), "locked"); await rejects(() => cli.chunks.remove(spare.ids), "locked");
+      await cli.unlock(password); assert.equal(JSON.stringify((await reader.chunks.get(document.id, ids)).data) === JSON.stringify(data), true); checks += 4;
+      await cli.entries.save({ ...document, files: [] }, 1); await rejects(() => reader.chunks.get(document.id, [ids[0]]), "not_found");
       await assert.rejects(() => service.vault.store.getChunk(ids[0]), error => error.code === "not_found"); checks += 2;
       await cli.entries.remove(document.id, 2); await cli.entries.remove(another.id, 1);
     } finally { bytes.fill(0); tail.fill(0); }
@@ -296,7 +303,8 @@ try {
   const manager = await app("vault-cli"), wrapped = join(home, "secrets", "hello.json");
   for (const actor of [observer, manager]) {
     const view = await actor.status();
-    assert.deepEqual(Object.keys(view).sort(), ["created", "hello", "idleMs", "present", "unlocked"]); assert.deepEqual(Object.keys(view.hello).sort(), ["available", "enabled"]);
+    // Only Vault's own app is told whether the person's proof of this sitting still stands.
+    assert.deepEqual(Object.keys(view).sort(), actor === observer ? ["created", "hello", "idleMs", "phoneUnlock", "present", "proofValid", "unlocked"] : ["created", "hello", "idleMs", "phoneUnlock", "present", "unlocked"]); assert.equal(view.phoneUnlock, false); assert.deepEqual(Object.keys(view.hello).sort(), ["available", "enabled"]);
     assert.equal(typeof view.hello.available, "boolean"); assert.equal(view.hello.enabled, false); checks += 4;
   }
   for (const actor of [nebula, nova]) { assert.deepEqual(Object.keys(await actor.status()).sort(), ["created", "idleMs", "present", "unlocked"]); checks++; }
@@ -379,15 +387,15 @@ try {
   stage = "encrypted backup round trip";
   const attached = entry("doc"), chunk = randomUUID(), bytes = randomBytes(256); attached.files = [{ id: randomUUID(), name: "Synthetic", type: "application/octet-stream", size: bytes.length, chunks: [chunk] }];
   const sourceKey = service.vault.memory.get(service.vault.memory.ticket()); await service.vault.store.putChunk(chunk, await encrypt(sourceKey, Uint8Array.from(bytes), `chunk:${chunk}`)); await observer.entries.save(attached, 0);
-  const backup = await observer.export(backupPassword); assert.equal(JSON.stringify(backup).includes(canary), false); assert.equal(JSON.stringify(backup).includes(nextPassword), false);
+  const backup = await observer.export(backupPassword, nextPassword); assert.equal(JSON.stringify(backup).includes(canary), false); assert.equal(JSON.stringify(backup).includes(nextPassword), false);
   const backupPath = join(scratch, "backup.json"); await writeFile(backupPath, JSON.stringify(backup), { mode: 0o600 });
   const destinationHome = join(scratch, "restore-home"), destination = await startService({ home: destinationHome }); services.push(destination); const destinationClient = await app("vault-cli", "cosmic", destinationHome); await destinationClient.create(password);
-  const before = await observer.entries.list(), count = await destinationClient.restore(JSON.parse(await readCapped(backupPath)), backupPassword); assert.equal(count.imported, before.length);
-  const after = await destinationClient.entries.list(); assert.equal(after.length, before.length); assert.equal(after.find(row => row.entry.id === one.id).entry.fields.find(field => field.id === "password").value, canary);
+  const before = await observer.entries.list(), count = await destinationClient.restore(JSON.parse(await readCapped(backupPath)), backupPassword, { masterPassword: password }); assert.equal(count.imported, before.length);
+  const after = await destinationClient.entries.list(); assert.equal(after.length, before.length); assert.equal(after.find(row => row.entry.id === one.id).entry.fields.find(field => field.id === "password").value, ""); assert.equal((await destinationClient.entries.reveal(one.id, "password", { masterPassword: password })).value, canary);
   const restoredChunk = after.find(row => row.entry.id === attached.id).entry.files[0].chunks[0], destinationKey = destination.vault.memory.get(destination.vault.memory.ticket());
   const restoredBytes = await decrypt(destinationKey, await destination.vault.store.getChunk(restoredChunk), `chunk:${restoredChunk}`); assert.deepEqual(Buffer.from(restoredBytes), bytes); restoredBytes.fill(0); bytes.fill(0);
-  assert.equal((await destinationClient.restore(backup, backupPassword)).duplicates, before.length);
-  const tampered = structuredClone(backup); tampered.sealed.data = `${tampered.sealed.data[0] === "A" ? "B" : "A"}${tampered.sealed.data.slice(1)}`; await assert.rejects(() => destinationClient.restore(tampered, backupPassword)); checks += 8;
+  assert.equal((await destinationClient.restore(backup, backupPassword, { masterPassword: password })).duplicates, before.length);
+  const tampered = structuredClone(backup); tampered.sealed.data = `${tampered.sealed.data[0] === "A" ? "B" : "A"}${tampered.sealed.data.slice(1)}`; await assert.rejects(() => destinationClient.restore(tampered, backupPassword, { masterPassword: password })); checks += 8;
 
   stage = "CLI and argument-array run";
   // The CLI follows the machine's locale; the English answers below must not depend on it.
@@ -419,15 +427,15 @@ try {
   assert.equal(output.join().includes(canary), false); output.length = 0;
   prompts.push("no"); assert.equal(await main(["get", one.id, "password", "--reveal"], io), 1);
   await assert.rejects(() => readFile(resultFile)); errors.length = 0;
-  prompts.push("yes"); assert.equal(await main(["get", one.id, "password", "--reveal"], io), 0);
+  prompts.push("yes", nextPassword); assert.equal(await main(["get", one.id, "password", "--reveal"], io), 0);
   assert.equal(output.length, 1); assert.equal(output[0] === canary, true); output.length = 0;
-  prompts.push("yes"); assert.equal(await main(["get", one.id, "--reveal"], io), 0);
+  prompts.push("yes", nextPassword); assert.equal(await main(["get", one.id, "--reveal"], io), 0);
   assert.equal(output.length, 1); assert.equal(output[0] === canary, true); output.length = 0; checks += 3;
-  for (const answer of ["s", " Y "]) { prompts.push(answer); assert.equal(await main(["get", one.id, "password", "--reveal"], io), 0); assert.equal(output.length, 1); assert.equal(output[0] === canary, true); output.length = 0; checks += 3; }
+  for (const answer of ["s", " Y "]) { prompts.push(answer, nextPassword); assert.equal(await main(["get", one.id, "password", "--reveal"], io), 0); assert.equal(output.length, 1); assert.equal(output[0] === canary, true); output.length = 0; checks += 3; }
   prompts.push("n"); assert.equal(await main(["get", one.id, "password", "--reveal"], io), 1); assert.equal(output.length, 0); errors.length = 0; checks += 2;
   const previousLocale = process.env.LC_ALL;
   try {
-    process.env.LC_ALL = "es"; prompts.push("sí");
+    process.env.LC_ALL = "es"; prompts.push("sí", nextPassword);
     assert.equal(await main(["get", one.id, "password", "--reveal"], io), 0);
     assert.equal(output.length, 1); assert.equal(output[0] === canary, true); output.length = 0; checks += 3;
   } finally { if (previousLocale === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = previousLocale; }
@@ -442,9 +450,9 @@ try {
   {
     let shift = 0;
     const runHome = join(scratch, "run-home"), runner = await startService({ home: runHome, now: () => Date.now() + shift, runs: { commandMs: 3000 } }); services.push(runner);
-    const tom = await connect({ home: runHome, app: { id: "vault-app", name: "Synthetic app", kind: "cosmic" }, tokens: memoryTokens() }); clients.push(tom);
-    await tom.create(password);
-    const project = entry("env"); project.fields.push({ id: "VAULT_SYNTHETIC_SHORT", name: "Short", secret: true, value: "abc" }); await tom.entries.save(project, 0);
+    const owner = await connect({ home: runHome, app: { id: "vault-app", name: "Synthetic app", kind: "cosmic" }, tokens: memoryTokens() }); clients.push(owner);
+    await owner.create(password);
+    const project = entry("env"); project.fields.push({ id: "VAULT_SYNTHETIC_SHORT", name: "Short", secret: true, value: "abc" }); await owner.entries.save(project, 0);
     const agentApi = await connect({ home: runHome, app: { id: "claude-code", name: "Claude Code", kind: "agent" }, tokens: memoryTokens() }); clients.push(agentApi);
     const environment = Object.fromEntries(Object.entries(process.env).filter(([name, value]) => /^[^=\0]{1,256}$/.test(name) && typeof value === "string" && value.length <= 32768));
     const ask = (commands, name = "synthetic-project", env = environment) => ({ project: name, commands, cwd: scratch, env });
@@ -466,12 +474,12 @@ try {
       }
       throw new Error("run_timeout");
     };
-    const pendingFrom = async appId => { for (let i = 0; i < 100; i++) { const found = (await tom.runs.list()).find(row => row.status === "pending" && row.app.id === appId); if (found) return found; await wait(100); } throw new Error("no_request"); };
+    const pendingFrom = async appId => { for (let i = 0; i < 100; i++) { const found = (await owner.runs.list()).find(row => row.status === "pending" && row.app.id === appId); if (found) return found; await wait(100); } throw new Error("no_request"); };
     await rejects(() => agentApi.runs.submit(ask([[process.execPath, printer, marker("pending")]])), "pending");
-    await tom.apps.allow("claude-code"); checks++;
+    await owner.apps.allow("claude-code"); checks++;
     for (const call of [() => agentApi.status(), () => agentApi.entries.list(), () => agentApi.environment("synthetic-project"), () => agentApi.runs.list(), () => agentApi.runs.approve(randomUUID(), password), () => agentApi.unlock(password), () => agentApi.listLogins()]) { await rejects(call, "forbidden"); checks++; }
     const horizonRuns = await app("horizon", "cosmic", runHome); await rejects(() => horizonRuns.runs.submit(ask([[process.execPath, "-e", ""]])), "not_found");
-    await rejects(() => tom.environment("synthetic-project"), "not_found");
+    await rejects(() => owner.environment("synthetic-project"), "not_found");
     const novaRuns = await app("nova", "cosmic", runHome); assert.equal((await novaRuns.environment("synthetic-project")).VAULT_SYNTHETIC_VALUE === canary, true);
     for (const malformed of [ask([]), ask([[]]), ask([[" "]]), ask([["node", "a\u001bb"]]), { ...ask([["node"]]), cwd: "relative" }, ask([["node"]], ""), ask([["node"]], "synthetic-project", { "A=B": "x" })]) await rejects(() => agentApi.runs.submit(malformed), "invalid");
     checks += 10;
@@ -480,52 +488,53 @@ try {
     const first = await agentApi.runs.submit(ask([[process.execPath, printer, marker("first"), "literal;$(echo forbidden)&"]]));
     const before = await agentApi.runs.get(first.id); assert.equal(before.status, "pending"); assert.equal(before.chunks.length, 0);
     await wait(300); await assert.rejects(() => readFile(marker("first")));
-    const waiting = await tom.runs.list(), summary = waiting.find(row => row.id === first.id);
+    const waiting = await owner.runs.list(), summary = waiting.find(row => row.id === first.id);
     assert.equal(summary.app.name, "Claude Code"); assert.deepEqual(summary.short, ["VAULT_SYNTHETIC_SHORT"]); assert.equal(summary.commands[0].at(-1), "literal;$(echo forbidden)&");
     assert.equal(JSON.stringify(waiting).includes(canary), false); checks += 7;
-    await tom.runs.approve(first.id, password);
+    await owner.runs.approve(first.id, password);
     const ran = await settle(agentApi, first.id);
     assert.equal(ran.progress.status, "done"); assert.equal(ran.progress.commands[0].exit, 0);
     assert.deepEqual(JSON.parse(await readFile(marker("first"), "utf8")), { hasValue: true, literal: "literal;$(echo forbidden)&" });
     for (const form of [canary, encodeURIComponent(canary), Buffer.from(canary).toString("base64"), Buffer.from(canary).toString("base64").replace(/=+$/, "")]) assert.equal(ran.text.includes(form), false);
     for (const shown of [`whole:${MASK}`, `url:${MASK}`, `base64:${MASK}`, `split:${MASK}`, `error:${MASK}`, "short:abc"]) assert.equal(ran.text.includes(shown), true);
     assert.equal(seen.some(response => response.includes(canary)), false);
-    await rejects(() => tom.runs.approve(first.id, password), "not_pending"); checks += 15;
+    await rejects(() => owner.runs.approve(first.id, password), "not_pending"); checks += 15;
 
     stage = "agent runs: refused, rejected and missing";
     const wrong = await agentApi.runs.submit(ask([[process.execPath, printer, marker("wrong")]]));
-    await rejects(() => tom.runs.approve(wrong.id, nextPassword), "locked"); assert.equal((await agentApi.runs.get(wrong.id)).status, "pending"); shift += 2000;
-    await rejects(() => tom.runs.approveWithHello(wrong.id, "1"), "not_found"); assert.equal((await agentApi.runs.get(wrong.id)).status, "pending");
-    await tom.runs.reject(wrong.id); assert.equal((await agentApi.runs.get(wrong.id)).status, "rejected");
-    await rejects(() => tom.runs.approve(wrong.id, password), "not_pending"); await wait(300); await assert.rejects(() => readFile(marker("wrong")));
+    await rejects(() => owner.runs.approve(wrong.id, nextPassword), "locked"); assert.equal((await agentApi.runs.get(wrong.id)).status, "pending"); shift += 2000;
+    await rejects(() => owner.runs.approveWithHello(wrong.id, "1"), "not_found"); assert.equal((await agentApi.runs.get(wrong.id)).status, "pending");
+    await owner.runs.reject(wrong.id); assert.equal((await agentApi.runs.get(wrong.id)).status, "rejected");
+    await rejects(() => owner.runs.approve(wrong.id, password), "not_pending"); await wait(300); await assert.rejects(() => readFile(marker("wrong")));
     const missing = await agentApi.runs.submit(ask([[process.execPath, printer, marker("missing")]], "synthetic-missing"));
-    assert.equal((await tom.runs.list()).find(row => row.id === missing.id).problem, "missing");
-    await rejects(() => tom.runs.approve(missing.id, password), "not_found"); const missed = await agentApi.runs.get(missing.id);
+    assert.equal((await owner.runs.list()).find(row => row.id === missing.id).problem, "missing");
+    await rejects(() => owner.runs.approve(missing.id, password), "not_found"); const missed = await agentApi.runs.get(missing.id);
     assert.equal(missed.status, "failed"); assert.equal(missed.reason, "not_found"); await assert.rejects(() => readFile(marker("missing")));
-    const others = await tom.runs.submit(ask([[process.execPath, "-e", ""]])); await rejects(() => agentApi.runs.get(others.id), "not_found"); await tom.runs.reject(others.id);
-    await rejects(() => tom.runs.approve(randomUUID(), password), "not_found"); await rejects(() => agentApi.runs.get("synthetic"), "invalid"); checks += 15;
+    const others = await owner.runs.submit(ask([[process.execPath, "-e", ""]])); await rejects(() => agentApi.runs.get(others.id), "not_found"); await owner.runs.reject(others.id);
+    await rejects(() => owner.runs.approve(randomUUID(), password), "not_found"); await rejects(() => agentApi.runs.get("synthetic"), "invalid"); checks += 15;
 
     stage = "agent runs: failing, timed out and stopped";
     const failing = await agentApi.runs.submit(ask([[process.execPath, "-e", "process.exit(3)"], [process.execPath, printer, marker("skipped")]]));
-    await tom.runs.approve(failing.id, password); const failed = (await settle(agentApi, failing.id)).progress;
+    await owner.runs.approve(failing.id, password); const failed = (await settle(agentApi, failing.id)).progress;
     assert.equal(failed.status, "failed"); assert.equal(failed.commands[0].exit, 3); assert.equal(failed.commands[1].status, "skipped"); await assert.rejects(() => readFile(marker("skipped")));
     const slow = await agentApi.runs.submit(ask([[process.execPath, "-e", "setTimeout(() => {}, 20000)"]]));
-    await tom.runs.approve(slow.id, password); const timed = (await settle(agentApi, slow.id)).progress;
+    await owner.runs.approve(slow.id, password); const timed = (await settle(agentApi, slow.id)).progress;
     assert.equal(timed.status, "failed"); assert.equal(timed.commands[0].reason, "timeout");
     const stopping = await agentApi.runs.submit(ask([[process.execPath, "-e", "setTimeout(() => {}, 20000)"], [process.execPath, printer, marker("after-stop")]]));
-    await tom.runs.approve(stopping.id, password); await wait(300); await tom.runs.reject(stopping.id);
+    await owner.runs.approve(stopping.id, password); await wait(300); await owner.runs.reject(stopping.id);
     const stopped = (await settle(agentApi, stopping.id)).progress;
     assert.equal(stopped.status, "stopped"); assert.equal(stopped.commands[0].status, "stopped"); assert.equal(stopped.commands[1].status, "skipped"); await assert.rejects(() => readFile(marker("after-stop")));
-    const absent = await agentApi.runs.submit(ask([["vault-synthetic-missing-command"]])); await tom.runs.approve(absent.id, password);
+    const absent = await agentApi.runs.submit(ask([["vault-synthetic-missing-command"]])); await owner.runs.approve(absent.id, password);
     assert.equal((await settle(agentApi, absent.id)).progress.commands[0].reason, process.platform === "win32" ? "not_found" : "not_started"); checks += 11;
+    if (process.platform !== "win32") console.log("Skipped on this system: agent runs of .cmd and .bat files (Windows only).");
     if (process.platform === "win32") {
       stage = "agent runs: Windows batch files";
       const argsPrinter = join(scratch, "args.mjs"), shim = join(scratch, "synthetic-args.cmd"), pathName = Object.keys(environment).find(name => name.toLowerCase() === "path") ?? "Path";
       await writeFile(argsPrinter, "process.stdout.write(JSON.stringify(process.argv.slice(2)));"); await writeFile(shim, `@"${process.execPath}" "${argsPrinter}" %*\r\n`);
       const found = await agentApi.runs.submit(ask([["synthetic-args", "plain", "two words", "end\\"]], "synthetic-project", { ...environment, [pathName]: `${scratch};${environment[pathName] ?? ""}` }));
-      await tom.runs.approve(found.id, password); const shown = await settle(agentApi, found.id);
+      await owner.runs.approve(found.id, password); const shown = await settle(agentApi, found.id);
       assert.equal(shown.progress.status, "done"); assert.deepEqual(JSON.parse(shown.text), ["plain", "two words", "end\\"]);
-      const unsafe = await agentApi.runs.submit(ask([[shim, "a&echo injected"]])); await tom.runs.approve(unsafe.id, password);
+      const unsafe = await agentApi.runs.submit(ask([[shim, "a&echo injected"]])); await owner.runs.approve(unsafe.id, password);
       assert.equal((await settle(agentApi, unsafe.id)).progress.commands[0].reason, "unsafe_argument"); checks += 3;
     }
 
@@ -544,40 +553,42 @@ try {
     const agentLines = [], agentStream = [], agentIo = { isTTY: () => false, async ask() { throw new Error("unexpected_prompt"); }, write(value) { agentLines.push(value); }, error(value) { agentLines.push(value); }, out(value) { agentStream.push(value); }, err(value) { agentStream.push(value); } };
     const envPath = join(scratch, "synthetic.env"), importArgs = ["import", envPath, "--from", "dotenv", "--project", "dotenv-project"];
     await writeFile(envPath, `DOTENV_FIRST=${canary}\nDOTENV_SHORT=abc\n`);
-    answers.push("no"); assert.equal(await main(importArgs, tty), 0); assert.equal((await readFile(envPath, "utf8")).includes(canary), true);
+    answers.push(password, "no"); assert.equal(await main(importArgs, tty), 0); assert.equal((await readFile(envPath, "utf8")).includes(canary), true);
     assert.deepEqual(await novaRuns.environment("dotenv-project"), { DOTENV_FIRST: canary, DOTENV_SHORT: "abc" });
     await writeFile(envPath, `DOTENV_FIRST=${backupPassword}\nDOTENV_NEW=added\n`);
-    answers.push("yes"); assert.equal(await main(importArgs, tty), 0); await assert.rejects(() => readFile(envPath));
+    answers.push(password, "yes"); assert.equal(await main(importArgs, tty), 0); await assert.rejects(() => readFile(envPath));
     assert.deepEqual(await novaRuns.environment("dotenv-project"), { DOTENV_FIRST: backupPassword, DOTENV_SHORT: "abc", DOTENV_NEW: "added" });
     assert.equal(lines.some(line => line.includes("1 new, 1 changed, 0 the same, 1 kept from before")), true);
-    await writeFile(envPath, "DOTENV_LATER=x\n"); assert.equal(await main(importArgs, agentIo), 0); assert.equal(await readFile(envPath, "utf8"), "DOTENV_LATER=x\n");
+    await writeFile(envPath, "DOTENV_LATER=x\n"); assert.equal(await main(importArgs, agentIo), 1); assert.equal(await readFile(envPath, "utf8"), "DOTENV_LATER=x\n"); assert.deepEqual(await novaRuns.environment("dotenv-project"), { DOTENV_FIRST: backupPassword, DOTENV_SHORT: "abc", DOTENV_NEW: "added" });
     assert.equal([...lines, ...agentLines].join("\n").includes(canary), false); checks += 8;
 
     stage = "import through the command line";
+    // Writing to the vault takes the person's proof, asked in a terminal: this one types the master password.
+    const proving = { ...agentIo, isTTY: () => true, ask: async () => password };
     const cliFile = join(scratch, "cli-import.csv"), cliSheet = secret => `name,url,username,password
 Cli A,https://cli-a.example,ua,${secret}
 Cli B,https://cli-b.example,ub,pb
-`, cliPassword = async title => (await tom.entries.list()).find(row => row.entry.title === title)?.entry.fields.find(field => field.id === "password").value;
-    await writeFile(cliFile, cliSheet(canary)); agentLines.length = 0; assert.equal(await main(["import", cliFile, "--from", "chrome"], agentIo), 0);
+`, cliPassword = async title => (await owner.entries.list()).find(row => row.entry.title === title)?.entry.fields.find(field => field.id === "password").value;
+    await writeFile(cliFile, cliSheet(canary)); agentLines.length = 0; assert.equal(await main(["import", cliFile, "--from", "chrome"], proving), 0);
     assert.deepEqual(agentLines, ["Imported: 2; already in Vault: 0; kept Vault's version of 0 conflicting; not imported: 0."]); assert.equal(await cliPassword("Cli A"), canary);
-    await writeFile(cliFile, cliSheet(backupPassword)); agentLines.length = 0; assert.equal(await main(["import", cliFile], agentIo), 0);
+    await writeFile(cliFile, cliSheet(backupPassword)); agentLines.length = 0; assert.equal(await main(["import", cliFile], proving), 0);
     assert.deepEqual(agentLines, ["Imported: 0; already in Vault: 1; kept Vault's version of 1 conflicting; not imported: 0."]); assert.equal(await cliPassword("Cli A"), canary);
-    const pux = join(scratch, "cli-import.1pux"); await writeFile(pux, onePux()); agentLines.length = 0; assert.equal(await main(["import", pux, "--from", "1password"], agentIo), 0);
+    const pux = join(scratch, "cli-import.1pux"); await writeFile(pux, onePux()); agentLines.length = 0; assert.equal(await main(["import", pux, "--from", "1password"], proving), 0);
     assert.equal(agentLines[0], "Imported: 12; already in Vault: 0; kept Vault's version of 0 conflicting; not imported: 3."); assert.equal(agentLines.includes("En la papelera: deleted or inactive"), true); assert.equal(agentLines.includes("Adjunto perdido: gone.bin: attachment not found in the file"), true);
     assert.equal(agentLines.includes("Ejemplo Ñandú 日本語: password history is not imported"), true);
-    const trash = join(scratch, "cli-trash.json"); await writeFile(trash, JSON.stringify({ encrypted: false, folders: [], items: Array.from({ length: 25 }, (_, index) => ({ id: `T${index}`, type: 1, name: `Trash ${index}`, deletedDate: "2026-01-01T00:00:00.000Z", login: { uris: [], username: "u", password: "p" } })) })); agentLines.length = 0; assert.equal(await main(["import", trash], agentIo), 0);
+    const trash = join(scratch, "cli-trash.json"); await writeFile(trash, JSON.stringify({ encrypted: false, folders: [], items: Array.from({ length: 25 }, (_, index) => ({ id: `T${index}`, type: 1, name: `Trash ${index}`, deletedDate: "2026-01-01T00:00:00.000Z", login: { uris: [], username: "u", password: "p" } })) })); agentLines.length = 0; assert.equal(await main(["import", trash], proving), 0);
     assert.equal(agentLines.filter(line => /^Trash \d+: deleted or inactive$/.test(line)).length, 25); assert.equal(agentLines.some(line => line.startsWith("And ")), false); checks += 2; assert.equal(agentLines.join("\n").includes("synthetic-import-secret"), false);
-    const cliErrors = []; const quiet = { ...agentIo, error(value) { cliErrors.push(value); } };
+    const cliErrors = []; const quiet = { ...proving, error(value) { cliErrors.push(value); } };
     await writeFile(cliFile, cliSheet("x")); assert.equal(await main(["import", cliFile, "--from", "1password"], quiet), 0);
     await writeFile(cliFile, "a,b\n1,2\n"); assert.equal(await main(["import", cliFile, "--from", "bitwarden"], quiet), 1); assert.equal(cliErrors.pop(), "This file is not in the format chosen. Check --from, or leave it out to detect the format.");
     await writeFile(cliFile, JSON.stringify({ encrypted: true, encKeyValidation_DO_NOT_EDIT: "2.x", data: "2.y" })); assert.equal(await main(["import", cliFile], quiet), 1); assert.equal(cliErrors.pop(), "This export is encrypted. Export it again from the other app without encryption.");
-    await writeFile(cliFile, genericCsv()); assert.equal(await main(["import", cliFile, "--from", "csv"], quiet), 1); assert.equal(cliErrors.pop(), "The columns of this CSV are not recognised. Import it in the Vault app to map them.");
+    await writeFile(cliFile, genericCsv()); assert.equal(await main(["import", cliFile, "--from", "csv"], quiet), 1); assert.equal(cliErrors.pop().startsWith(`Vault does not recognise the columns of this CSV. Rename them (title, url, username, password, notes)${process.platform === "win32" ? " or import the file in the Vault app to match them" : ""}. Columns found: `), true);
     assert.equal(await main(["import", cliFile, "--from", "dotcsv"], quiet), 2); cliErrors.length = 0; checks += 16;
 
     stage = "agent runs through the command line";
     const running = main(["run", "--agent", "claude-code", "--project", "synthetic-project", "--", process.execPath, printer, marker("cli")], agentIo);
     const request = await pendingFrom("claude-code"); await assert.rejects(() => readFile(marker("cli")));
-    await tom.runs.approve(request.id, password); assert.equal(await running, 0);
+    await owner.runs.approve(request.id, password); assert.equal(await running, 0);
     assert.equal(agentStream.join("").includes(canary), false); assert.equal(agentStream.join("").includes(`whole:${MASK}`), true);
     assert.equal(agentLines.some(line => line.includes("vault approve")), true); assert.equal(JSON.parse(await readFile(marker("cli"), "utf8")).hasValue, true);
     const queued = main(["run", "--agent", "claude-code", "--project", "synthetic-project", "--", process.execPath, printer, marker("approved")], agentIo);
@@ -598,9 +609,9 @@ Cli B,https://cli-b.example,ub,pb
     assert.equal(agentStream.join("").includes(canary) || agentLines.join("").includes(canary), false); checks += 22;
 
     stage = "expired run";
-    const later = await connect({ home: runHome, app: { id: "codex", name: "Codex", kind: "agent" }, tokens: memoryTokens() }); clients.push(later); await tom.apps.allow("codex");
+    const later = await connect({ home: runHome, app: { id: "codex", name: "Codex", kind: "agent" }, tokens: memoryTokens() }); clients.push(later); await owner.apps.allow("codex");
     const late = await later.runs.submit(ask([[process.execPath, printer, marker("late")]])); shift += 10 * 60 * 1000;
-    assert.equal((await later.runs.get(late.id)).status, "expired"); await tom.present(); await rejects(() => tom.runs.approve(late.id, password), "expired");
+    assert.equal((await later.runs.get(late.id)).status, "expired"); await owner.present(); await rejects(() => owner.runs.approve(late.id, password), "expired");
     await wait(300); await assert.rejects(() => readFile(marker("late")));
     const runLogs = await readFile(join(runHome, "logs", "events.jsonl"), "utf8"), runStore = await tree(join(runHome, "store"));
     for (const hidden of [canary, password, backupPassword]) { assert.equal(runLogs.includes(hidden), false); assert.equal(runStore.includes(hidden), false); }
@@ -610,8 +621,12 @@ Cli B,https://cli-b.example,ub,pb
 
   stage = "bounded rate and secret-free records";
   now += 60000; let limitedResponse;
-  for (let i = 0; i < 242; i++) { const value = await probe(service, "/v1/health", { headers: { "X-Forwarded-For": `192.0.2.${i % 200}` } }); if (value.status === 429) { limitedResponse = value; break; } assert.equal(value.status, 200); }
+  const { lockRunning } = await import("../../client/dist/index.js"), watcher = { id: "lyra", name: "Synthetic app", kind: "cosmic" }, watcherTokens = tokenStore(), watching = await connect({ home, app: watcher, tokens: watcherTokens }); clients.push(watching);
+  // Calls without a key share one limit, whatever address they claim; asking whether Vault is there is never refused, so a program that calls too much cannot keep the vault from being locked.
+  for (let i = 0; i < 602; i++) { const value = await probe(service, "/v1/status", { headers: { "X-Forwarded-For": `192.0.2.${i % 200}` } }); if (value.status === 429) { limitedResponse = value; break; } assert.equal(value.status, 401); }
   assert.equal(limitedResponse?.status, 429); assert.equal(limitedResponse.headers.get("retry-after"), "60");
+  for (let i = 0; i < 250; i++) assert.equal((await probe(service, "/v1/health")).status, 200);
+  await lockRunning(home, watcher, watcherTokens); assert.equal((await watching.status()).unlocked, false); checks += 2;
   const persisted = await tree(join(home, "store")), logs = await readFile(join(home, "logs", "events.jsonl"), "utf8");
   for (const secret of [password, nextPassword, canary, created.recovery, recovered.recovery, cliTokens.token(), bootstrap]) { assert.equal(persisted.includes(secret), false); assert.equal(logs.includes(secret), false); }
   assert.equal(logs.includes("rate_limited"), true); assert.equal(logs.includes("browser_refused"), true); checks += 15;
@@ -743,6 +758,7 @@ Cli B,https://cli-b.example,ub,pb
       // The app is recorded when it is named or sits beside the installed copy, and only when it is a file.
       result = installed(["install", "--app", join(scratch, "missing-app.exe")]); assert.equal(result.status, 2); assert.equal((await record()).app, undefined);
       result = installed(["install", "--app", nodeExe]); assert.equal(result.status, 0); assert.equal((await record()).app, nodeExe);
+      if (process.platform !== "win32") console.log("Skipped on this system: the app found beside the installed copy (the app is Windows only).");
       if (win) { const beside = join(staged, "Vault.exe"); await writeFile(beside, "synthetic"); result = installed(["install"]); assert.equal(result.status, 0); assert.equal((await record()).app, beside); await rm(beside); checks += 2; }
       result = installed(["install"]); assert.equal(result.status, 0); assert.equal((await record()).app, undefined); checks += 6;
 
@@ -763,9 +779,9 @@ Cli B,https://cli-b.example,ub,pb
 
       stage = "installed layout: remove the data";
       const asked = [], asking = { ...io, async ask(label) { asked.push(label); return prompts.shift(); } };
-      errors.length = 0; prompts.push("delete"); assert.equal(await main(["uninstall", "--remove-data"], asking), 1); assert.deepEqual(errors, ["Cancelled."]); await stat(installHome);
+      errors.length = 0; prompts.push("delete"); assert.equal(await main(["uninstall", "--remove-data"], asking), 1); assert.deepEqual(errors, ["Cancelled. Nothing was changed."]); await stat(installHome);
       assert.equal(asked[0], `This deletes ${installHome}, with your vault and all its data, for good. Type DELETE to continue: `);
-      process.env.LC_ALL = "es"; errors.length = 0; prompts.push("DELETE"); assert.equal(await main(["uninstall", "--remove-data"], asking), 1); assert.deepEqual(errors, ["Cancelado."]); await stat(installHome);
+      process.env.LC_ALL = "es"; errors.length = 0; prompts.push("DELETE"); assert.equal(await main(["uninstall", "--remove-data"], asking), 1); assert.deepEqual(errors, ["Cancelado. No se cambió nada."]); await stat(installHome);
       assert.equal(asked[1], `Esto borra ${installHome}, con la bóveda y todos sus datos, para siempre. Para seguir, escribir BORRAR: `); process.env.LC_ALL = "en";
       output.length = 0; prompts.push(" DELETE "); assert.equal(await main(["uninstall", "--remove-data"], asking), 0); assert.deepEqual(output, ["Vault is uninstalled and its data deleted.", `Remove ${bin} from PATH if you added it.`]); await assert.rejects(() => stat(installHome));
       result = installed(["install"]); assert.equal(result.status, 0); await stat(installPath);
@@ -800,7 +816,7 @@ Cli B,https://cli-b.example,ub,pb
     const loginA = entry("login"), loginB = entry("login", "https://two.example"), secretEnv = entry("env"), secretNote = entry("note");
     loginA.title = "First login"; loginA.note = "synthetic-note"; loginA.totp = "synthetic-totp"; loginB.title = "Second login"; loginB.fields.find(field => field.id === "username").value = "other-user";
     loginA.fields.push({ id: "extra", name: "Extra", value: "synthetic-extra", secret: true });
-    for (const value of [loginA, loginB, secretEnv, secretNote]) await admin.entries.save(value, 0);
+    for (const value of [loginA, loginB, secretEnv, secretNote]) await admin.entries.save(value, 0, { masterPassword: password });
     const novaApp = await app("nova", "cosmic", holdHome);
     const listed = await horizonApp.listLogins(), byId = new Map(listed.map(row => [row.id, row]));
     assert.equal(listed.length, 2); assert.deepEqual(Object.keys(listed[0]).sort(), ["id", "title", "username", "version", "website"]);

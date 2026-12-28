@@ -1,6 +1,6 @@
 // Vault's look on the boards. Vault has no product tokens yet: these three
 // dark themes are the directions of the identity board, and each screen picks
-// one through its `theme` prop. Tom chose Dial with Seal's keyhole as the mark
+// one through its `theme` prop. The chosen one is Dial with Seal's keyhole as the mark
 // (2026-10-07); DIAL_LIGHT is its light theme, designed on its own. Every text role clears 4.5:1 on the surfaces it
 // sits on, the accent clears 4.5:1 on the window's surfaces, and `field-line`
 // (the border of a control) clears 3:1 on every surface of the theme (checked

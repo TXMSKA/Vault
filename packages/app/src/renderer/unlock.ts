@@ -1,6 +1,10 @@
+import type { AppState } from "../shared/api.js";
+import { createDial, keyhole } from "./dial.ts";
+import type { Dial } from "./dial.ts";
 import { div, h } from "./dom.ts";
-import { appIcon, icon } from "./icons.ts";
-import { busy, button, centred, field, heading, lead, link, notice, reason } from "./parts.ts";
+import type { Child } from "./dom.ts";
+import { icon } from "./icons.ts";
+import { busy, button, centred, field, heading, lead, notice, reason } from "./parts.ts";
 import type { Field } from "./parts.ts";
 import { bridge, flow, go, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
@@ -12,47 +16,65 @@ async function askHello() {
   go(() => { flow.unlock = "hello"; flow.note = undefined; });
   const result = await bridge.unlockWithHello();
   if (turn !== flow.hello) return;
-  if (result.ok) { go(() => { flow.unlock = "locked"; }); await view.sync(); return; }
+  // An open vault leaves this screen as it is, to play its opening; one that stayed locked goes back to the field.
+  if (result.ok) { await view.sync(); if (flow.unlock === "hello") go(() => { flow.unlock = "locked"; }); return; }
   const missing = result.code === "unavailable" || result.code === "not_found";
   go(() => { flow.unlock = "locked"; flow.note = missing ? "hello_unavailable" : "hello_failed"; if (missing) flow.helloOff = true; });
   await view.sync();
 }
 
 /** Types the master password against the service. A wrong one is said under the field; the window follows what the service answers. */
-export async function attemptUnlock(root: HTMLElement, t: Context["t"], password: Field, slot: HTMLElement, id?: string) {
+export async function attemptUnlock(root: HTMLElement, t: Context["t"], password: Field, slot: HTMLElement, id?: string, refused?: () => void) {
   const typed = password.input.value; password.error(); slot.replaceChildren(); flow.note = undefined;
   if (!typed) { password.input.focus(); return; }
   const result = await busy(root, () => bridge.unlock({ password: typed, ...id ? { id } : {} }));
   if (result.ok) { password.input.value = ""; await view.sync(); return; }
-  password.error(result.code === "locked" ? t.lockedError : reason(t, result.code)); password.input.focus(); password.input.select(); await view.sync();
+  password.error(result.code === "locked" ? t.lockedError : reason(t, result.code)); password.input.focus(); password.input.select(); if (result.code === "locked") refused?.(); await view.sync();
 }
 
-/** What unlocking means is said once, here. An unlock prompt names the app that asks, by its registered name and id. */
+/** The locked screen and the wait for Windows Hello are one screen going on: the dial, its pointer and the keyhole, and what is asked in the middle. */
+function dialView(dial: Dial, ...children: Child[]): HTMLElement {
+  return div("view dialview", ...dial.nodes as HTMLElement[], div("dialscroll", h("form", { class: "dialcard", novalidate: true, onsubmit: (event: Event) => event.preventDefault() }, keyhole() as unknown as HTMLElement, ...children)));
+}
+const quiet = (control: HTMLButtonElement) => { control.classList.add("quiet"); return control; };
+
+/** An unlock prompt names the app that asks, by its registered name and id. */
 export function locked({ state, t }: Context): HTMLElement {
-  const asking = state.prompt?.kind === "unlock" ? state.prompt : undefined;
-  const password = field({ name: "password", placeholder: t.masterPassword, mono: true, secret: true, reveal: true, autocomplete: "current-password", t });
+  const unlock = h("button", { class: "dialgo", type: "submit", "aria-label": t.unlock, title: t.unlock }, icon("arrowRight", 18));
+  const password = field({ name: "password", placeholder: t.masterPassword, mono: true, secret: true, reveal: true, autocomplete: "current-password", t, trail: [unlock] });
   password.input.setAttribute("aria-label", t.masterPassword);
   const slot = div("slot");
   if (flow.note) slot.replaceChildren(notice("circleAlert", flow.note === "hello_unavailable" ? t.helloUnavailable : t.helloFailed, "error"));
-  const unlock = button(t.unlock, { primary: true, type: "submit", block: !asking, grow: !!asking });
-  const hello = state.hello && !flow.helloOff ? button(t.hello, { glyph: "fingerprint", onclick: () => { void askHello(); } }) : undefined;
-  const asked = asking && div("asking", notice("info", t.lockedAsks(visible(asking.app.name), visible(asking.app.id))), asking.reason !== null && h("p", { class: "reason selectable" }, t.lockedReason(visible(asking.reason))));
-  const root = centred(360,
-    div("intro center", appIcon(56), div("heads center", heading(t.lockedTitle, 22), h("p", { class: "ui14" }, t.lockedBody))),
-    asked,
-    div("fg", password.root, slot),
-    asking ? div("actions gap", button(t.cancel, { onclick: () => { void bridge.dismissPrompt({ id: asking.id }).then(() => view.sync()); } }), unlock) : unlock,
-    div("actions", hello, div("fill"), link(t.useRecovery, () => go(() => { flow.unlock = "recovery"; flow.note = undefined; }))));
-  root.querySelector("form")!.addEventListener("submit", () => { void attemptUnlock(root, t, password, slot); });
+  const hello = state.hello && !flow.helloOff ? quiet(button(t.hello, { glyph: "fingerprint", onclick: () => { void askHello(); } })) : undefined;
+  const dial = createDial(), title = heading(t.lockedTitle, 22), typing = div("fg", password.root, slot);
+  title.classList.add("sr");
+  const root = dialView(dial, title, typing, hello);
+  /** The app that asks comes and goes in place: what is being typed, its focus and a refusal are the same person's at the same field, and stay. */
+  let shown: string | undefined, asked: HTMLElement | undefined, cancel: HTMLElement | undefined;
+  function ask(prompt: AppState["prompt"]) {
+    const asking = prompt?.kind === "unlock" ? prompt : undefined; if (asking?.id === shown) return;
+    const held = !!cancel && document.activeElement === cancel;
+    asked?.remove(); cancel?.remove(); shown = asking?.id;
+    if (asking) {
+      asked = div("asking", h("p", { class: "selectable" }, t.lockedAsks(visible(asking.app.name), visible(asking.app.id))), asking.reason !== null && h("p", { class: "reason selectable" }, t.lockedReason(visible(asking.reason))));
+      cancel = quiet(button(t.cancel, { onclick: () => { void bridge.dismissPrompt({ id: asking.id }).then(() => view.sync()); } }));
+      typing.after(asked); (hello ?? asked).after(cancel);
+    }
+    if (held) password.input.focus();
+  }
+  ask(state.prompt); view.watch(next => ask(next.prompt));
+  // Only the length leaves the field.
+  password.input.addEventListener("input", () => { dial.typed(password.input.value.length); });
+  root.querySelector("form")!.addEventListener("submit", () => { void attemptUnlock(root, t, password, slot, undefined, () => dial.refused()); });
   queueMicrotask(() => password.input.focus());
   return root;
 }
 
 /** Windows Hello draws its own Security window over this one. */
 export function helloWaiting({ t }: Context): HTMLElement {
-  const cancel = button(t.cancel, { onclick: () => { flow.hello++; go(() => { flow.unlock = "locked"; }); } });
+  const cancel = quiet(button(t.cancel, { onclick: () => { flow.hello++; go(() => { flow.unlock = "locked"; }); } }));
   queueMicrotask(() => cancel.focus());
-  return div("view", div("card w360 center", div("halo", icon("fingerprint", 32)), div("heads center", heading(t.helloTitle, 20), h("p", { class: "ui14" }, t.helloBody)), cancel));
+  return dialView(createDial(), heading(t.helloTitle, 20), h("p", { class: "dialnote" }, t.helloBody), cancel);
 }
 
 /** The recovery key and a new master password; a new recovery key follows. */

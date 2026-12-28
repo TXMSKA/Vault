@@ -166,14 +166,15 @@ export class FileVaultStore implements VaultStore {
   }
   private async inventory(): Promise<StoredEntry[]> {
     const names = await this.names("entry", MAX_ENTRIES);
-    const read = async (name: string): Promise<StoredEntry> => {
-      const row = await this.row(name, 420000); if (!row) throw new VaultError("unavailable");
-      shape(row.value, "chunks,id,sealed"); const value = row.value as { id: string; sealed: Sealed; chunks: string[] };
-      if (id(value.id).toLowerCase() !== name.slice(6, -5)) throw new VaultError("invalid");
-      return { id: value.id, version: row.version, sealed: sealed(value.sealed, 220000), chunks: chunkIds(value.chunks) };
-    };
+    const read = async (name: string): Promise<StoredEntry> => { const entry = await this.stored(name); if (!entry) throw new VaultError("unavailable"); return entry; };
     // Bounded parallel reads keep large inventories from monopolizing the lock or exhausting file handles.
     return batch(names, read);
+  }
+  private async stored(name: string): Promise<StoredEntry | null> {
+    const row = await this.row(name, 420000); if (!row) return null;
+    shape(row.value, "chunks,id,sealed"); const value = row.value as { id: string; sealed: Sealed; chunks: string[] };
+    if (id(value.id).toLowerCase() !== name.slice(6, -5)) throw new VaultError("invalid");
+    return { id: value.id, version: row.version, sealed: sealed(value.sealed, 220000), chunks: chunkIds(value.chunks) };
   }
   envelope(): Promise<StoredEnvelope> {
     return this.locked(async () => { const row = await this.row("envelope.json", 2048); return row ? { state: stateInput(row.value), version: row.version } : { state: null, version: 0 }; });
@@ -193,6 +194,20 @@ export class FileVaultStore implements VaultStore {
     });
   }
   entries() { return this.locked(() => this.inventory()); }
+  /** One entry by its id, read alone, so a single read does not open every entry file. */
+  async entry(entryId: string) { const entry = id(entryId).toLowerCase(); return this.locked(() => this.stored(`entry-${entry}.json`)); }
+  /** Undo creates an absent row, but a stale editor may still hold its last version. */
+  private async writeEntry(value: Omit<StoredEntry, "version">, expected: number) {
+    const entry = value.id.toLowerCase(), marker = `deleted-${entry}.json`;
+    const prior = expected || await this.json(marker, 32), next = version((prior === undefined ? 0 : version(prior)) + 1);
+    await this.write(`entry-${entry}.json`, { version: next, value });
+    if (!expected && prior !== undefined) await this.erase(marker);
+    return next;
+  }
+  private async deleteEntry(entry: string, expected: number) {
+    await this.write(`deleted-${entry}.json`, expected);
+    await this.erase(`entry-${entry}.json`);
+  }
   save(entryId: string, value: Sealed, expected: number, chunks: string[]) {
     const entry = id(entryId).toLowerCase(), payload = sealed(value, 220000), claims = chunkIds(chunks).map(value => value.toLowerCase()); version(expected, true);
     return this.locked(async () => {
@@ -202,8 +217,7 @@ export class FileVaultStore implements VaultStore {
       if (!current && rows.length >= MAX_ENTRIES) throw new VaultError("limited");
       await batch(claims, async chunk => { const row = await this.row(`chunk-${chunk}.json`, 47000); if (!row) throw new VaultError("invalid"); sealed(row.value, 32784); });
       if (rows.some(row => row.id.toLowerCase() !== entry && row.chunks.some(chunk => claims.includes(chunk)))) throw new VaultError("conflict");
-      const next = version(expected + 1);
-      await this.write(`entry-${entry}.json`, { version: next, value: { id: entryId, sealed: payload, chunks: claims } });
+      const next = await this.writeEntry({ id: entryId, sealed: payload, chunks: claims }, expected);
       await batch((current?.chunks ?? []).filter(chunk => !claims.includes(chunk)), chunk => this.erase(`chunk-${chunk}.json`));
       return { version: next };
     });
@@ -213,7 +227,7 @@ export class FileVaultStore implements VaultStore {
     return this.locked(async () => {
       const row = (await this.inventory()).find(row => row.id.toLowerCase() === entry); if (!row) throw new VaultError("not_found");
       if (row.version !== expected) throw new VaultError("conflict");
-      await this.erase(`entry-${entry}.json`); await batch(row.chunks, chunk => this.erase(`chunk-${chunk}.json`));
+      await this.deleteEntry(entry, expected); await batch(row.chunks, chunk => this.erase(`chunk-${chunk}.json`));
     });
   }
   putChunk(chunkId: string, value: Sealed) {
@@ -252,10 +266,10 @@ export class FileVaultStore implements VaultStore {
           check(); const entry = id(entryId).toLowerCase(), payload = sealed(value, 220000), chunkList = chunkIds(claims).map(value => value.toLowerCase()), current = rows.get(entry); version(expected, true);
           if ((current?.version ?? 0) !== expected) throw new VaultError("conflict"); if (current && current.id !== entryId) throw new VaultError("invalid"); if (!current && rows.size >= MAX_ENTRIES) throw new VaultError("limited");
           await batch(chunkList, getChunk); if ([...rows.values()].some(row => row.id.toLowerCase() !== entry && row.chunks.some(chunk => chunkList.includes(chunk)))) throw new VaultError("conflict");
-          const next = version(expected + 1); await this.write(`entry-${entry}.json`, { version: next, value: { id: entryId, sealed: payload, chunks: chunkList } }); rows.set(entry, { id: entryId, version: next, sealed: payload, chunks: chunkList });
+          const next = await this.writeEntry({ id: entryId, sealed: payload, chunks: chunkList }, expected); rows.set(entry, { id: entryId, version: next, sealed: payload, chunks: chunkList });
           await batch((current?.chunks ?? []).filter(chunk => !chunkList.includes(chunk)), async chunk => { await this.erase(`chunk-${chunk}.json`); chunks.delete(chunk); }); return { version: next };
         },
-        remove: async (entryId, expected) => { check(); const entry = id(entryId).toLowerCase(), row = rows.get(entry); version(expected); if (!row) throw new VaultError("not_found"); if (row.version !== expected) throw new VaultError("conflict"); await this.erase(`entry-${entry}.json`); await batch(row.chunks, async chunk => { await this.erase(`chunk-${chunk}.json`); chunks.delete(chunk); }); rows.delete(entry); },
+        remove: async (entryId, expected) => { check(); const entry = id(entryId).toLowerCase(), row = rows.get(entry); version(expected); if (!row) throw new VaultError("not_found"); if (row.version !== expected) throw new VaultError("conflict"); await this.deleteEntry(entry, expected); await batch(row.chunks, async chunk => { await this.erase(`chunk-${chunk}.json`); chunks.delete(chunk); }); rows.delete(entry); },
       };
       try { return await operation(store); } finally { active = false; }
     });

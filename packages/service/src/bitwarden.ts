@@ -25,7 +25,7 @@ export function bitwardenJson(data: unknown, zip?: Zip): Parsed {
     const title = str(item.name), type = Number(item.type);
     if (item.deletedDate) { out.unmapped.push({ name: title, reason: "state" }); continue; }
     const login = object(item.login), card = object(item.card), identity = object(item.identity), ssh = object(item.sshKey);
-    const kind: Kind | undefined = type === 1 ? "login" : type === 2 ? "note" : type === 3 ? "card" : type === 4 ? "custom" : type === 5 || ssh ? "key" : undefined;
+    const kind: Kind | undefined = type === 1 ? "login" : type === 2 ? "note" : type === 3 ? "card" : type === 4 ? "custom" : type === 5 || ssh ? "ssh" : undefined;
     if (!kind) { out.unmapped.push({ name: title, reason: "kind" }); continue; }
     const entry = draft(kind, title); entry.favorite = item.favorite === true; entry.note = str(item.notes);
     if (kind === "login") {
@@ -41,8 +41,8 @@ export function bitwardenJson(data: unknown, zip?: Zip): Parsed {
     } else if (kind === "custom" && identity) {
       put(entry, "category", "Category", "Identity");
       for (const [key, name, secret] of IDENTITY) put(entry, key, name, str(identity[key]), secret);
-    } else if (kind === "key" && ssh) {
-      set(entry, "key", str(ssh.privateKey)); put(entry, "public-key", "Public key", str(ssh.publicKey)); put(entry, "fingerprint", "Fingerprint", str(ssh.keyFingerprint));
+    } else if (kind === "ssh") {
+      set(entry, "privateKey", str(ssh?.privateKey));
     }
     if (Number(item.reprompt)) put(entry, "reprompt", "Ask for the master password again", String(item.reprompt));
     const folder = folders.get(str(item.folderId)); if (folder) put(entry, "folder", "Folder", folder);

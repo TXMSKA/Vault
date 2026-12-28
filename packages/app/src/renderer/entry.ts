@@ -1,39 +1,42 @@
-import type { EntryView, FieldView } from "../shared/api.js";
+import type { EntryView, FieldView, SshHost } from "../shared/api.js";
 import { copyTarget } from "./copy-target.ts";
 import { div, h } from "./dom.ts";
 import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
-import { fieldTitle, ordered } from "./kinds.ts";
-import { button, iconButton, notice } from "./parts.ts";
+import { fieldTitle, isSite, knownFields, ordered } from "./kinds.ts";
+import { button, field, iconButton, reason } from "./parts.ts";
 import { protectSelectionCopy } from "./selection-copy.ts";
-import { codeGroups } from "./text.ts";
+import { codeGroups, dayOf, visible } from "./text.ts";
+import { cardNumber, expiryOf } from "./card-format.ts";
 import { tile } from "./tile.ts";
-import { bridge } from "./ui.ts";
+import { openMenu } from "./menu.ts";
+import { confirm, dialogBox } from "./overlays.ts";
+import { bridge, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
 export type EntryHooks = {
   edit(): void;
-  favourite(favorite: boolean): void;
+  pin(pinned: boolean): void;
   toast(text: string, glyph?: IconName): void;
   /** A call failed; the code says why. */
   failed(code: string): void;
   /** The entry changed here (an app was stopped): read it again. */
   changed(): void;
 };
-export type EntryPane = { root: HTMLElement; dispose(): void };
+export type EntryPane = { root: HTMLElement; sshStatus(busy: boolean, own: string | null): void; dispose(): void };
 const DOTS = "•".repeat(14);
-/** How an app that may read an API key is named on the open entry. */
+/** How an app that may read a Key is named on the open entry; an app not listed is named by its id. */
 const appNames: Record<string, string> = { lyra: "Lyra", hivem1nd: "ONEM1ND" };
-type Row = { label: string; part?: string; secret: boolean; text?: string; mono?: boolean; block?: boolean; site?: boolean; short?: boolean };
+type Row = { label: string; part?: string; secret: boolean; text?: string; mono?: boolean; site?: boolean; short?: boolean; own?: boolean; shape?: (value: string) => string };
 /**
- * An open entry, as the board draws it: its head with the favourite star and Edit, its fields in one bordered group, and a line about the clipboard. A secret field
+ * An open entry, as the board draws it: its head with Pin and Edit, its fields in one bordered group, and a line about the clipboard. A secret field
  * shows dots until the person reveals it, which fetches the value for that one field; copying never shows it. A login's one-time code is asked for as
  * a code and shown with the seconds it has left. Nothing here keeps a value once the pane is replaced.
  */
-export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): EntryPane {
+export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryHooks): EntryPane {
   let disposed = false, timer: number | undefined;
-  const copy = async (label: string, part: string) => {
+  const copy = async (label: string, part: string, own?: boolean) => {
     const result = await bridge.entryCopy({ id: entry.id, part });
-    if (result.ok) hooks.toast(t.copied(label)); else hooks.failed(result.code);
+    if (result.ok) hooks.toast(t.copied(label, own)); else hooks.failed(result.code);
   };
   const copyHint = () => h("span", { class: "hint-copy", "aria-hidden": "true" }, t.copyHint);
   // One value is shown at a time: showing another hides the one before.
@@ -42,9 +45,11 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     let shown: string | undefined;
     const value = h("div", { class: "value" }), actions: HTMLElement[] = [];
     const paint = () => {
-      value.textContent = shown ?? (spec.secret ? DOTS : spec.text ?? "");
-      value.className = `value${spec.mono || spec.secret ? " mono" : ""}${spec.block && shown !== undefined ? " block" : ""}`;
+      value.textContent = shown !== undefined ? spec.shape?.(shown) ?? shown : spec.secret ? DOTS : spec.shape?.(spec.text ?? "") ?? spec.text ?? "";
+      value.className = `value${spec.mono || spec.secret ? " mono" : ""}`;
       if (spec.secret && shown !== undefined) value.setAttribute("data-protected", ""); else value.removeAttribute("data-protected");
+      // A web address is drawn on one line and cut, so its title holds the whole address.
+      if (spec.site && !spec.secret) value.title = spec.text ?? "";
     };
     if (spec.secret && spec.part) {
       const set = (next: string | undefined) => {
@@ -67,23 +72,40 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
     // A row's buttons sit in segments at its right edge, shown while the pointer is on the row or the keyboard focus is in it (and while a value is shown, so Hide stays in reach);
     // "Copy" before them says what a press on the row does.
     for (const action of actions) action.classList.add("seg");
-    const row = div("frow", div("fcopy", h("span", { class: `label${flag ? " flagged" : ""}` }, spec.label, flag), value), spec.part ? copyHint() : null, ...actions);
-    if (spec.part) { const part = spec.part; copyTarget(row, t.copyField(spec.label), () => copy(spec.label, part)); }
+    const row = div(`frow${spec.site ? " site" : ""}`, div("fcopy", h("span", { class: `label${flag ? " flagged" : ""}` }, spec.label, flag), value), spec.part ? copyHint() : null, ...actions);
+    if (spec.part) { const part = spec.part; copyTarget(row, t.copyField(spec.label, spec.own), () => copy(spec.label, part, spec.own)); }
     return row;
   };
-  const fieldRow = (field: FieldView, mono = false): Row => ({ label: fieldTitle(t, entry.kind, field), part: `f:${field.id}`, secret: field.secret, text: field.value ?? "", mono: mono || field.id === "key", block: field.id === "key", site: field.id === "website", short: field.short });
+  const fieldRow = (field: FieldView, mono = false): Row => ({ label: fieldTitle(t, entry, field), part: `f:${field.id}`, secret: field.secret, text: field.value ?? "", mono: mono || field.id === entry.main, site: isSite(entry.kind, field), short: field.short, own: !knownFields(entry.kind, entry.main).includes(field.id), shape: entry.kind === "card" ? cardShape(field.id) : undefined });
+  // A card's number is shown in its groups and its expiry as MM/YY; a value written another way is shown as it is. Copying always gives the stored value.
+  function cardShape(id: string) { return id === "number" ? (value: string) => /^[\d\s-]+$/.test(value) ? cardNumber(value) : value : id === "expiry" ? (value: string) => expiryOf(value) ?? value : undefined; }
   const rows: HTMLElement[] = [];
-  const shownFields = ordered(entry).filter(field => field.filled && !(entry.kind === "apikey" && field.id === "apps"));
+  const shownFields = ordered(entry).filter(field => field.filled && !(entry.kind === "signing" && field.id === "history"));
+  let userRow: HTMLElement | undefined;
   for (const field of shownFields) {
-    rows.push(rowFor(fieldRow(field, entry.kind === "env")));
-    if (entry.kind === "login" && field.id === "password" && entry.totp) rows.push(codeRow());
+    const spec = fieldRow(field, entry.kind === "env" || entry.kind === "signing" || entry.kind === "ssh" && field.id !== "type");
+    // A signing key's public key shows as one line of base64; copying gives the stored PEM that programs pin.
+    if (entry.kind === "signing" && field.id === "publicKey") spec.shape = value => value.replace(/-----[A-Z ]+-----/g, "").replace(/\s+/g, "");
+    const row = rowFor(spec);
+    if (entry.kind === "ssh" && field.id === "publicKey") row.classList.add("public-key");
+    if (field.id === "username") userRow = row;
+    rows.push(row);
+    if (entry.kind === "key" && field.id === entry.main && entry.totp) rows.push(codeRow());
   }
-  if (entry.kind === "login" && entry.totp && !shownFields.some(field => field.id === "password")) rows.unshift(codeRow());
+  if (entry.kind === "ssh" && entry.totp) rows.push(codeRow());
+  // A login's passkeys sit under its username, as the day each was made and the passkey mark; with more than one, each names its account. Edit takes one away.
+  if (entry.passkeys.length) {
+    const many = entry.passkeys.length > 1, language = view.state().language;
+    const marks = entry.passkeys.map(passkey => div("frow passkey", div("fcopy", h("span", { class: "label" }, t.passkeyLabel),
+      h("div", { class: "value", title: visible(passkey.site) }, `${many ? `${visible(passkey.user)} · ` : ""}${t.passkeyCreated(dayOf(passkey.created, language))}`)), h("span", { class: "pk-mark", "aria-hidden": "true" }, icon("passkey", 18))));
+    rows.splice(userRow ? rows.indexOf(userRow) + 1 : 0, 0, ...marks);
+  }
+  if (entry.kind === "key" && entry.totp && !shownFields.some(field => field.id === entry.main)) rows.unshift(codeRow());
   for (const file of entry.files) rows.push(div("frow file", icon(file.type === "application/zip" ? "fileArchive" : "fileText", 18), div("fcopy", h("span", { class: "value" }, file.name)), h("span", { class: "dim" }, t.kb(file.size)), iconButton("download", t.downloadFile(file.name), async () => {
     const result = await bridge.entryDownload({ id: entry.id, file: file.id }); if (disposed) return;
     if (result.ok) hooks.toast(t.fileSaved); else if (result.code !== "cancelled") hooks.failed(result.code);
   })));
-  if (entry.note.filled) rows.push(rowFor({ label: entry.kind === "note" ? t.fieldLabel("text") : t.noteLabel, part: "note", secret: true, block: true }));
+  if (entry.note.filled) rows.push(rowFor({ label: entry.kind === "note" ? t.fieldLabel("text") : t.noteLabel, part: "note", secret: true }));
   function codeRow(): HTMLElement {
     let code: string | undefined, expires = 0, retryAt = 0, bad = false, fetching = false;
     const hidden = `${"•".repeat(3)} ${"•".repeat(3)}`;
@@ -116,27 +138,149 @@ export function entryPane({ t }: Context, entry: EntryView, hooks: EntryHooks): 
       if (result.ok) hooks.toast(t.copied(label)); else hooks.failed(result.code);
     });
   }
-  const star = iconButton("star", entry.favorite ? t.removeFavourite : t.addFavourite, () => hooks.favourite(!entry.favorite));
-  star.classList.toggle("on", entry.favorite); star.setAttribute("aria-pressed", String(entry.favorite));
-  const edit = h("button", { class: "small folds", type: "button", "aria-label": t.edit, title: t.edit, onclick: () => hooks.edit() }, icon("pencil", 14), h("span", {}, t.edit));
-  // An API key lists the apps that may read it, when each last did, and a way to stop each one.
-  const apps = entry.kind === "apikey" ? div("keyapps") : null;
-  async function paintApps() {
-    const allowed = (entry.fields.find(field => field.id === "apps")?.value ?? "").split(",").map(app => app.trim()).filter(Boolean);
-    const usage = allowed.length ? await bridge.keyUsage() : undefined; if (disposed || !apps) return;
-    const rows = allowed.map(app => {
-      const used = usage?.ok ? usage.usage.find(item => item.entry === entry.id && item.app === app) : undefined, name = appNames[app] ?? app;
-      const stop = button(t.stop(name), { onclick: async () => { const result = await bridge.keyRevoke({ app, entry: entry.id }); if (result.ok) hooks.changed(); else hooks.failed(result.code); } });
-      return div("keyapp", div("appicon", icon("wandSparkles", 18)), div("acopy", h("strong", { class: "strong" }, name), h("span", { class: "line" }, used ? t.lastRead(t.ago((Date.now() - Date.parse(used.lastRead)) / 60000)) : t.notReadYet)), stop);
-    });
-    apps.replaceChildren(h("span", { class: "label" }, t.appsTitle), ...rows.length ? rows : [h("span", { class: "line dim" }, t.noApps)], notice("info", t.keyInfo));
+  // Pin and Edit are their icons alone at every size, square buttons of one height: the name is the accessible name and the tooltip; Pin's pressed state says whether the entry is pinned.
+  const pin = h("button", { class: `small square${entry.favorite ? " on" : ""}`, type: "button", "aria-label": t.pin, title: t.pin, "aria-pressed": String(entry.favorite), onclick: () => hooks.pin(!entry.favorite) }, icon("star", 14));
+  const edit = h("button", { class: "small square", type: "button", "aria-label": t.edit, title: t.edit, onclick: () => hooks.edit() }, icon("pencil", 14));
+  /**
+   * The servers that use an SSH key and the apps that may read an entry share one bordered table. With both, its bar holds two tabs; with one, its title. Each row is
+   * a name over a line, and Revoke, in red, shows while the pointer or the keyboard is on the row. Add is an icon on the servers' bar; the apps' footer says when a change applies.
+   */
+  const access = h("section", { class: "sigs access", hidden: true });
+  type AccessRow = { glyph: IconName; name: string; line: string; revoke: () => void };
+  let appRows: AccessRow[] = [], hostRows: AccessRow[] = [], addHost: HTMLElement | null = null, tab: "hosts" | "apps" = "hosts", chosen = false;
+  function paintAccess() {
+    const both = hostRows.length > 0 && appRows.length > 0;
+    if (!hostRows.length && !appRows.length) { access.hidden = true; access.replaceChildren(); return; }
+    // The servers come first unless a tab was picked: a list that arrives later never moves the table to its own tab.
+    if (!both) tab = hostRows.length ? "hosts" : "apps"; else if (!chosen) tab = "hosts";
+    access.hidden = false;
+    const showing = tab === "hosts" ? hostRows : appRows, title = (key: "hosts" | "apps") => key === "hosts" ? t.sshHosts : t.appsTitle;
+    const count = (key: "hosts" | "apps") => h("span", { class: "badge" }, String(key === "hosts" ? hostRows.length : appRows.length));
+    let bar: HTMLElement;
+    if (both) {
+      const tabs = (["hosts", "apps"] as const).map(key => h("button", { class: "tab", type: "button", role: "tab", "aria-selected": String(key === tab), tabindex: key === tab ? "0" : "-1", onclick: () => { if (tab !== key) { tab = key; chosen = true; paintAccess(); access.querySelector<HTMLElement>(".tab[aria-selected=\"true\"]")?.focus(); } } }, title(key), count(key)));
+      const list = div("tabs", ...tabs); list.setAttribute("role", "tablist");
+      list.addEventListener("keydown", event => { if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return; event.preventDefault(); tab = tab === "hosts" ? "apps" : "hosts"; chosen = true; paintAccess(); access.querySelector<HTMLElement>(".tab[aria-selected=\"true\"]")?.focus(); });
+      bar = div("sigtop tabbed", list);
+    } else bar = div("sigtop", h("span", { class: "ttl" }, title(tab), count(tab)));
+    if (tab === "hosts" && addHost) bar.append(addHost);
+    const rows = showing.map(row => div("sigrow", div("appicon", icon(row.glyph, 18)), div("sigtext", h("strong", { class: "strong", title: row.name }, row.name), h("span", { class: "line", title: row.line }, row.line)),
+      h("button", { class: "revoke", type: "button", "aria-label": t.revokeFrom(row.name), onclick: row.revoke }, t.revoke)));
+    access.setAttribute("aria-label", title(tab));
+    access.replaceChildren(bar, ...rows, ...tab === "apps" ? [div("sigfoot note", icon("info", 16), h("span", {}, t.keyInfo))] : []);
   }
-  if (apps) void paintApps();
+  // A Key that has apps lists the ones that may read it and when each last did.
+  async function paintApps() {
+    const allowed = entry.apps, usage = allowed.length ? await bridge.keyUsage() : undefined; if (disposed) return;
+    appRows = allowed.map(app => {
+      const used = usage?.ok ? usage.usage.find(item => item.entry === entry.id && item.app === app) : undefined, name = appNames[app] ?? app;
+      return { glyph: "wandSparkles", name, line: used ? t.lastRead(t.ago((Date.now() - Date.parse(used.lastRead)) / 60000)) : t.notReadYet,
+        revoke: async () => { const result = await bridge.keyRevoke({ app, entry: entry.id }); if (result.ok) hooks.changed(); else hooks.failed(result.code); } };
+    });
+    paintAccess();
+  }
+  if (entry.apps.length) void paintApps();
+  // An SSH key reaches a server through the agent. While another program is the standard SSH agent, a yellow banner says the key is used on no server yet, and Add
+  // offers the servers of the SSH config and a new one; Vault then points that server at its own agent. Once used, the servers are listed, each with Remove.
+  let busy = state.sshBusy, own = state.sshOwn, hosts: SshHost[] = [];
+  const agent = entry.kind === "ssh" ? div("sshagent") : null;
+  const add = (anchor: HTMLElement) => {
+    const free = hosts.filter(host => !host.here);
+    openMenu(anchor, [
+      // A server is its name over its address, each cut on one line, so a long one never pushes the other.
+      ...free.map(host => ({ label: host.name, glyph: "server" as IconName, className: "hostitem", content: div("copy", h("span", { class: "name", title: host.name }, host.name), h("span", { class: "hint", title: host.address }, host.address)), run: () => { void use(host); } })),
+      ...(free.length ? ["rule" as const] : []),
+      { label: t.sshNewHost, glyph: "plus" as IconName, run: () => { newHost(); } },
+    ], { width: 280, align: "right", label: t.sshAddTo });
+  };
+  async function use(host: SshHost) {
+    if (!await confirm(t, { title: t.sshUseTitle(host.name), body: t.sshUseBody(host.name), yes: t.sshUse })) return;
+    const result = await bridge.sshHostUse({ id: entry.id, host: host.name }); if (disposed) return;
+    if (result.ok) { hooks.toast(t.sshUsed(host.name)); void paintAgent(); } else hooks.failed(result.code);
+  }
+  // A new server: its name for ssh, its address and the user, written to the SSH config with this key.
+  function newHost() {
+    const name = field({ t, name: "host", label: t.sshHostName }), address = field({ t, name: "address", label: t.sshHostAddress, mono: true });
+    const user = field({ t, name: "user", label: t.sshHostUser });
+    const close = () => view.modal(undefined);
+    const { root, dialog } = dialogBox({ title: t.sshNewHost, onescape: close, onsubmit: async () => {
+      const input = { id: entry.id, host: name.input.value.trim(), address: address.input.value.trim(), user: user.input.value.trim() };
+      if (!input.host) { name.error(t.sshHostMissing); return; }
+      if (!input.address) { address.error(t.sshHostMissing); return; }
+      const result = await bridge.sshHostAdd(input); if (disposed) return;
+      if (result.ok) { close(); hooks.toast(t.sshUsed(input.host)); void paintAgent(); return; }
+      // A wrong address or user is said under its own field; anything else under the name.
+      const code = result.code, row = code === "ssh_address_invalid" ? address : code === "ssh_user_invalid" ? user : name;
+      row.error(code.startsWith("ssh_") ? t.sshError(code) : reason(t, code));
+    } }, [name.root, address.root, user.root], [button(t.cancel, { onclick: close }), button(t.sshAdd, { primary: true, type: "submit" })]);
+    view.modal(root); queueMicrotask(() => name.input.focus()); void dialog;
+  }
+  async function drop(host: SshHost) {
+    const result = await bridge.sshHostDrop({ id: entry.id, host: host.name }); if (disposed) return;
+    if (result.ok) void paintAgent(); else hooks.failed(result.code);
+  }
+  /** Each drawing takes the servers from a read that can end after a newer one has started; only the newest drawing is shown. */
+  let drawing = 0;
+  async function paintAgent() {
+    if (!agent) return;
+    const mine = ++drawing;
+    const result = busy && own ? await bridge.sshHosts({ id: entry.id }) : undefined; if (disposed || mine !== drawing) return;
+    hosts = result?.ok ? result.hosts : [];
+    const used = hosts.filter(host => host.here);
+    hostRows = []; addHost = null;
+    if (!busy) { agent.replaceChildren(); agent.hidden = true; paintAccess(); return; }
+    agent.hidden = false;
+    if (!own) { paintAccess(); agent.replaceChildren(div("alert warn", icon("triangleAlert", 18), h("span", { class: "grow", role: "alert" }, t.sshBusy))); return; }
+    if (!used.length) {
+      paintAccess();
+      const more = button(t.sshAdd, { primary: true, onclick: () => add(more) });
+      agent.replaceChildren(div("alert warn", icon("triangleAlert", 18), div("grow wcopy", h("span", { class: "strong", role: "alert" }, t.sshNoHost), h("span", { class: "line" }, t.sshNoHostWhy)), more));
+      return;
+    }
+    const more: HTMLElement = h("button", { class: "small square", type: "button", "aria-label": t.sshAdd, title: t.sshAdd, onclick: () => add(more) }, icon("plus", 14));
+    agent.replaceChildren(); agent.hidden = true; addHost = more;
+    hostRows = used.map(host => ({ glyph: "server", name: host.name, line: host.address, revoke: () => { void drop(host); } }));
+    paintAccess();
+  }
+  const signatures = entry.kind === "signing" ? signatureTable(entry.fields.find(field => field.id === "history")?.value ?? "") : null;
+  const sshStatus = (nowBusy: boolean, nowOwn: string | null) => { busy = nowBusy; own = nowOwn; void paintAgent(); };
+  if (agent) void paintAgent();
+  /**
+   * The signatures made with a signing key, newest first, in one bordered table: a bar with the count and, past five, a search; the rows, each the label the
+   * program gave, who asked and when; and, when more than five match, a footer with the rows per page and the pages. It stays inside the entry.
+   */
+  function signatureTable(stored: string): HTMLElement {
+    let all: [string, string, string][] = [];
+    try { const rows = JSON.parse(stored); if (Array.isArray(rows)) all = rows.filter(row => Array.isArray(row) && row.length === 3 && row.every(item => typeof item === "string")); } catch { all = []; }
+    const SIZES = [5, 10, 25, 50, 100] as const;
+    let size: number = SIZES[0], page = 0, query = "";
+    const badge = h("span", { class: "badge" }, String(all.length)), top = div("sigtop", h("span", { class: "ttl" }, t.signatures, badge));
+    const body = div("sigrows"), foot = div("sigfoot"), root = h("section", { class: "sigs", "aria-label": t.signatures }, top, body, foot);
+    const search = all.length > SIZES[0] ? field({ name: "signatures", placeholder: t.signSearch, label: undefined, glyph: "search", t }) : undefined;
+    if (search) { search.root.classList.add("search"); search.input.setAttribute("aria-label", t.signSearch); top.append(search.root); search.input.addEventListener("input", () => { query = search.input.value.trim().toLowerCase(); page = 0; paint(); }); }
+    const when = (iso: string) => { const text = t.ago((Date.now() - Date.parse(iso)) / 60000); return text.charAt(0).toLowerCase() + text.slice(1); };
+    function paint() {
+      const found = query ? all.filter(([label, caller]) => label.toLowerCase().includes(query) || caller.toLowerCase().includes(query)) : all;
+      const pages = Math.max(1, Math.ceil(found.length / size)); page = Math.min(page, pages - 1);
+      const start = page * size, shown = found.slice(start, start + size);
+      body.replaceChildren(...!found.length ? [h("p", { class: "sigempty" }, all.length ? t.signNoMatch : t.signNone)] : shown.map(([label, caller, iso]) =>
+        div("sigrow", div("appicon", icon("fileText", 18)), div("sigtext", h("strong", { class: "strong selectable", title: label }, label), h("span", { class: "line" }, `${caller} · ${when(iso)}`)))));
+      // Paging only helps past one page of the smallest size: five signatures or fewer show without it.
+      foot.hidden = found.length <= SIZES[0];
+      if (foot.hidden) { foot.replaceChildren(); return; }
+      const sizer = h("button", { class: "select", type: "button", "aria-haspopup": "menu", "aria-label": `${t.signPerPage}: ${size}` }, String(size), icon("chevronDown", 14));
+      sizer.addEventListener("click", () => openMenu(sizer, SIZES.map(value => ({ label: String(value), on: value === size, run: () => { size = value; page = 0; paint(); } })), { width: 120, choose: true, label: t.signPerPage }));
+      const previous = h("button", { class: "small square", type: "button", "aria-label": t.signPrev, title: t.signPrev, disabled: page === 0, onclick: () => { page--; paint(); } }, icon("chevronLeft", 14));
+      const next = h("button", { class: "small square", type: "button", "aria-label": t.signNext, title: t.signNext, disabled: page >= pages - 1, onclick: () => { page++; paint(); } }, icon("chevronRight", 14));
+      foot.replaceChildren(h("span", { class: "count show" }, t.signShow), sizer, div("grow"),
+        h("span", { class: "count range" }, `${start + 1}-${start + shown.length}`, h("span", { class: "of" }, t.signOf(found.length))), previous, next);
+    }
+    paint(); return root;
+  }
   const root = div("entry",
-    div("head", tile(entry, 48), div("titles", h("h1", { class: "h h20 selectable" }, entry.title), h("span", { class: "kind" }, t.kindName(entry.kind))), div("headtools", star, edit)),
+    div("head", tile(entry, 48), div("titles", h("h1", { class: "h h20 selectable" }, entry.title), h("span", { class: "kind" }, t.kindName(entry.kind))), div("headtools", pin, edit)),
     rows.length ? div("group", ...rows) : null,
-    apps,
-    div("clip", icon("clock", 14), h("span", {}, t.clipboardNote)));
+    agent, access, signatures);
   const unprotect = protectSelectionCopy(document, root, async text => { const result = await bridge.entryCopySelection({ text }); if (disposed) return; if (result.ok) hooks.toast(t.copiedSelection); else hooks.failed(result.code); });
-  return { root, dispose() { unprotect(); disposed = true; if (timer !== undefined) clearInterval(timer); timer = undefined; } };
+  return { root, sshStatus, dispose() { unprotect(); disposed = true; if (timer !== undefined) clearInterval(timer); timer = undefined; } };
 }

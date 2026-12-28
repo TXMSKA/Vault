@@ -54,7 +54,11 @@ export function launch(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Chi
 }
 function kill(child: ChildProcess) {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  if (process.platform === "win32") spawn(system("taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).once("error", () => child.kill());
+  if (process.platform === "win32") {
+    const helper = spawn(system("taskkill.exe"), ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" });
+    helper.once("error", () => child.kill());
+    helper.once("exit", code => { if (code !== 0 && child.exitCode === null && child.signalCode === null) child.kill(); });
+  }
   else { try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); } }
 }
 /**
@@ -130,7 +134,15 @@ export class Runs {
       env[name] = value;
     }
     batch.status = "running"; batch.env = {};
-    void this.execute(batch, env, new Redactor(Object.values(values)));
+    const task = this.execute(batch, env, new Redactor(Object.values(values)));
+    this.executions.add(task);
+    void task.finally(() => this.executions.delete(task));
+  }
+  private executions = new Set<Promise<void>>();
+  async cancelForErase() {
+    for (const batch of this.batches.values()) if (batch.status === "pending") this.finish(batch, "rejected");
+    this.stopAll();
+    await Promise.all(this.executions);
   }
   stopAll() { for (const batch of this.batches.values()) if (batch.status === "running") { batch.stopping = true; batch.stop?.(); } }
   private finish(batch: Batch, status: RunStatus, reason?: string) {

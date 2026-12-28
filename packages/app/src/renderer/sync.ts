@@ -1,258 +1,233 @@
-import type { SyncView } from "../shared/api.js";
-import { div, h } from "./dom.ts";
+import { cosmicProblem, localProblem } from "./account-state.ts";
+import { div, h, span } from "./dom.ts";
+import type { Child } from "./dom.ts";
 import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
-import { dialogBox } from "./overlays.ts";
-import { busy, button, checkbox, choice, field, iconButton, link, notice, reason } from "./parts.ts";
-import { origin, session } from "./session.ts";
+import { busy, button, centred, field, heading, link, notice, reason } from "./parts.ts";
 import { bridge, flow, go, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
 import type { Dictionary } from "./i18n.ts";
+import type { JoinCredentials, Result } from "../shared/api.js";
 
-type Via = "quantum" | "folder";
-/** Where the person is in setting up sync; it lasts while the page or the join screens stay open, and starts over each time they open. */
-const progress = { via: "quantum" as Via, folder: undefined as string | undefined, step: "choose" as "choose" | "signing" | "signed" | "password" | "accepting", account: "", datasets: 0, moving: false, recovery: false };
-const restart = () => { progress.via = "quantum"; progress.folder = undefined; progress.step = "choose"; progress.account = ""; progress.datasets = 0; progress.moving = false; progress.recovery = false; };
+type BrowserStep = "signing" | "accepting";
+type BrowserAccount = { account?: string; datasets?: number };
 
-const failureText = (t: Dictionary, code: string) =>
-  code === "quantum_url_required" ? t.quantumMissing : code === "sync_signin_timeout" ? t.signInTimeout : code === "sync_signin_failed" ? t.signInFailed : code === "no_folder" ? t.folderFirst : code === "sync_acceptance_required" ? t.problemAcceptance : code === "sync_plan_required" ? t.problemPlan : code === "sync_signin_required" ? t.problemSignIn : code === "sync_storage_full" ? t.problemFull : reason(t, code);
-/** Failures the sync page already explains in its banner; repeating them under it as "could not be reached" would be wrong. */
-const BANNERED = new Set(["sync_acceptance_required", "sync_plan_required", "sync_signin_required", "sync_storage_full"]);
-const failureNotice = (slot: HTMLElement, t: Dictionary, code: string) => { slot.replaceChildren(notice("circleAlert", failureText(t, code), "error")); };
-/** The same acceptance action as the configured banner: the error, and one button that starts the existing wait. */
-const offerAcceptance = (slot: HTMLElement, t: Dictionary, code: string, start: () => void) => {
-  if (code !== "sync_acceptance_required") { failureNotice(slot, t, code); return; }
-  slot.replaceChildren(div("alert", icon("triangleAlert", 18), h("span", { class: "grow" }, failureText(t, code)), button(t.acceptInBrowser, { glyph: "externalLink", onclick: () => { start(); } })));
-};
-const waitingScreen = (t: Dictionary, body: string, status: HTMLElement, again: () => void, cancel: () => void) =>
-  div("syncwait",
-    div("waiticon", icon("externalLink", 22)), h("h2", { class: "h h20" }, t.signingTitle), h("p", { class: "lead" }, body),
-    div("actions gap", button(t.cancel, { onclick: cancel }), button(t.openAgain, { onclick: again })),
-    status);
-const minutesSince = (iso: string | null) => iso ? Math.max(0, (Date.now() - Date.parse(iso)) / 60000) : 0;
-
-/** Opens the sync page from the list or from the settings, where its back button returns to. Where it already is, nothing changes. */
-export function openSync() { if (session.page === "sync") return; restart(); session.from = origin(); session.page = "sync"; view.redraw(); }
-
-/** The Sync row of the settings page: Set up while sync is off; where it goes and Manage while it is on. */
-export function syncSetting(t: Dictionary): HTMLElement {
-  const control = div("synccontrol");
-  const paint = (status?: SyncView) => control.replaceChildren(...status?.configured
-    ? [h("span", { class: "dim" }, t.syncOn(status.origin ?? "quantum")), button(t.manage, { onclick: openSync })]
-    : [button(t.setUp, { onclick: openSync })]);
-  paint();
-  void bridge.syncStatus().then(result => { if (result.ok) paint(result.status); });
-  return div("setting", div("scopy", h("strong", { class: "strong" }, t.syncTitle), h("span", { class: "line" }, t.syncLine)), control);
+/** The main process owns the URL and polling. Only the current wait can update the screen. */
+export function browserFlow(onChange: () => void, complete: (result: BrowserAccount) => void, fail: (code: string) => void,
+  onCancel: (step: BrowserStep, pendingOpen?: Promise<Result>) => void) {
+  let step: BrowserStep | undefined, attempt = 0, opening = false, reopening = false, retainedSignIn = false, error: string | undefined;
+  let pendingOpen: Promise<Result> | undefined;
+  async function start(mode: BrowserStep) {
+    if (step) return;
+    const id = ++attempt;
+    step = mode; opening = true; reopening = false; error = undefined; onChange();
+    pendingOpen = (mode === "signing" ? bridge.syncSignIn() : bridge.syncAcceptance()).catch(() => ({ ok: false, code: "unavailable" }));
+    const opened = await pendingOpen;
+    if (id !== attempt) return;
+    opening = false; pendingOpen = undefined;
+    if (!opened.ok) { step = undefined; if (opened.code === "cancelled") onCancel(mode); else fail(opened.code); return; }
+    onChange();
+    const result = await (mode === "signing" ? bridge.syncWait() : bridge.syncAcceptanceWait()).catch(() => ({ ok: false as const, code: "unavailable" }));
+    if (id !== attempt) return;
+    step = undefined;
+    if (result.ok) { retainedSignIn = false; complete(result); }
+    else if (result.code === "cancelled") onCancel(mode);
+    else { retainedSignIn ||= mode === "signing" && result.code === "sync_acceptance_required"; fail(result.code); }
+  }
+  function stop() {
+    attempt++;
+    const waiting = step || retainedSignIn;
+    step = undefined; pendingOpen = undefined; opening = false; reopening = false; retainedSignIn = false; error = undefined;
+    if (waiting) void bridge.syncCancel().catch(() => undefined);
+  }
+  return {
+    get step() { return step; },
+    get opening() { return opening; },
+    body: (t: Dictionary) => error ? cosmicProblem(t, error) : step === "signing" ? t.signingBody : t.acceptingBody,
+    start,
+    async reopen() {
+      if (!step || opening || reopening) return;
+      const id = attempt, mode = step;
+      reopening = true;
+      const result = await (step === "signing" ? bridge.syncSignInOpen() : bridge.syncAcceptanceOpen()).catch(() => ({ ok: false as const, code: "unavailable" }));
+      if (id !== attempt || step !== mode) return;
+      reopening = false;
+      error = result.ok ? undefined : result.code; onChange();
+    },
+    cancel() { const mode = step, pending = pendingOpen; if (mode) { stop(); onCancel(mode, pending); } },
+    dispose: stop,
+  };
 }
 
-/** The account the browser signed in to, with a way to use another. */
-const accountCard = (t: Dictionary, again: () => void) =>
-  div("account", icon("check", 18), div("acopy", h("strong", { class: "strong" }, t.signedIn), h("span", { class: "line" }, progress.account)), link(t.otherAccount, again));
+export const cosmicMark = (size: number) => h("img", { src: "brand/cosmic-mark-small.svg", alt: "", width: size, height: size });
+export const cloudTag = (t: Dictionary) => h("span", { class: "wtag" }, icon("cloud", 14), " ", t.cloudTag);
 
-/**
- * The page behind Settings, Sync: off, it offers the Cosmic account or a folder, waits for the browser sign-in and starts sync; on, it says where sync goes,
- * when it last ran, the account's storage and the computers, with Sync now, Move to Cosmic account (folder) and Turn off sync.
- */
-export function syncScreen(context: Context): HTMLElement {
-  const { t } = context;
-  const content = div("syncbody"), status = div("slot");
-  let current: SyncView | undefined, disposed = false;
-  view.leave(() => { disposed = true; if (progress.step === "signing" || progress.step === "accepting") void bridge.syncCancel(); });
-  const show = (...nodes: (HTMLElement | false | null | undefined)[]) => { if (!disposed) content.replaceChildren(...nodes.filter((node): node is HTMLElement => !!node)); };
-  const fail = (code: string) => offerAcceptance(status, t, code, () => { void accept(); });
-  let opening = false, resume: "choose" | "signed" = "choose";
-  async function accept() {
-    if (opening || progress.step === "accepting") return;
-    const back = progress.step === "signed" ? "signed" : "choose";
-    opening = true;
-    try {
-      status.replaceChildren(); const opened = await bridge.syncAcceptance();
-      if (disposed) { if (opened.ok) await bridge.syncCancel(); return; }
-      if (!opened.ok) { fail(opened.code); return; }
-      resume = back; progress.step = "accepting"; draw();
-      const result = await bridge.syncAcceptanceWait();
-      if (disposed || progress.step !== "accepting") return;
-      progress.step = resume;
-      if (!result.ok) { draw(); if (result.code !== "cancelled") fail(result.code); return; }
-      if (resume === "choose") {
-        current = result.status;
-        // Acceptance that followed this window's sign-in returns that account; setup continues from it instead of asking for a second sign-in.
-        if (!current?.configured && typeof result.account === "string" && typeof result.datasets === "number") { progress.account = result.account; progress.datasets = result.datasets; progress.step = "signed"; }
+const welcomeBack = () => go(() => { flow.first = "welcome"; });
+
+function joinStep(t: Dictionary) {
+  const root = centred(400), form = root.querySelector("form")!, first = flow.first;
+  let submit: (() => Promise<void>) | undefined, typed: HTMLInputElement | undefined;
+  let disposed = false, working = false, recovery = false;
+
+  view.leave(() => { disposed = true; if (typed) typed.value = ""; });
+  form.addEventListener("submit", () => { if (!working && !disposed) void submit?.(); });
+
+  function paint(focus: HTMLElement, ...children: Child[]) {
+    if (disposed) return;
+    if (typed) typed.value = "";
+    typed = undefined; submit = undefined;
+    form.replaceChildren(...children.filter(child => child !== false && child != null));
+    queueMicrotask(() => { if (!disposed && form.contains(focus)) focus.focus(); });
+  }
+  async function work<T>(operation: () => Promise<T>) {
+    working = true;
+    try { return await busy(form, operation); }
+    finally { working = false; }
+  }
+  function credentials(title: HTMLElement, identity: HTMLElement, back: HTMLButtonElement, issue: HTMLElement | undefined,
+    open: (input: JoinCredentials) => Promise<Result>, redraw: () => void, fail: (code: string) => void, errorFocus?: HTMLElement) {
+    const secret = field({ label: recovery ? t.recoveryKey : t.masterPassword, name: recovery ? "recovery" : "password",
+      mono: true, secret: true, reveal: true, autocomplete: recovery ? "off" : "current-password", t });
+    const status = div("slot", issue);
+    const switchKey = link(recovery ? t.masterPassword : t.recoveryKey, () => {
+      if (working || disposed) return;
+      recovery = !recovery; redraw();
+    });
+    paint(errorFocus ?? secret.input, title, identity, div("fg", secret.root, div("", switchKey)), status,
+      div("actions", back, div("fill"), button(t.open, { primary: true, type: "submit" })));
+    typed = secret.input;
+    submit = async () => {
+      const text = secret.input.value;
+      secret.input.value = ""; secret.error(); status.replaceChildren();
+      if (!text) { secret.input.focus(); return; }
+      const result = await work(() => open(recovery ? { recovery: text } : { password: text }));
+      if (result.ok) {
+        if (flow.first === first) flow.first = "welcome";
+        if (!disposed) await view.sync();
+        return;
       }
-      draw();
-    } finally { opening = false; }
+      if (disposed) return;
+      if (result.code === "locked") { secret.error(recovery ? t.joinWrongRecovery : t.joinWrong); secret.input.focus(); }
+      else fail(result.code);
+    };
   }
+  return { root, paint, work, credentials, get inactive() { return working || disposed; },
+    resetSecret() { recovery = false; } };
+}
 
-  async function signIn() {
-    status.replaceChildren(); const opened = await bridge.syncSignIn();
-    if (!opened.ok) { progress.step = "choose"; draw(); fail(opened.code); return; }
-    progress.step = "signing"; draw();
-    const result = await bridge.syncWait(); if (disposed || result.ok === false && result.code === "cancelled") return;
-    if (!result.ok) { progress.moving = false; progress.step = "choose"; draw(); fail(result.code); return; }
-    progress.account = result.account; progress.datasets = result.datasets;
-    if (progress.moving) { const moved = await bridge.syncMove(); progress.moving = false; if (!moved.ok) { await load(); fail(moved.code); return; } current = moved.status; progress.step = "choose"; draw(); return; }
-    if (current?.configured) { progress.step = "choose"; const synced = await bridge.syncNow(); await load(); if (!synced.ok) fail(synced.code); return; }
-    progress.step = "signed"; draw();
+function joinName(glyph: HTMLElement | SVGElement, name: string, change: HTMLButtonElement) {
+  return div("joinwho", glyph, h("span", { class: "joinname", title: name }, name), change);
+}
+function joinRow(glyph: IconName, label: string, onclick: () => void) {
+  return h("button", { class: "joinrow", type: "button", onclick }, icon(glyph, 18),
+    span("strong", label), div("fill"), icon("chevronRight", 16));
+}
+function joinProblem(t: Dictionary, code: string) {
+  return code.startsWith("local_") ? localProblem(t, code) :
+    code.startsWith("sync_") || code === "quantum_url_required" ? cosmicProblem(t, code) : reason(t, code);
+}
+
+/** The folder selection stays in main, including across a cancelled Change dialog. */
+export function existing({ t }: Context): HTMLElement {
+  const step = joinStep(t);
+  let selected: string | undefined;
+  view.leave(() => { void bridge.localCancelJoin(); });
+
+  async function pick() {
+    if (step.inactive) return;
+    const result = await step.work(bridge.localChooseJoin);
+    if (step.inactive) return;
+    if (result.ok) { selected = result.name; step.resetSecret(); folder(); }
+    else if (result.code !== "cancelled") rows(result.code);
+    else if (selected) folder(true);
+    else rows();
   }
-  function chooseView(): HTMLElement {
-    const options = (["quantum", "folder"] as const).map(value => choice("via", value, value === "quantum" ? t.viaAccount : t.viaFolder, value === "quantum" ? t.viaAccountLine : t.viaFolderLine, progress.via === value, () => { progress.via = value; status.replaceChildren(); draw(); }));
-    const folder = field({ name: "folder", glyph: "folderOpen", placeholder: t.noFolder, readonly: true, t, grow: true, value: progress.folder ?? "" });
-    folder.input.setAttribute("aria-label", t.folderLabel);
-    const pick = button(t.choose, { onclick: async () => { const result = await bridge.syncChooseFolder(); if (result.ok) { progress.folder = result.name; folder.input.value = result.name; status.replaceChildren(); } else if (result.code !== "cancelled") fail(result.code); } });
-    const go = progress.via === "quantum"
-      ? button(t.signIn, { primary: true, glyph: "externalLink", onclick: () => { void signIn(); } })
-      : button(t.startSync, { primary: true, onclick: async () => {
-        if (!progress.folder) { fail("no_folder"); return; }
-        const result = await busy(content, () => bridge.syncSetup({ via: "folder" })); if (!result.ok) { fail(result.code); return; } current = result.status; draw();
-      } });
-    return div("syncstep", h("p", { class: "lead" }, t.syncIntro), div("choices", ...options.map(option => option.root)),
-      progress.via === "folder" && div("fg", h("label", { class: "label" }, t.folderLabel), div("pick", folder.root, pick)), status, div("fill"), div("actions", div("fill"), go));
+  function rows(error?: string) {
+    selected = undefined; step.resetSecret();
+    const location = joinRow("folder", t.vaultLocation, pick);
+    step.paint(location, heading(t.useExisting, 22), div("choices", location,
+      joinRow("fileArchive", t.backupChoice, () => go(() => { flow.first = "restore"; }))),
+      error && notice("circleAlert", joinProblem(t, error), "error"),
+      div("actions", button(t.back, { onclick: welcomeBack })));
   }
-  function signedView(): HTMLElement {
-    const again = () => { void signIn(); };
-    if (progress.datasets > 0) {
-      const out = button(t.signOut, { onclick: async () => { const result = await bridge.syncSignOut(); if (!result.ok) { fail(result.code); return; } restart(); draw(); } });
-      return div("syncstep", accountCard(t, again), div("alert", icon("triangleAlert", 18), h("span", {}, t.takenAlert)), h("p", { class: "lead" }, t.takenBody), status, div("fill"), div("actions", div("fill"), out));
-    }
-    const start = button(t.startSync, { primary: true, onclick: async () => { const result = await busy(content, () => bridge.syncSetup({ via: "quantum" })); if (!result.ok) { fail(result.code); return; } current = result.status; progress.step = "choose"; draw(); } });
-    return div("syncstep", accountCard(t, again), h("p", { class: "lead" }, t.startBody), notice("info", t.startNotice), status, div("fill"), div("actions", div("fill"), start));
+  function folder(focusChange = false) {
+    const change = link(t.change, pick);
+    const back = button(t.back, { onclick: () => { void bridge.localCancelJoin(); rows(); } });
+    step.credentials(heading(t.vaultLocation, 22), joinName(icon("folder", 18), selected!, change), back,
+      undefined, input => bridge.localJoin(input), () => folder(), error => rows(error), focusChange ? change : undefined);
   }
-  function onView(s: SyncView): HTMLElement {
-    const cause = s.problem === "sync_signin_required" ? s.problem : s.missingPolicies?.some(policy => policy.id === "terms" || policy.id === "privacy") ? "sync_acceptance_required" : s.managedSync === false ? "sync_plan_required" : s.problem;
-    const accepting = cause === "sync_acceptance_required";
-    const problem = cause === "sync_plan_required" ? { text: t.problemPlan } : accepting ? { text: t.problemAcceptance, action: t.acceptInBrowser } : cause === "sync_signin_required" ? { text: t.problemSignIn, action: t.signIn } : cause === "sync_storage_full" ? { text: t.problemFull } : cause ? { text: t.problemOther } : undefined;
-    const row = (title: string, line: string, control?: HTMLElement | null) => div("setting", div("scopy", h("strong", { class: "strong" }, title), h("span", { class: "line" }, line)), control ?? null);
-    const move = () => {
-      const close = () => view.modal(undefined);
-      const { root } = dialogBox({ title: t.moveTitle, onescape: close }, [h("p", { class: "lead" }, t.moveBody)],
-        [button(t.cancel, { onclick: close }), button(t.moveYes, { primary: true, onclick: () => { close(); progress.moving = true; void signIn(); } })]);
-      view.modal(root);
-    };
-    const turnOff = () => {
-      const remove = checkbox(t.removeCopies(s.origin ?? "quantum"), false, () => undefined), signOut = checkbox(t.signOutToo, true, () => undefined), slot = div("slot");
-      const close = () => view.modal(undefined);
-      const { root, dialog } = dialogBox({ title: t.turnOffTitle, onescape: close }, [h("p", { class: "lead" }, t.turnOffBody), remove.root, s.origin === "quantum" ? signOut.root : null, slot].filter((node): node is HTMLElement => !!node),
-        [button(t.cancel, { onclick: close }), button(t.turnOffYes, { danger: true, onclick: async () => {
-          const result = await busy(dialog, () => bridge.syncLeave({ remove: remove.input.checked, signOut: s.origin === "quantum" && signOut.input.checked }));
-          if (!result.ok) { slot.replaceChildren(notice("circleAlert", failureText(t, result.code), "error")); return; }
-          close(); current = result.status; restart(); draw();
-        } })]);
-      view.modal(root);
-    };
-    const now = button(t.syncNow, { glyph: "refreshCw", onclick: async () => { status.replaceChildren(); const result = await busy(content, () => bridge.syncNow()); if (result.ok) { current = result.status; draw(); } else { await load(); if (!BANNERED.has(result.code)) fail(result.code); } } });
-    const computer = (glyph: IconName, name: string) => div("computer", icon(glyph, 18), h("strong", { class: "strong" }, name));
-    return div("syncstep",
-      problem && div("alert", icon("triangleAlert", 18), h("span", { class: "grow" }, problem.text), problem.action ? button(problem.action, { glyph: accepting ? "externalLink" : undefined, onclick: () => { if (accepting) void accept(); else void signIn(); } }) : null),
-      div("syncrows",
-        s.origin === "folder" ? row(t.viaFolder, s.folder ?? "", button(t.moveToAccount, { onclick: move })) : row(t.viaAccount, s.account ?? ""),
-        row(t.lastSynced, t.lastSyncedLine(s.lastSynced ? t.ago(minutesSince(s.lastSynced)) : t.notYet), now),
-        s.origin === "quantum" && s.storage ? row(t.storage, t.storageLine(s.storage.used, s.storage.pool)) : null),
-      div("computers", h("span", { class: "label" }, t.computers), computer("monitor", t.thisComputer), ...Array.from({ length: s.others }, () => computer("laptop", t.otherComputer))),
-      status, div("fill"), div("actions", button(t.turnOff, { danger: true, onclick: turnOff }), div("fill")));
+  rows();
+  return step.root;
+}
+
+export function cosmic({ t }: Context): HTMLElement {
+  const step = joinStep(t);
+  let account = flow.createAccount ? { name: flow.createAccount, datasets: 0 } : undefined;
+  flow.createAccount = undefined;
+  let previous: typeof account, error: string | undefined, acceptingFrom: string | undefined;
+  const browser = browserFlow(draw, result => {
+    if (result.account !== undefined && result.datasets !== undefined) account = { name: result.account, datasets: result.datasets };
+    previous = undefined; error = undefined; draw();
+  }, code => { error = code; draw(); }, (mode, pending) => { void cancelled(mode, pending); });
+  view.leave(browser.dispose);
+
+  function start(mode: BrowserStep) {
+    if (step.inactive || browser.step) return;
+    acceptingFrom = mode === "accepting" ? error : undefined;
+    error = undefined; void browser.start(mode);
   }
-  function signingView(): HTMLElement {
-    return waitingScreen(t, t.signingBody, status, () => { void signIn(); }, () => { void bridge.syncCancel().then(() => { progress.moving = false; progress.step = "choose"; draw(); }); });
+  async function cancelled(mode: BrowserStep, pendingOpen?: Promise<Result>) {
+    if (mode === "accepting") { error = account ? undefined : acceptingFrom; draw(); return; }
+    if (!previous) { welcomeBack(); return; }
+    const result = await step.work(async () => {
+      // Starting a different sign-in can replace the saved account before its page opens.
+      await pendingOpen;
+      return bridge.accountStatus().catch(() => ({ ok: false as const }));
+    });
+    if (step.inactive) return;
+    if (result.ok && result.account.signedIn && result.account.email === previous.name) account = previous;
+    previous = undefined; error = undefined; draw();
   }
-  function acceptingView(): HTMLElement {
-    return waitingScreen(t, t.acceptingBody, status, () => { void bridge.syncAcceptanceOpen().then(result => { if (!result.ok && progress.step === "accepting") fail(result.code); }); }, () => { void bridge.syncCancel().then(() => { if (progress.step !== "accepting") return; progress.step = resume; draw(); }); });
+  async function back() {
+    if (step.inactive) return;
+    await step.work(() => bridge.accountDisconnect({ removeCopies: false, signOut: true }).catch(() => undefined));
+    if (!step.inactive) welcomeBack();
   }
   function draw() {
-    if (current?.configured && progress.step !== "signing" && progress.step !== "accepting") { show(onView(current)); return; }
-    show(progress.step === "signing" ? signingView() : progress.step === "accepting" ? acceptingView() : progress.step === "signed" ? signedView() : chooseView());
-  }
-  async function load() { const result = await bridge.syncStatus(); if (disposed) return; if (result.ok) current = result.status; else fail(result.code); draw(); }
-  const back = iconButton("arrowLeft", t.backToList, () => { session.page = session.from; view.redraw(); }, 18);
-  void load();
-  return div("view page syncpage", div("sectionhead", back, h("h1", { class: "h h18" }, t.syncPageTitle)), content);
-}
-
-/** Join a synced vault, from the welcome screen: the Cosmic account or a folder, then the master password (or the recovery key) of that vault. */
-export function joinScreen({ t }: Context): HTMLElement {
-  const content = div("syncbody"), status = div("slot");
-  let disposed = false;
-  view.leave(() => { disposed = true; if (progress.step === "signing" || progress.step === "accepting") void bridge.syncCancel(); });
-  const show = (node: HTMLElement) => { if (!disposed) content.replaceChildren(node); };
-  const fail = (code: string) => offerAcceptance(status, t, code, () => { void accept(); });
-  let opening = false, resume: "choose" | "password" = "choose";
-  async function accept() {
-    if (opening || progress.step === "accepting") return;
-    const back = progress.step === "password" ? "password" : "choose";
-    opening = true;
-    try {
-      status.replaceChildren(); const opened = await bridge.syncAcceptance();
-      if (disposed) { if (opened.ok) await bridge.syncCancel(); return; }
-      if (!opened.ok) { fail(opened.code); return; }
-      resume = back; progress.step = "accepting"; draw();
-      const result = await bridge.syncAcceptanceWait();
-      if (disposed || progress.step !== "accepting") return;
-      if (!result.ok) { progress.step = resume; draw(); if (result.code !== "cancelled") fail(result.code); return; }
-      if (resume === "choose") {
-        let account = typeof result.account === "string" ? result.account : undefined, datasets = typeof result.datasets === "number" ? result.datasets : undefined;
-        if (account === undefined || datasets === undefined) {
-          const loaded = await bridge.syncWait();
-          if (disposed || progress.step !== "accepting") return;
-          if (!loaded.ok) { progress.step = "choose"; draw(); fail(loaded.code); return; }
-          account = loaded.account; datasets = loaded.datasets;
-        }
-        progress.account = account; progress.datasets = datasets;
-      }
-      progress.step = "password"; draw();
-    } finally { opening = false; }
-  }
-  async function signIn() {
-    status.replaceChildren(); const opened = await bridge.syncSignIn();
-    if (!opened.ok) { progress.step = "choose"; draw(); fail(opened.code); return; }
-    progress.step = "signing"; draw();
-    const result = await bridge.syncWait(); if (disposed || result.ok === false && result.code === "cancelled") return;
-    if (!result.ok) { progress.step = "choose"; draw(); fail(result.code); return; }
-    progress.account = result.account; progress.datasets = result.datasets; progress.step = "password"; draw();
-  }
-  function chooseView(): HTMLElement {
-    const options = (["quantum", "folder"] as const).map(value => choice("via", value, value === "quantum" ? t.viaAccount : t.viaFolder, value === "quantum" ? t.viaAccountLine : t.viaFolderLine, progress.via === value, () => { progress.via = value; status.replaceChildren(); draw(); }));
-    const folder = field({ name: "folder", glyph: "folderOpen", placeholder: t.noFolder, readonly: true, t, grow: true, value: progress.folder ?? "" });
-    folder.input.setAttribute("aria-label", t.folderLabel);
-    const pick = button(t.choose, { onclick: async () => { const result = await bridge.syncChooseFolder(); if (result.ok) { progress.folder = result.name; folder.input.value = result.name; status.replaceChildren(); } else if (result.code !== "cancelled") fail(result.code); } });
-    const next = progress.via === "quantum"
-      ? button(t.signIn, { primary: true, glyph: "externalLink", onclick: () => { void signIn(); } })
-      : button(t.continue, { primary: true, onclick: () => { if (!progress.folder) { fail("no_folder"); return; } progress.step = "password"; draw(); } });
-    return div("syncstep", h("p", { class: "lead" }, t.syncIntro), div("choices", ...options.map(option => option.root)),
-      progress.via === "folder" && div("fg", h("label", { class: "label" }, t.folderLabel), div("pick", folder.root, pick)), status, div("fill"), div("actions", div("fill"), next));
-  }
-  function passwordView(): HTMLElement {
-    const account = progress.via === "quantum";
-    if (account && progress.datasets === 0) {
-      const out = button(t.signOut, { onclick: async () => { await bridge.syncSignOut(); restart(); draw(); } });
-      return div("syncstep", accountCard(t, () => { void signIn(); }), notice("info", t.joinEmpty), status, div("fill"), div("actions", div("fill"), out));
+    if (step.inactive) return;
+    const title = div("whead", heading("Cosmic", 22), cloudTag(t));
+    if (browser.step) {
+      const cancelButton = button(t.cancel, { onclick: browser.cancel });
+      const reopen = button(t.openAgain, { disabled: browser.opening, onclick: browser.reopen });
+      const focus = document.activeElement?.textContent === t.openAgain && !reopen.disabled ? reopen : cancelButton;
+      step.paint(focus, title, div("first-wait", div("waiticon", icon("externalLink", 22)),
+        h("p", { class: "lead", role: "status" }, browser.body(t)), div("actions gap", cancelButton, reopen)));
+      return;
     }
-    const secret = progress.recovery
-      ? field({ label: t.joinRecovery, name: "recovery", mono: true, secret: true, reveal: true, autocomplete: "off", t })
-      : field({ label: t.masterPassword, name: "password", mono: true, secret: true, reveal: true, placeholder: t.joinPlaceholder, autocomplete: "current-password", t });
-    const swap = link(progress.recovery ? t.joinUsePassword : t.joinUseRecovery, () => { progress.recovery = !progress.recovery; status.replaceChildren(); draw(); });
-    const form = h("form", { class: "syncstep", novalidate: true, onsubmit: (event: Event) => event.preventDefault() },
-      account ? accountCard(t, () => { void signIn(); }) : null, h("p", { class: "lead" }, account ? t.joinBody : t.joinFolderBody), secret.root, div("pick", swap), status, div("fill"),
-      div("actions", div("fill"), button(t.join, { primary: true, type: "submit" })));
-    form.addEventListener("submit", async () => {
-      const typed = secret.input.value; secret.error(); status.replaceChildren();
-      if (!typed) { secret.input.focus(); return; }
-      const result = await busy(form, () => bridge.syncJoin(progress.recovery ? { via: progress.via, recovery: typed } : { via: progress.via, password: typed }));
-      secret.input.value = "";
-      if (result.ok) { restart(); flow.first = "welcome"; await view.sync(); return; }
-      secret.input.focus();
-      if (result.code === "locked") secret.error(progress.recovery ? t.joinWrongRecovery : t.joinWrong); else fail(result.code);
+    const accept = error === "sync_acceptance_required" ? button(t.acceptInBrowser, { onclick: () => start("accepting") }) : undefined;
+    const issue = !error ? undefined : accept
+      ? div("alert", icon("triangleAlert", 18), h("span", { class: "grow", role: "alert" }, joinProblem(t, error)), accept)
+      : notice("circleAlert", joinProblem(t, error), "error");
+    const backButton = button(t.back, { onclick: back });
+    if (!account) {
+      const retry = !accept && button(error ? t.tryAgain : t.connect, { primary: true, onclick: () => start("signing") });
+      step.paint(accept || retry || backButton, title, issue, div("actions", backButton, div("fill"), retry));
+      return;
+    }
+    const change = link(t.change, () => {
+      if (step.inactive) return;
+      previous = account; account = undefined; step.resetSecret(); start("signing");
     });
-    queueMicrotask(() => secret.input.focus());
-    return form;
+    const identity = joinName(cosmicMark(22), account.name, change);
+    if (account.datasets) {
+      step.credentials(title, identity, backButton, issue, bridge.syncJoin, () => { error = undefined; draw(); }, code => { error = code; draw(); }, accept);
+      return;
+    }
+    const createNew = button(t.createNew, { primary: true, onclick: () => go(() => {
+      flow.createAccount = account!.name; flow.first = "create";
+    }) });
+    step.paint(createNew, title, identity, notice("info", t.joinEmpty), div("actions", backButton, div("fill"), createNew));
   }
-  function signingView(): HTMLElement {
-    return waitingScreen(t, t.signingBody, status, () => { void signIn(); }, () => { void bridge.syncCancel().then(() => { progress.step = "choose"; draw(); }); });
-  }
-  function acceptingView(): HTMLElement {
-    return waitingScreen(t, t.acceptingBody, status, () => { void bridge.syncAcceptanceOpen().then(result => { if (!result.ok && progress.step === "accepting") fail(result.code); }); }, () => { void bridge.syncCancel().then(() => { if (progress.step !== "accepting") return; progress.step = resume; draw(); }); });
-  }
-  function draw() { show(progress.step === "signing" ? signingView() : progress.step === "accepting" ? acceptingView() : progress.step === "password" ? passwordView() : chooseView()); }
-  const back = iconButton("arrowLeft", t.back, () => { if (progress.step === "signing" || progress.step === "accepting") void bridge.syncCancel(); restart(); go(() => { flow.first = "welcome"; }); }, 18);
-  draw();
-  return div("view page syncpage", div("sectionhead", back, h("h1", { class: "h h18" }, t.joinTitle)), content);
+  if (account) draw(); else start("signing");
+  return step.root;
 }
-/** Called when the welcome screen sends the person here, so each visit starts at the first step. */
-export const startJoin = restart;

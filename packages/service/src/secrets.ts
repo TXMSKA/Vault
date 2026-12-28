@@ -4,6 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readCapped, atomicJson } from "../../client/src/files.ts";
 import { privateFile } from "../../client/src/private.ts";
 import { appIdPattern } from "../../client/src/paths.ts";
+import { agentName } from "../../client/src/agents.ts";
 import type { AppIdentity, AppView, Kind, Permission } from "../../client/src/types.ts";
 import { object, text, ServiceError } from "./errors.ts";
 const all: Kind[] = ["login", "card", "doc", "note", "key", "custom", "env"];
@@ -29,7 +30,7 @@ export function bootstrapKey(home: string) {
 }
 type RecordApp = { app: AppView; tokenHash: string };
 export class Apps {
-  rows: RecordApp[] = []; filename: string;
+  rows: RecordApp[] = []; filename: string; private writing: Promise<unknown> = Promise.resolve();
   constructor(home: string) { this.filename = join(home, "secrets", "apps.json"); }
   async load() {
     let value;
@@ -43,7 +44,7 @@ export class Apps {
       if (row.app.id === "lyra" && row.app.kind === "app" && ["pending", "revoked"].includes(row.app.status)) row.app.kind = "cosmic";
       // A legacy ordinary row keeps its token and status. Grants the narrow policy cannot honor are dropped. An agent row is not promoted.
       if (row.app.id === "hivem1nd" && row.app.kind === "app") { row.app.kind = "cosmic"; row.app.permissions = []; migrated = true; }
-      identity({ id: row.app.id, name: row.app.name, kind: row.app.kind });
+      row.app.name = identity({ id: row.app.id, name: row.app.name, kind: row.app.kind }).name;
       if (!/^[a-f0-9]{64}$/.test(row.tokenHash) || !["granted", "pending", "revoked"].includes(row.app.status)) throw new ServiceError("unavailable", 500);
       row.app.kinds = kinds(row.app); if (blocked(row.app) && row.app.status === "granted") throw new ServiceError("unavailable", 500);
       // Rows written before permissions existed have none.
@@ -55,9 +56,16 @@ export class Apps {
     if (migrated) await atomicJson(this.filename, value);
     this.rows = value;
   }
+  /** Every write of apps.json runs here, one at a time, and reads the rows when it starts, so two writes never replace each other's change. */
+  private exclusive<T>(run: () => Promise<T>): Promise<T> { const next = this.writing.catch(() => undefined).then(run); this.writing = next; return next; }
   list() { return this.rows.map(row => ({ ...row.app, kinds: [...row.app.kinds], permissions: [...row.app.permissions] })); }
+  erasePermissions() { return this.exclusive(async () => {
+    const rows = this.rows.map(row => ({ ...row, app: { ...row.app, permissions: [], status: trusted.has(row.app.id) ? row.app.status : "revoked" as const } }));
+    await atomicJson(this.filename, rows); this.rows = rows;
+    return rows.filter(row => !trusted.has(row.app.id)).map(row => row.app.id);
+  }); }
   byToken(token: string) { return this.rows.find(row => matches(token, row.tokenHash))?.app; }
-  async register(value: unknown) {
+  async register(value: unknown) { return this.exclusive(async () => {
     const app = identity(value), previous = this.rows.find(row => row.app.id === app.id);
     if (previous && previous.app.kind !== app.kind) throw new ServiceError("invalid");
     if (!previous && this.rows.length >= 100) throw new ServiceError("limited", 429);
@@ -66,35 +74,36 @@ export class Apps {
     const rows = previous ? this.rows.map(row => row === previous ? next : row) : [...this.rows, next];
     await atomicJson(this.filename, rows); this.rows = rows;
     return { app: next.app, token };
-  }
-  async setStatus(id: string, status: "granted" | "revoked") {
+  }); }
+  async setStatus(id: string, status: "granted" | "revoked") { return this.exclusive(async () => {
     const row = this.rows.find(row => row.app.id === id); if (!row) throw new ServiceError("not_found", 404);
     if (status === "granted" && blocked(row.app)) throw new ServiceError("forbidden", 403);
     const app = { ...row.app, status, permissions: status === "revoked" ? [] : row.app.permissions }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
     await atomicJson(this.filename, rows); this.rows = rows; return app;
-  }
+  }); }
   // Recorded only after the person's proof; provider key permissions belong only to the key readers.
-  async grant(id: string, permission: Permission) {
+  async grant(id: string, permission: Permission) { return this.exclusive(async () => {
     const row = this.rows.find(row => row.app.id === id); if (!row) throw new ServiceError("not_found", 404);
     if (blocked(row.app) || isAgent(row.app) || row.app.status !== "granted" || !permissionAllowed(row.app, permission)) throw new ServiceError("forbidden", 403);
     if (row.app.permissions.includes(permission)) return row.app;
     if (row.app.permissions.length >= 4096) throw new ServiceError("limited", 429);
     const app = { ...row.app, permissions: [...row.app.permissions, permission] }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
     await atomicJson(this.filename, rows); this.rows = rows; return app;
-  }
-  async revoke(id: string, permission: Permission) {
+  }); }
+  async revoke(id: string, permission: Permission) { return this.exclusive(async () => {
     const row = this.rows.find(row => row.app.id === id);
     if (!row?.app.permissions.includes(permission)) return row?.app;
     const app = { ...row.app, permissions: row.app.permissions.filter(value => value !== permission) }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
     await atomicJson(this.filename, rows); this.rows = rows; return app;
-  }
+  }); }
 }
 const permissionAllowed = (app: AppIdentity, permission: unknown) => typeof permission === "string" && (permission === "import" ? !keyReaderIds.has(app.id) : keyReaderIds.has(app.id) && /^key:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(permission));
-function kinds(app: AppIdentity): Kind[] { return blocked(app) || isAgent(app) || app.id === "lyra" || app.id === "hivem1nd" ? [] : app.id === "horizon" ? ["login"] : app.id === "nova" ? ["env"] : manages(app) ? [...all, "apikey"] : [...all]; }
+function kinds(app: AppIdentity): Kind[] { return blocked(app) || isAgent(app) || app.id === "lyra" || app.id === "hivem1nd" ? [] : app.id === "horizon" ? ["login"] : app.id === "nova" ? ["env"] : manages(app) ? [...all, "apikey", "ssh", "signing"] : [...all]; }
 // Held by policy, never by request, so no app can ask to keep Vault unlocked.
 export const holds = (app: string) => app === "horizon";
 export function identity(value: unknown): AppIdentity {
   const v = object(value, "id,kind,name"), id = text(v.id, 40), name = text(v.name, 120), kind = text(v.kind, 6);
   if (!appIdPattern.test(id) || !name.trim() || /[\r\n\x00-\x1f]/.test(name) || !["cosmic", "app", "agent"].includes(kind) || (kind === "cosmic") !== trusted.has(id)) throw new ServiceError("invalid");
-  return { id, name, kind: kind as AppIdentity["kind"] };
+  // An agent is shown by the name its id has, never by the one it sends, so an allowed agent cannot appear on a card as another.
+  return { id, name: kind === "agent" ? agentName(id) : name, kind: kind as AppIdentity["kind"] };
 }

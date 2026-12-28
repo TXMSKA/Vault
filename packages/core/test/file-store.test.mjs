@@ -120,6 +120,7 @@ try {
     assert.equal(advanced, true); assert.equal(expired, false); checks += 3;
   } finally { clearTimeout(timer); unblock(); }
 
+  if (process.platform !== "win32") console.log("Skipped on this system: retries over Windows delete-pending and release denials (Windows file locking).");
   timing("Windows delete-pending observation");
   if (process.platform === "win32") {
     for (const denied of ["EPERM", "EACCES", "EBUSY"]) {

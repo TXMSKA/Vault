@@ -22,5 +22,9 @@ export function serviceEnv(home: string): NodeJS.ProcessEnv {
   const allowed = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|USERPROFILE|HOME|APPDATA|LOCALAPPDATA|TEMP|TMP|XDG_DATA_HOME|LANG|LC_ALL|PSMODULEPATH|SYSTEMDRIVE|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMDATA|OS)$/i;
   const env: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name))), VAULT_HOME: home };
   if (process.env.VAULT_QUANTUM_SITE !== undefined) env.VAULT_QUANTUM_SITE = cosmicSite(process.env.VAULT_QUANTUM_SITE);
+  if (process.env.VAULT_SSH_PIPE !== undefined) env.VAULT_SSH_PIPE = process.env.VAULT_SSH_PIPE;
+  else if (process.env.NODE_ENV === "test" || process.env.NODE_TEST_CONTEXT) env.VAULT_SSH_PIPE = "";
+  if (process.env.VAULT_SSH_OWN_PIPE !== undefined) env.VAULT_SSH_OWN_PIPE = process.env.VAULT_SSH_OWN_PIPE;
+  else if (process.env.NODE_ENV === "test" || process.env.NODE_TEST_CONTEXT) env.VAULT_SSH_OWN_PIPE = "";
   return env;
 }

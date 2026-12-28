@@ -55,7 +55,7 @@ try {
   const apps = new Apps(home);
   for (const [id, kind, status, appKinds] of [
     ["horizon", "cosmic", "granted", ["login"]], ["nova", "cosmic", "granted", ["env"]], ["lyra", "cosmic", "granted", []],
-    ["nebula", "cosmic", "granted", ["login", "card", "doc", "note", "key", "custom", "env"]], ["vault-cli", "cosmic", "granted", ["login", "card", "doc", "note", "key", "custom", "env", "apikey"]],
+    ["nebula", "cosmic", "granted", ["login", "card", "doc", "note", "key", "custom", "env"]], ["vault-cli", "cosmic", "granted", ["login", "card", "doc", "note", "key", "custom", "env", "apikey", "ssh", "signing"]],
     ["hivem1nd", "cosmic", "granted", []],
   ]) {
     const created = await apps.register({ id, name: "Synthetic", kind });
@@ -70,6 +70,8 @@ try {
   const prefixed = await apps.register({ id: "lyra-worker", name: "Lyra", kind: "app" }); check.equal(prefixed.app.status, "pending"); check.equal(cosmicCaller(prefixed.app), false);
   await check.rejects(() => apps.setStatus("lyra-worker", "granted"), error => error.code === "forbidden");
   const agent = await apps.register({ id: "synthetic-agent", name: "Synthetic", kind: "agent" }); check.equal(cosmicCaller(agent.app), false); check.deepEqual(agent.app.kinds, []);
+  // An agent is named by its id, never by what it sends: a known one by its fixed name, another by its id.
+  check.equal(agent.app.name, "synthetic-agent"); check.equal((await apps.register({ id: "codex", name: "Nebula", kind: "agent" })).app.name, "Codex");
   const reloaded = new Apps(home); await reloaded.load(); check.deepEqual(reloaded.list().find(row => row.id === "hivem1nd").kinds, []); check.deepEqual(reloaded.list().find(row => row.id === "horizon").kinds, ["login"]);
 
   stage = "legacy host";

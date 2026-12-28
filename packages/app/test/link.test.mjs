@@ -1,13 +1,14 @@
 import "../../../test/guard.mjs";
 import "../../service/test/privacy-fixture.mjs";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
-import { mkdtemp, mkdir, readdir, rm } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createEnvelope, encryptJson, newEntry } from "vault-core";
 import { connect } from "../../client/dist/index.js";
 import { startService } from "../../service/dist/service/src/server.js";
+import { createAskFiles } from "../dist/main/ask-files.js";
 import { createLink, DEFAULTS, IDENTITY } from "../dist/main/link.js";
 import { dataFolder, SERVICE_FOLDERS } from "../dist/main/paths.js";
 import { counts } from "./units.test.mjs";
@@ -24,7 +25,7 @@ const until = async (predicate, label, ms = 10000) => {
 };
 const tokens = () => { let value; return { async get() { return value; }, async set(token) { value = token; } }; };
 const as = async (home, id, kind = "cosmic") => { const api = await connect({ home, app: { id, name: `Synthetic ${id}`, kind }, tokens: tokens(), heartbeatMs: 2000 }); clients.push(api); return api; };
-const joined = async (home, manager, id, kind = "app") => { const api = await as(home, id, kind); await manager.apps.allow(id); if (kind !== "agent") await api.present(); return api; };
+const joined = async (home, manager, id, kind = "app") => { const api = await as(home, id, kind); await manager.apps.allow(id, { masterPassword: password }); if (kind !== "agent") await api.present(); return api; };
 const begin = async name => { const home = join(scratch, name); const service = await startService({ home, prompts: { waitMs: 1000 } }); services.push(service); return { home, service }; };
 const open = (home, options = {}) => {
   const link = createLink({ connect: () => connect({ home, app: IDENTITY, tokens: tokens(), heartbeatMs: 2000 }), handle: () => "1", ...options });
@@ -51,7 +52,7 @@ try {
     await until(() => link.snapshot().phase === "ready", "ready");
     // Whether Windows Hello can be used is what the machine's helper says, so only its type is known here.
     check.equal(typeof link.snapshot().helloAvailable, "boolean");
-    check.deepEqual({ ...link.snapshot(), helloAvailable: false, prompt: null }, { phase: "ready", problem: null, created: false, unlocked: false, hello: false, helloAvailable: false, settings: DEFAULTS, prompt: null, pending: 0 });
+    check.deepEqual({ ...link.snapshot(), helloAvailable: false, prompt: null }, { phase: "ready", problem: null, created: false, unlocked: false, hello: false, helloAvailable: false, proof: false, settings: DEFAULTS, prompt: null, pending: 0, batch: 0 });
     // The app's own folder is inside the home and is not one the service made.
     const names = await readdir(home);
     check.equal(names.includes("app"), false); check.equal(names.filter(name => !name.includes(".")).every(name => SERVICE_FOLDERS.includes(name)), true); check.equal(SERVICE_FOLDERS.includes("app"), false); check.equal(dataFolder(home), join(home, "app"));
@@ -85,7 +86,8 @@ try {
     await wait(1100); check.equal((await link.unlock(password)).ok, true);
     // Every waiting request is counted, whichever one is shown, and the count returns to 0 once they are answered.
     await link.lock(); check.equal(link.snapshot().pending, 0);
-    const first = await asker.prompts.unlock("one"), second = await other.prompts.unlock("two");
+    // Two unlock asks of different apps are one request for the person (one unlock opens the vault for both), so the second one here is a permission.
+    const first = await asker.prompts.unlock("one"), second = await other.permissions.request();
     await until(() => link.snapshot().pending === 2, "two waiting"); check.equal(link.snapshot().prompt?.id, first.id);
     check.equal((await link.dismiss(first.id)).ok, true); check.equal(link.snapshot().pending, 1);
     check.equal((await link.dismiss(second.id)).ok, true); check.equal(link.snapshot().pending, 0);
@@ -95,14 +97,14 @@ try {
 
     // A run: the commands, project and folder as asked, the names too short to hide, and an answer from the person.
     const project = newEntry("env"); project.title = "sprout"; project.fields = [{ id: "DATABASE_URL", name: "DATABASE_URL", secret: true, value: canary }, { id: "DEBUG", name: "DEBUG", secret: true, value: "1" }];
-    await manager.entries.save(project, 0);
+    await manager.entries.save(project, 0, { masterPassword: password });
     const folder = join(scratch, "project"); await mkdir(folder);
     const environment = { SystemRoot: process.env.SystemRoot ?? "", PATH: process.env.PATH ?? "" };
     const ask = async (name, commands) => (await agent.runs.submit({ project: name, cwd: folder, commands, env: environment })).id;
     const show = [process.execPath, "-e", "console.log('synthetic output ' + (process.env.DATABASE_URL ? 'values' : 'none'))"];
     let id = await ask("sprout", [show, ["npm", "run", "db:seed"]]);
     await until(() => link.snapshot().prompt?.id === id, "run prompt");
-    check.deepEqual(link.snapshot().prompt, { id, kind: "run", app: { id: "claude-code", name: "Synthetic claude-code" }, project: "sprout", cwd: folder, commands: [show, ["npm", "run", "db:seed"]], short: ["DEBUG"], problem: null, expiresAt: link.snapshot().prompt.expiresAt });
+    check.deepEqual(link.snapshot().prompt, { id, kind: "run", app: { id: "claude-code", name: "Claude Code" }, project: "sprout", cwd: folder, commands: [show, ["npm", "run", "db:seed"]], short: ["DEBUG"], problem: null, expiresAt: link.snapshot().prompt.expiresAt });
     check.deepEqual(await link.approveRun(id, wrong), { ok: false, code: "locked" }); check.equal(link.snapshot().prompt?.id, id);
     await wait(1100);
     check.deepEqual(await link.approveRun(id, password), { ok: true });
@@ -135,6 +137,13 @@ try {
     check.equal(recovered.ok, true); check.match(recovered.recovery, key); check.notEqual(recovered.recovery, made.recovery); check.equal(link.recovery(), recovered.recovery); check.equal(link.snapshot().unlocked, true); check.equal(link.secured(), false);
     await link.lock(); await wait(1100); check.deepEqual(await link.unlock(password), { ok: false, code: "locked" }); await wait(1100); check.deepEqual(await link.unlock(changed), { ok: true });
     check.deepEqual(await link.recover("AAAA-BBBB", changed), { ok: false, code: "locked" });
+    // The master password changes by the current one and the new one typed twice: a wrong current one is named, the window stays unlocked, the old password stops and the new one opens.
+    const renewed = randomBytes(30).toString("base64");
+    check.deepEqual(await link.changePassword(changed, renewed, `${renewed}x`), { ok: false, code: "password_mismatch" }); check.deepEqual(await link.changePassword(changed, changed, changed), { ok: false, code: "password_same" });
+    await wait(1100); check.deepEqual(await link.changePassword(wrong, renewed, renewed), { ok: false, code: "wrong_password" }); check.deepEqual(await link.changePassword(changed, renewed, renewed), { ok: false, code: "limited" });
+    await wait(2100); check.deepEqual(await link.changePassword(changed, renewed, renewed), { ok: true }); check.equal(link.snapshot().unlocked, true);
+    await link.lock(); await wait(1100); check.deepEqual(await link.unlock(changed), { ok: false, code: "locked" }); await wait(1100); check.deepEqual(await link.unlock(renewed), { ok: true });
+    check.deepEqual(await link.changePassword(renewed, changed, changed), { ok: true }); check.equal(link.snapshot().unlocked, true);
     // Settings follow the service; a change made elsewhere is read on the next turn.
     await manager.settings.set({ ...DEFAULTS, theme: "light", language: "es" });
     await link.refresh(true); check.equal(link.snapshot().settings.theme, "light"); check.equal(link.snapshot().settings.language, "es");
@@ -165,7 +174,7 @@ try {
     check.equal(restored.ok, true); check.equal(restored.restored, true); check.match(restored.recovery, key); check.equal(link.recovery(), restored.recovery);
     check.equal(link.snapshot().created, true); check.equal(link.snapshot().unlocked, true);
     const manager = await as(home, "vault-cli"), rows = await manager.entries.list();
-    check.deepEqual(rows.map(row => row.entry.title), ["Northwind Mail"]); check.equal(rows[0].entry.fields.find(field => field.id === "password").value, canary);
+    check.deepEqual(rows.map(row => row.entry.title), ["Northwind Mail"]); check.equal(rows[0].entry.fields.find(field => field.id === "password").value, ""); check.deepEqual(await manager.entries.reveal(rows[0].entry.id, "password", { masterPassword: password }), { value: canary });
     // The backup is used once, and the vault keeps the backup's password as its master password.
     check.deepEqual(await link.restoreBackup(password), { ok: false, code: "no_backup" });
     await link.lock(); await wait(1100); check.deepEqual(await link.unlock(password), { ok: true });
@@ -177,13 +186,159 @@ try {
     const calls = [], record = name => (...args) => { calls.push([name, ...args]); return overrides[name]?.(...args) ?? Promise.resolve({ ok: true }); };
     const client = {
       close: async () => { calls.push(["close"]); }, settings: { get: async () => DEFAULTS, set: async value => { calls.push(["settings", value]); return value; } }, status: async () => { calls.push(["status"]); return overrides.status?.() ?? { created: true, unlocked: false, present: 1, idleMs: 0 }; },
+      erase: { progress: async () => { throw { code: "operation_missing" }; } },
       runs: { list: async () => [], approve: record("approve"), approveWithHello: record("approveWithHello") },
+      ask: { answer: record("askAnswer") },
       prompts: { list: async () => { calls.push(["list"]); return overrides.list?.() ?? []; }, dismiss: record("dismiss") },
       permissions: { importWithPassword: record("importWithPassword"), importWithHello: record("importWithHello") },
+      keys: { pickOptions: async id => { calls.push(["pickOptions", id]); return overrides.pickOptions?.(id) ?? { app: { id: "sample", name: "Sample" }, keys: [] }; }, pickApprove: (...args) => { calls.push(["pickApprove", ...args]); return overrides.pickApprove?.(...args) ?? Promise.resolve({ ok: true }); }, pickApproveWithHello: record("pickApproveWithHello") },
       create: record("create"), restore: record("restore"), restoreFromFile: record("restoreFromFile"), unlock: record("unlock"), hello: { unlock: record("helloUnlock"), enable: record("helloEnable"), disable: record("helloDisable") },
     };
     return { client, calls };
   };
+  {
+    // A pick prompt: its keys are read once for the card on screen (blank until then, and read again after a failure), the answer names the entry and the prompt on hand, and a window that names another prompt gets nothing.
+    const id = "00000000-0000-4000-8000-000000000021", entry = "00000000-0000-4000-8000-000000000022", gone = "00000000-0000-4000-8000-000000000023";
+    const prompt = { id, kind: "pick", app: { id: "sample", name: "Sample" }, createdAt: "2026-12-10T12:00:00.000Z", expiresAt: new Date(Date.now() + 60000).toISOString(), summary: {} };
+    let failing = true, listed = [prompt];
+    const keys = [{ id: entry, label: "Synthetic key", allowed: false }, { id: gone, label: "Other key", allowed: true }];
+    const { client, calls } = fake({ list: async () => listed, pickOptions: async () => { if (failing) throw { code: "unavailable" }; return { app: { id: "sample", name: "Sample" }, keys }; } });
+    const link = open("unused", { connect: async () => client, sleep: ms => wait(Math.min(ms, 10)) }); link.start();
+    await until(() => link.snapshot().prompt?.id === id, "pick prompt"); check.equal(link.snapshot().prompt.kind, "pick"); check.equal(link.snapshot().prompt.options, null);
+    await until(() => calls.filter(call => call[0] === "pickOptions").length >= 2, "the keys are asked again after a failure"); failing = false;
+    await until(() => link.snapshot().prompt.options !== null, "the keys arrive"); check.deepEqual(link.snapshot().prompt.options, keys);
+    const asked = calls.filter(call => call[0] === "pickOptions").length; await wait(120); check.equal(calls.filter(call => call[0] === "pickOptions").length, asked);
+    check.deepEqual(await link.pickApprove("00000000-0000-4000-8000-0000000000aa", entry, "Synthetic key", "pw"), { ok: false, code: "not_found" }); check.equal(calls.some(call => call[0] === "pickApprove"), false);
+    check.deepEqual(await link.pickApprove(id, entry, "Synthetic key", "pw"), { ok: true }); check.deepEqual(calls.find(call => call[0] === "pickApprove"), ["pickApprove", id, entry, "Synthetic key", "pw"]);
+    check.equal(link.snapshot().prompt, null); listed = [];
+    // Windows Hello answers with the handle of the window; a pick prompt is not answered as a key prompt, nor a key prompt as a pick.
+    const second = { ...prompt, id: gone, createdAt: "2026-12-10T12:00:01.000Z" }; listed = [second];
+    await until(() => link.snapshot().prompt?.id === gone, "second pick prompt"); await until(() => link.snapshot().prompt.options !== null, "its keys");
+    check.deepEqual(await link.keyApprove(gone, "pw"), { ok: false, code: "not_found" });
+    check.deepEqual(await link.pickApproveWithHello(gone, entry, "Synthetic key"), { ok: true }); check.deepEqual(calls.find(call => call[0] === "pickApproveWithHello"), ["pickApproveWithHello", gone, entry, "Synthetic key", "1"]);
+    // Deny and Close are the dismissal every prompt has.
+    listed = [{ ...prompt, id: "00000000-0000-4000-8000-000000000024", createdAt: "2026-12-10T12:00:02.000Z" }];
+    await until(() => link.snapshot().prompt?.id === "00000000-0000-4000-8000-000000000024", "third pick prompt"); check.deepEqual(await link.dismiss("00000000-0000-4000-8000-000000000024"), { ok: true });
+    check.deepEqual(calls.find(call => call[0] === "dismiss"), ["dismiss", "00000000-0000-4000-8000-000000000024"]);
+    await link.stop();
+  }
+  {
+    // A key that changed under the card: the service refuses the answer as no longer pending, and the card gets the keys as they are now.
+    const id = "00000000-0000-4000-8000-000000000031", entry = "00000000-0000-4000-8000-000000000032";
+    const prompt = { id, kind: "pick", app: { id: "sample", name: "Sample" }, createdAt: "2026-12-10T12:00:00.000Z", expiresAt: new Date(Date.now() + 60000).toISOString(), summary: {} };
+    let keys = [{ id: entry, label: "Before", allowed: false }];
+    const { client, calls } = fake({ list: async () => [prompt], pickOptions: async () => ({ app: { id: "sample", name: "Sample" }, keys }), pickApprove: async () => { throw { code: "not_pending" }; } });
+    const link = open("unused", { connect: async () => client, sleep: ms => wait(Math.min(ms, 10)) }); link.start();
+    await until(() => link.snapshot().prompt?.options !== null && link.snapshot().prompt?.options !== undefined, "the keys arrive");
+    check.deepEqual(link.snapshot().prompt.options.map(option => option.label), ["Before"]); keys = [{ id: entry, label: "After", allowed: false }];
+    check.deepEqual(await link.pickApprove(id, entry, "Before", "pw"), { ok: false, code: "not_pending" });
+    check.deepEqual(link.snapshot().prompt.options.map(option => option.label), ["After"]); check.deepEqual(calls.find(call => call[0] === "pickApprove"), ["pickApprove", id, entry, "Before", "pw"]);
+    await link.stop();
+  }
+  {
+    // A key deleted or emptied under the card: the service answers not found, and the card gets the keys as they are now, without it.
+    const id = "00000000-0000-4000-8000-000000000041", gone = "00000000-0000-4000-8000-000000000042", kept = "00000000-0000-4000-8000-000000000043";
+    const prompt = { id, kind: "pick", app: { id: "sample", name: "Sample" }, createdAt: "2026-12-10T12:00:00.000Z", expiresAt: new Date(Date.now() + 60000).toISOString(), summary: {} };
+    let keys = [{ id: gone, label: "Gone", allowed: false }, { id: kept, label: "Kept", allowed: true }];
+    const { client } = fake({ list: async () => [prompt], pickOptions: async () => ({ app: { id: "sample", name: "Sample" }, keys }), pickApprove: async () => { throw { code: "not_found" }; }, pickApproveWithHello: async () => { throw { code: "not_found" }; } });
+    const link = open("unused", { connect: async () => client, sleep: ms => wait(Math.min(ms, 10)) }); link.start();
+    await until(() => link.snapshot().prompt?.options?.length === 2, "the keys arrive"); await wait(30);
+    keys = [{ id: kept, label: "Kept", allowed: true }];
+    check.deepEqual(await link.pickApprove(id, gone, "Gone", "pw"), { ok: false, code: "not_found" });
+    check.deepEqual(link.snapshot().prompt.options.map(option => option.label), ["Kept"]); check.equal(link.snapshot().prompt.id, id);
+    keys = [];
+    check.deepEqual(await link.pickApproveWithHello(id, kept, "Kept"), { ok: false, code: "not_found" });
+    check.deepEqual(link.snapshot().prompt.options, []);
+    await link.stop();
+  }
+  {
+    // A typed-secret request: the values go to the service with the prompt on hand, a window naming another prompt gets nothing, and the answered card leaves.
+    const id = "00000000-0000-4000-8000-000000000061", elsewhere = "00000000-0000-4000-8000-000000000062";
+    const prompt = { id, kind: "entryask", app: { id: "sample", name: "Sample" }, createdAt: "2026-12-10T12:00:00.000Z", expiresAt: new Date(Date.now() + 60000).toISOString(), summary: { kind: "env", name: "Synthetic", note: "", fields: ["A", "B"], exists: true } };
+    const { client, calls } = fake({ list: async () => [prompt] });
+    const link = open("unused", { connect: async () => client, sleep: ms => wait(Math.min(ms, 10)) }); link.start();
+    await until(() => link.snapshot().prompt?.id === id, "ask prompt"); check.deepEqual(link.snapshot().prompt, { id, kind: "entryask", app: { id: "sample", name: "Sample" }, secret: "env", name: "Synthetic", note: "", fields: ["A", "B"], exists: true, expiresAt: prompt.expiresAt });
+    check.deepEqual(await link.askAnswer(elsewhere, "once", ["1", "2"]), { ok: false, code: "not_found" }); check.equal(calls.some(call => call[0] === "askAnswer"), false);
+    check.deepEqual(await link.askAnswer(id, "save", ["1", ""]), { ok: true }); check.deepEqual(calls.find(call => call[0] === "askAnswer"), ["askAnswer", id, "save", ["1", ""]]);
+    await link.stop();
+  }
+  {
+    // A request with files: the chosen files stay here, go up in the order of the labels, and are taken back when the answer is refused.
+    const id = "00000000-0000-4000-8000-000000000063", other = "00000000-0000-4000-8000-000000000064", folder = await mkdtemp(join(resolve(tmpdir()), "app-ask-"));
+    const one = join(folder, "one.pem"), two = join(folder, "two.json"), empty = join(folder, "empty.txt"); await writeFile(one, "first"); await writeFile(two, "second"); await writeFile(empty, "");
+    const expiresAt = Date.now() + 60000, prompt = { id, kind: "entryask", app: { id: "sample", name: "Sample" }, createdAt: new Date().toISOString(), expiresAt: new Date(expiresAt).toISOString(), summary: { kind: "doc", name: "Synthetic", note: "", fields: [], files: ["A", "B"], exists: false } };
+    let refuse = true; const stored = new Map(), sent = [];
+    const { client } = fake({ list: async () => [prompt] });
+    client.chunks = { put: async data => ({ ids: data.map(value => { const chunk = randomUUID(); stored.set(chunk, value); return chunk; }) }), remove: async ids => { for (const chunk of ids) stored.delete(chunk); } };
+    client.ask = { answer: async (...args) => { sent.push(args); if (refuse) throw { code: "conflict" }; } };
+    const link = open("unused", { connect: async () => client, sleep: ms => wait(Math.min(ms, 10)) }); link.start();
+    await until(() => link.snapshot().prompt?.id === id, "ask prompt with files"); check.deepEqual(link.snapshot().prompt.files, ["A", "B"]);
+    const files = createAskFiles(), asked = () => true;
+    const second = await files.choose(id, 1, two, expiresAt, asked), first = await files.choose(id, 0, one, expiresAt, asked);
+    check.deepEqual(Object.keys(first).sort(), ["id", "name", "size", "type"]); check.deepEqual([first.name, first.size, second.name, second.type], ["one.pem", 5, "two.json", "application/json"]);
+    await check.rejects(files.choose(id, 0, empty, expiresAt, asked), error => error.code === "empty");
+    await check.rejects(files.choose(id, 0, join(folder, "absent"), expiresAt, asked), error => error.code === "unreadable");
+    await check.rejects(files.choose(id, 0, folder, expiresAt, asked), error => error.code === "unreadable");
+    await check.rejects(files.choose(id, 0, one, expiresAt, () => false), error => error.code === "locked");
+    check.deepEqual(await link.askAnswer(id, "save", [], files), { ok: false, code: "conflict" }); check.equal(stored.size, 0);
+    refuse = false; check.deepEqual(await link.askAnswer(id, "save", [], files), { ok: true });
+    const [, , values, attached] = sent.at(-1); check.deepEqual(values, []); check.deepEqual(attached.map(file => [file.id, file.name, file.size]), [[first.id, "one.pem", 5], [second.id, "two.json", 6]]);
+    check.deepEqual(attached.map(file => file.chunks.map(chunk => Buffer.from(stored.get(chunk), "base64").toString()).join("")), ["first", "second"]);
+    // Answered, dropped, replaced, locked and expired: nothing is left to send.
+    const gone = () => check.rejects(files.send(client, id, 1, async () => {}), error => error.code === "locked");
+    await gone();
+    await files.choose(id, 0, one, expiresAt, asked); files.remove(id, 0); await gone();
+    await files.choose(id, 0, one, expiresAt, asked); files.follow(id); await files.send(client, id, 1, async () => {});
+    await files.choose(id, 0, one, expiresAt, asked); files.follow(other); await gone();
+    await files.choose(id, 0, one, expiresAt, asked); files.follow(undefined); await gone();
+    await files.choose(id, 0, one, Date.now() + 20, asked); await wait(100); await gone();
+    await files.choose(id, 0, one, expiresAt, asked); await files.choose(other, 0, two, expiresAt, asked); await gone(); files.wipe();
+    // A file still being read when the vault locks or the request goes is never attached, and the bytes of a replaced file are wiped.
+    for (const end of [() => files.follow(undefined), () => files.follow(other), () => files.wipe()]) {
+      const reading = files.choose(id, 0, one, expiresAt, asked); end(); await check.rejects(reading, error => error.code === "locked"); await gone();
+    }
+    const held = []; const allocate = Buffer.alloc; Buffer.alloc = (...args) => { const value = allocate(...args); held.push(value); return value; };
+    try { await files.choose(id, 0, one, expiresAt, asked); await files.choose(id, 0, two, expiresAt, asked); } finally { Buffer.alloc = allocate; }
+    check.equal(held[0].every(byte => byte === 0), true); check.equal(held[1].subarray(0, 6).toString(), "second");
+    await check.rejects(files.choose(id, 0, empty, expiresAt, asked), error => error.code === "empty"); await files.send(client, id, 1, async attached => { check.equal(attached[0].name, "two.json"); });
+    check.equal(held[1].every(byte => byte === 0), true);
+    // While the files of a request go up, they cannot be replaced or removed: what is stored is what was chosen.
+    {
+      const nine = join(folder, "nine.bin"), original = randomBytes(9 * 1048576); await writeFile(nine, original);
+      // A read that begins before the send and ends during it is refused, and a wipe still ends the send: then another request can choose.
+      {
+        const sending = createAskFiles(); let release; const gate = new Promise(done => { release = done; });
+        const service = { chunks: { put: async data => { await gate; return { ids: data.map(() => randomUUID()) }; }, remove: async () => {} } };
+        await sending.choose(id, 0, nine, expiresAt, asked);
+        const early = sending.choose(id, 0, one, expiresAt, asked), sent = sending.send(service, id, 1, async () => {}).then(() => "ok", error => error.code);
+        await check.rejects(early, error => error.code === "busy");
+        sending.wipe(); await sending.choose(other, 0, two, expiresAt, asked); check.equal(sending.remove(other, 0), true);
+        release(); check.equal(await sent, "locked"); sending.wipe();
+      }
+      // Replaced or removed during the upload: refused, and what arrives is what was chosen.
+      for (const refused of [false, true]) {
+        const sending = createAskFiles(), went = []; let release; const gate = new Promise(done => { release = done; });
+        const service = { chunks: { put: async data => { await gate; went.push(...data); return { ids: data.map(() => randomUUID()) }; }, remove: async () => {} } };
+        await sending.choose(id, 0, nine, expiresAt, asked);
+        const sent = sending.send(service, id, 1, async () => { if (refused) throw { code: "conflict" }; }).then(() => "ok", error => error.code);
+        await check.rejects(sending.choose(id, 0, one, expiresAt, asked), error => error.code === "busy"); check.equal(sending.remove(id, 0), false);
+        release(); check.equal(await sent, refused ? "conflict" : "ok");
+        check.equal(Buffer.concat(went.map(value => Buffer.from(value, "base64"))).equals(original), true);
+        // After a refused answer the files can be changed again.
+        if (refused) { check.equal(sending.remove(id, 0), true); await sending.choose(id, 0, one, expiresAt, asked); }
+        sending.wipe();
+      }
+    }
+    // One entry takes 80 MB of files: the fifth of 20 MB is refused before anything goes up, and replacing one of four is not.
+    {
+      const twenty = join(folder, "twenty.bin"); await writeFile(twenty, Buffer.alloc(20 * 1048576, 1)); const full = createAskFiles();
+      for (let at = 0; at < 4; at++) await full.choose(id, at, twenty, expiresAt, asked);
+      await check.rejects(full.choose(id, 4, twenty, expiresAt, asked), error => error.code === "files_size");
+      await check.rejects(full.choose(id, 4, one, expiresAt, asked), error => error.code === "files_size");
+      await full.choose(id, 3, twenty, expiresAt, asked); await full.choose(id, 3, one, expiresAt, asked); await full.choose(id, 4, one, expiresAt, asked); full.wipe();
+    }
+    await link.stop(); await rm(folder, { recursive: true, force: true });
+  }
   const slow = sleeps => ms => { sleeps.push(ms); return wait(1); };
   {
     // Close the request window only after the service confirms the queue is empty.
@@ -206,6 +361,86 @@ try {
     check.equal((await link.dismiss(second.id)).ok, true);
     await until(() => drains === 1, "confirmed empty queue");
     await link.stop();
+  }
+  {
+    // A window that closes because every request was answered reads, dismisses and answers nothing that arrives after; one the person closes by hand ends the ssh requests it held.
+    const ssh = (id, entry) => ({ id, kind: "ssh", app: { id: `ssh-${"a".repeat(32)}`, name: "ssh" }, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(), summary: { entry, label: "Server" } });
+    const first = ssh("00000000-0000-4000-8000-000000000031", "00000000-0000-4000-8000-000000000032"), late = ssh("00000000-0000-4000-8000-000000000033", "00000000-0000-4000-8000-000000000032");
+    let queue = [first], drains = 0;
+    const { client, calls } = fake({ list: () => queue, dismiss: async () => { queue = []; } });
+    const link = open("unused", { connect: async () => client, sleep: () => wait(5) });
+    link.onDrained(() => { drains++; link.closeDrained(); }); link.start();
+    await until(() => link.snapshot().prompt?.id === first.id, "ssh request");
+    queue = []; await until(() => link.snapshot().pending === 0 && drains === 1, "drained");
+    // A request arrives while the window closes: the window does not read it and does not dismiss it.
+    queue = [late]; await wait(150); check.equal(link.snapshot().pending, 0);
+    await link.stop(); check.equal(calls.filter(call => call[0] === "dismiss").length, 0); check.equal(calls.filter(call => call[0] === "close").length, 1);
+    const held = fake({ list: () => [first], dismiss: async () => undefined }), byHand = open("unused", { connect: async () => held.client, sleep: () => wait(5) }); byHand.start();
+    await until(() => byHand.snapshot().prompt?.id === first.id, "ssh request again");
+    await byHand.stop(); check.deepEqual(held.calls.filter(call => call[0] === "dismiss"), [["dismiss", first.id]]);
+  }
+  {
+    // While the person's proof of the sitting stands, the answer carries none: each kind of request goes to its own call with the id and nothing else.
+    const make = (id, kind, extra = {}) => ({ id, kind, app: { id: "sample", name: "Sample" }, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(), summary: extra });
+    const ids = ["run", "permission", "key", "ssh", "sign", "pick"].map((kind, index) => [kind, `00000000-0000-4000-8000-0000000000${40 + index}`]);
+    const entry = "00000000-0000-4000-8000-000000000050";
+    let queue = [], valid = true; const record = [];
+    const { client, calls } = fake({ status: async () => ({ created: true, unlocked: true, present: 1, idleMs: 0, proofValid: valid }), list: () => queue, pickOptions: async () => ({ app: { id: "sample", name: "Sample" }, keys: [] }) });
+    Object.assign(client.runs, { approveHeld: async id => { record.push(["run", id]); return { ok: true }; } });
+    Object.assign(client.permissions, { importHeld: async (app, id) => { record.push(["permission", app, id]); return {}; } });
+    Object.assign(client.keys, { approveHeld: async id => { record.push(["key", id]); return { ok: true }; }, pickApproveHeld: async (id, key, label) => { record.push(["pick", id, key, label]); return { ok: true }; } });
+    client.sshApprove = async (id, proof) => { record.push(["ssh", id, proof]); return { ok: true }; }; client.signing = { approve: async (id, proof) => { record.push(["sign", id, proof]); return { ok: true }; } };
+    const link = open("unused", { connect: async () => client, sleep: () => wait(5) }); link.start();
+    await until(() => link.snapshot().proof === true, "the proof is told"); valid = false; await until(() => link.snapshot().proof === false, "the proof lapses"); valid = true; await until(() => link.snapshot().proof === true, "the proof is told again");
+    const calling = { run: id => link.approveHeld(id), permission: id => link.approveHeld(id), key: id => link.approveHeld(id), ssh: id => link.approveHeld(id), sign: id => link.approveHeld(id), pick: id => link.pickApproveHeld(id, entry, "Synthetic key") };
+    for (const [kind, id] of ids) {
+      queue = [make(id, kind, kind === "pick" ? {} : kind === "run" ? { project: "p", cwd: "c", commands: [["x"]] } : kind === "permission" ? { permission: "import" } : kind === "sign" ? { name: "n", label: "l", digest: "d" } : { entry: "e", label: "l" })];
+      await until(() => link.snapshot().prompt?.id === id, `${kind} request`); check.equal((await calling[kind](id)).ok, true); queue = [];
+      await until(() => link.snapshot().prompt === null, `${kind} answered`);
+    }
+    check.deepEqual(record, [["run", ids[0][1]], ["permission", "sample", ids[1][1]], ["key", ids[2][1]], ["ssh", ids[3][1], {}], ["sign", ids[4][1], {}], ["pick", ids[5][1], entry, "Synthetic key"]]);
+    check.equal(calls.some(call => call[0] === "approve" || call[0] === "importWithPassword"), false);
+    await link.stop();
+  }
+  {
+    // "Approve all": the requests of the kind on screen that need no choice are answered with one call and one proof; the others stay.
+    const make = (id, kind, extra, minutes = 1) => ({ id, kind, app: { id: "sample", name: "Sample" }, createdAt: new Date(Date.now() - (60 - Number(id.slice(-2))) * 1000).toISOString(), expiresAt: new Date(Date.now() + minutes * 60000).toISOString(), summary: extra });
+    let counter = 20; const id = number => `00000000-0000-4000-8000-0000000000${number}`, fresh = () => [1, 2, 3].map(() => make(id(++counter), "key", { entry: "e", label: `Key ${counter}` }));
+    let keys = [11, 12, 13].map(number => make(id(number), "key", { entry: "e", label: `Key ${number}` })); const late = make(id(14), "key", { entry: "e", label: "late" }, -1), shut = make(id(15), "ssh", { entry: "", label: "" }), pick = make(id(16), "pick", {});
+    let queue = [...keys, late, shut, pick]; const sent = []; let failing = false;
+    const { client, calls } = fake({ list: () => queue, pickOptions: async () => ({ app: { id: "sample", name: "Sample" }, keys: [] }) });
+    client.prompts.approveAll = async (ids, proof) => { sent.push([ids, proof]); return { results: ids.map(item => failing && item === keys[1].id ? { id: item, ok: false, code: "not_pending" } : { id: item, ok: true }) }; };
+    const link = open("unused", { connect: async () => client, handle: () => "77", sleep: () => wait(5) }); link.start();
+    await until(() => link.snapshot().prompt?.id === keys[0].id, "the first key request");
+    // Three keys are on offer; the expired one, the SSH request that unlocks and the pick are not.
+    check.equal(link.snapshot().batch, 3);
+    check.deepEqual((await link.approveAll(keys.map(item => item.id), { password })).ok, true); check.deepEqual(sent.at(-1), [keys.map(item => item.id), { password }]);
+    queue = [late, shut, pick]; link.refresh(); await until(() => link.snapshot().prompt?.id === late.id, "the keys leave"); check.equal(link.snapshot().batch, 0);
+    keys = fresh(); queue = [...keys]; failing = true; link.refresh(); await until(() => link.snapshot().batch === 3, "offered again");
+    const hello = await link.approveAllWithHello(keys.map(item => item.id)); check.equal(hello.ok, true); check.equal(hello.failed, 1); check.deepEqual(sent.at(-1), [keys.map(item => item.id), { hwnd: "77" }]);
+    // One request alone is never a batch; the pick is its own card.
+    keys = fresh(); queue = [keys[0]]; link.refresh(); await until(() => link.snapshot().batch === 0 && link.snapshot().prompt?.id === keys[0].id, "one alone"); check.equal((await link.approveAll([keys[1].id])).ok, false);
+    // A reviewed request that left refuses the whole answer, with every way of answering; one that arrived after the review is not approved and stays.
+    keys = fresh(); queue = [...keys]; failing = false; link.refresh(); await until(() => link.snapshot().batch === 3 && link.snapshot().prompt?.id === keys[0].id, "a list to review");
+    const reviewed = keys.map(item => item.id), was = link.snapshot().batchKey, swapped = fresh()[0], count = sent.length;
+    queue = [keys[0], keys[1], swapped]; link.refresh(); await until(() => link.snapshot().batchKey !== was, "one replaced by another, the count the same"); check.equal(link.snapshot().batch, 3);
+    check.deepEqual(await link.approveAll(reviewed, { password }), { ok: false, code: "review_changed" }); check.deepEqual(await link.approveAllWithHello(reviewed), { ok: false, code: "review_changed" });
+    check.deepEqual(await link.approveAll(reviewed), { ok: false, code: "review_changed" }); check.equal(sent.length, count);
+    check.equal((await link.approveAll(reviewed.slice(0, 2), { password })).ok, true); check.deepEqual(sent.at(-1), [reviewed.slice(0, 2), { password }]);
+    keys = fresh(); queue = [pick, ...keys]; link.refresh(); await until(() => link.snapshot().prompt?.kind === "pick", "the pick first"); check.equal(link.snapshot().batch, 0);
+    // Reject all turns each one down with no proof.
+    keys = fresh(); queue = [...keys]; link.refresh(); await until(() => link.snapshot().batch === 3, "offered for rejecting"); const before = calls.filter(call => call[0] === "dismiss").length;
+    const rejected = await link.rejectAll(); check.equal(rejected.ok, true); check.equal(rejected.failed, 0); check.deepEqual(calls.filter(call => call[0] === "dismiss").slice(before).map(call => call[1]), keys.map(item => item.id));
+    await link.stop();
+  }
+  {
+    // Asked too often is not "unavailable": the screen stays and the reads slow down.
+    let limited = false; const sleeps = [], phases = [], { client } = fake();
+    const status = client.status; client.status = async () => { if (limited) throw { code: "rate_limited" }; return status(); };
+    const link = open("unused", { connect: async () => client, sleep: slow(sleeps) }); link.onChange(snapshot => phases.push(snapshot.phase)); link.start();
+    await until(() => link.snapshot().phase === "ready" || link.snapshot().phase === "locked", "a first state"); const before = link.snapshot().phase; phases.length = 0; sleeps.length = 0; limited = true;
+    await until(() => sleeps.includes(16000), "the reads slow down"); check.equal(link.snapshot().phase, before); check.equal(phases.includes("unavailable"), false); check.ok(Math.max(...sleeps) <= 30000);
+    limited = false; await link.stop();
   }
   {
     // The prompt loop backs off on errors, up to 30 seconds, and starts over once an answer comes.

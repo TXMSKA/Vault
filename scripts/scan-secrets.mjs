@@ -18,8 +18,12 @@ const RULES = [
 ];
 
 // A blob is allowed only by rule, exact content id and path. The Bitwarden import fixture once held a placeholder key block, which is in history for good;
-// the file now builds that block from pieces. Any other content at that path, or the same content elsewhere, is still reported.
-const ALLOWED = [{ rule: "pem-private-key", oid: "57321ee921989a5ffd96b616d8fa3618b150e3a6", path: "packages/service/test/import-fixtures.mjs" }];
+// the file now builds that block from pieces. The entry form recognises a key by its header, in a regular expression, and holds no key; its id changes with
+// every edit of that file. Any other content at these paths, or the same content elsewhere, is still reported.
+const ALLOWED = [
+  { rule: "pem-private-key", oid: "57321ee921989a5ffd96b616d8fa3618b150e3a6", path: "packages/service/test/import-fixtures.mjs" },
+  { rule: "pem-private-key", oid: "425b3e0ed72e3710282991fbad6d700223ee4695", path: "packages/app/src/renderer/form.ts" },
+];
 const allowed = (rule, oid, path) => ALLOWED.some(item => item.rule === rule && item.oid === oid && item.path === path);
 
 // The allowlist identifies the stored blob, so Git replacement refs must never change the bytes being scanned.
@@ -79,7 +83,7 @@ function blobOid(buffer, algo) {
 function locationsFor(oid, entry, rule) {
   const locations = [];
   for (const path of entry?.paths ?? []) if (path && !allowed(rule, oid, path)) locations.push(`${oid}:${path}`);
-  for (const path of entry?.worktree ?? []) locations.push(`worktree:${path}`);
+  for (const path of entry?.worktree ?? []) if (!allowed(rule, entry.stored ?? oid, path)) locations.push(`worktree:${path}`);
   if (!locations.length && !(entry?.paths?.size || entry?.worktree?.length)) locations.push(oid);
   return locations;
 }
@@ -209,13 +213,14 @@ async function main() {
     const state = scanBuffer(data);
     if (state.binary) continue;
     let extra = extras.get(oid);
-    if (!extra) extras.set(oid, extra = { matched: state.matched, worktree: [] });
+    // The allowlist names blobs as git stores them, with LF; a checkout on Windows can hold the same file with CRLF.
+    if (!extra) extras.set(oid, extra = { matched: state.matched, worktree: [], stored: blobOid(Buffer.from(data.toString("latin1").replaceAll("\r\n", "\n"), "latin1"), format) });
     extra.worktree.push(path);
   }
 
   const oids = [...blobs.keys()];
   await readBlobs(root, oids, state => { if (!state.binary) record(state.matched, rule => locationsFor(state.oid, blobs.get(state.oid), rule)); });
-  for (const [oid, extra] of extras) record(extra.matched, rule => locationsFor(oid, { worktree: extra.worktree }, rule));
+  for (const [oid, extra] of extras) record(extra.matched, rule => locationsFor(oid, extra, rule));
 
   findings.sort((a, b) => a.rule < b.rule ? -1 : a.rule > b.rule ? 1 : a.location < b.location ? -1 : a.location > b.location ? 1 : 0);
   if (findings.length) { process.stdout.write(findings.map(item => `${item.rule} ${item.location}\n`).join("")); process.exit(1); }

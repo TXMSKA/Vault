@@ -1,0 +1,16 @@
+Options -Indexes
+DirectoryIndex relay.php
+
+<IfModule mod_authz_core.c>
+    Require all denied
+    <Files "relay.php">
+        Require all granted
+    </Files>
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order deny,allow
+    Deny from all
+    <Files "relay.php">
+        Allow from all
+    </Files>
+</IfModule>

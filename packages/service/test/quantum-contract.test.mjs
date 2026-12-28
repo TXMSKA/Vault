@@ -1,7 +1,6 @@
 import "../../../test/guard.mjs";
 import "./privacy-fixture.mjs";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -75,7 +74,7 @@ try {
   owner.full = false; a.clock += 60001; a.service.checkSync(); await until(async () => (await a.api.sync.status()).pending === 0); await sync(b); await equal(a, b); await reject(() => b.api.entries.get(quotaDeleted.id), "not_found"); checks++;
 
   stage = "tampered and oversized objects apply nothing";
-  const objects = owner.datasets.get((await state(a)).datasetId), storeHash = async v => { const hash = createHash("sha256"); for (const name of (await readdir(join(v.home, "store"))).sort()) hash.update(await readFile(join(v.home, "store", name))); return hash.digest("hex"); };
+  const objects = owner.datasets.get((await state(a)).datasetId), storeHash = async v => { const hash = createHash("sha256"); for (const name of (await readdir(join(v.home, "store"))).sort()) { try { hash.update(await readFile(join(v.home, "store", name))); } catch (error) { if (error.code !== "ENOENT") throw error; hash.update(randomUUID()); } } return hash.digest("hex"); };
   // A pulse of b that was still running when it locked finishes rewriting the same store files (a `.tmp-` staging file, then the replaced files) for a moment after lock() returns; the reference hash is taken once the store has stood still and holds no staging file.
   await b.api.lock(); let still = 0, seen = ""; await until(async () => { const hash = await storeHash(b), staged = (await readdir(join(b.home, "store"))).some(name => name.startsWith(".tmp-")); still = !staged && hash === seen ? still + 1 : 0; seen = hash; return still >= 3; });
   const stateBefore = await readFile(join(b.home, "sync", "state.json"), "utf8"), hashBefore = await storeHash(b); await edit(a, local, "object-edit"); await sync(a);
@@ -102,7 +101,8 @@ try {
     assert.equal(opened.origin, quantum.api); assert.equal(opened.pathname, "/"); assert.equal(opened.search, ""); assert.equal(opened.href.includes("authorize"), false); checks += 4;
     await a.api.settings.set({ ...savedSettings, language: "es" }); flow = await a.api.sync.quantum.acceptance(); const spanish = new URL(flow.url);
     assert.equal(spanish.origin, quantum.api); assert.equal(spanish.pathname, "/es/"); assert.equal(spanish.search, ""); assert.equal(spanish.href.includes("authorize"), false); checks += 4;
-  } finally { if (previousSite === undefined) delete process.env.VAULT_QUANTUM_SITE; else process.env.VAULT_QUANTUM_SITE = previousSite; await a.api.settings.set(savedSettings); }
+  } finally { if (previousSite === undefined) delete process.env.VAULT_QUANTUM_SITE; else process.env.VAULT_QUANTUM_SITE = previousSite; // Listing and sync no longer count as activity, so the restored settings take the longest idle time: the clock jumps below must not lock the vault.
+    await a.api.settings.set({ ...savedSettings, idleMinutes: 240 }); }
   await reject(() => a.api.sync.quantum.poll(english.id), "cancelled"); checks++;
   const bound = await state(a), token = (await secret(a)).refreshToken, signins = quantum.counters.signin, beforePoll = quantum.requests.length, legalAt = legalRows();
   assert.deepEqual(await a.api.sync.quantum.poll(flow.id), { pending: true }); assert.equal(legalRows(), legalAt + 1); assert.equal(quantum.requests.slice(beforePoll).some(row => row.path === "/v1/legal/requirements" && row.computer === computer), true); checks += 3;
@@ -156,30 +156,30 @@ try {
   await signIn(a, "contract-other-account@cosmic.invalid"); await reject(() => sync(a), "sync_signin_required"); assert.equal((await state(a)).quantum.accountId, owner.accountId); assert.equal((await a.api.entries.get(local.id)).entry.note, "synthetic-contract-revoked-local"); assert.equal(quantum.account("contract-other-account@cosmic.invalid").datasets.size, 0); checks += 4;
   await close(a); await close(b);
 
-  stage = "0.2.0 folder fixture and failed switch";
-  const folder = join(scratch, "shared"), switched = await make("switch"), peer = await make("folder-peer"); await switched.api.create(password); const kept = await add(switched, "switch-local"); await switched.api.sync.setup(folder); await peer.api.sync.join(folder, { password }); await close(switched);
-  const folderFixture = await state(switched); assert.equal(folderFixture.format, 2); assert.equal(Object.keys(folderFixture).sort().join(), "binding,checkpoint,computers,conflicts,datasetId,deviceId,failure,folder,format,generationId,index,lastSynced,operations,origin,quantum,sequence"); checks++; await open(switched); const loadedFolder = await switched.api.sync.status(); assert.equal(loadedFolder.configured, true); assert.equal(loadedFolder.folder, folder); assert.deepEqual(await state(switched), folderFixture); checks += 5; await close(switched);
-  const legacyFolder = { ...folderFixture, format: 1 }; delete legacyFolder.origin; delete legacyFolder.quantum; delete legacyFolder.cursor; await writeFile(join(switched.home, "sync", "state.json"), JSON.stringify(legacyFolder)); await open(switched); assert.equal((await switched.api.sync.status()).origin, "folder"); await switched.api.unlock(password); await sync(switched); assert.equal((await state(switched)).format, 2); checks += 2;
-  await signIn(switched, "contract-switch@cosmic.invalid"); quantum.controls.objectWriteFailure = 1; await reject(() => switched.api.sync.switchToQuantum(), "sync_unavailable");
-  assert.equal((await switched.api.sync.status()).configured, true); assert.equal((await switched.api.sync.status()).origin, "folder"); assert.equal((await state(switched)).folder, folder); checks += 4;
-  await edit(switched, kept, "folder-after-switch-failure"); await sync(switched); await sync(peer); await equal(switched, peer); const intent = JSON.parse(await readFile(join(switched.home, "sync", "quantum-setup.json"), "utf8"));
-  await restart(switched); assert.equal((await switched.api.sync.status()).origin, "folder"); await switched.api.sync.switchToQuantum(); assert.equal((await switched.api.sync.status()).origin, "quantum"); assert.equal((await state(switched)).datasetId, intent.datasetId); assert.equal((await switched.api.entries.get(kept.id)).entry.note, "synthetic-contract-folder-after-switch-failure"); await assert.rejects(() => readFile(join(switched.home, "sync", "quantum-switch.json"))); checks += 5;
+  stage = "installed folder and recovered legacy Quantum switch intent";
+  const folder = join(scratch, "shared"), switched = await make("switch"), peer = await make("folder-peer");
+  await switched.api.create(password); const kept = await add(switched, "switch-local"); await switched.api.sync.setup(folder); await peer.api.sync.join(folder, { password }); await close(switched);
+  const folderFixture = await state(switched); delete folderFixture.local; delete folderFixture.shared;
+  await writeFile(join(switched.home, "sync", "state.json"), JSON.stringify(folderFixture));
+  await open(switched); const loadedFolder = await switched.api.sync.status();
+  assert.equal(loadedFolder.configured, true); assert.equal(loadedFolder.folder, folder); assert.deepEqual(await state(switched), folderFixture); checks += 3; await close(switched);
+  const legacyFolder = { ...folderFixture, format: 1 }; delete legacyFolder.origin; delete legacyFolder.quantum; delete legacyFolder.cursor;
+  await writeFile(join(switched.home, "sync", "state.json"), JSON.stringify(legacyFolder));
+  await open(switched); assert.equal((await switched.api.sync.status()).origin, "folder"); await switched.api.unlock(password); await sync(switched); assert.equal((await state(switched)).format, 2); checks += 2;
+  await signIn(switched, "contract-switch@cosmic.invalid");
+  const interrupted = await state(switched); await close(switched);
+  await writeFile(join(switched.home, "sync", "quantum-switch.json"), JSON.stringify(interrupted));
+  await rm(join(switched.home, "sync", "state.json"));
+  await open(switched); assert.deepEqual(await state(switched), interrupted); await switched.api.unlock(password);
+  await reject(() => switched.api.sync.switchToQuantum(), "sync_configured");
+  await edit(switched, kept, "folder-after-switch-refusal"); await sync(switched); await sync(peer); await equal(switched, peer);
+  await switched.api.local.default((await switched.api.local.status()).revision);
+  await restart(switched); assert.equal((await switched.api.local.status()).isDefault, true);
+  await switched.api.sync.setupQuantum(); assert.equal((await switched.api.sync.status()).origin, "quantum");
+  assert.equal((await switched.api.entries.get(kept.id)).entry.note, "synthetic-contract-folder-after-switch-refusal");
+  await assert.rejects(() => readFile(join(switched.home, "sync", "quantum-switch.json"))); checks += 6;
   await close(switched); await close(peer);
 
-  stage = "interrupted switch recovers on restart";
-  const interrupted = await make("interrupted"), interruptedFolder = join(scratch, "interrupted-shared"); await interrupted.api.create(password); const interruptedEntry = await add(interrupted, "interrupted-local"); await interrupted.api.sync.setup(interruptedFolder); await signIn(interrupted, "contract-interrupted@cosmic.invalid"); await close(interrupted);
-  const program = `
-    await import('./test/guard.mjs'); await import('./packages/service/test/privacy-fixture.mjs');
-    try {
-      const { startService } = await import('./packages/service/src/server.ts'), { unlock } = await import('vault-core');
-      const service = await startService({ home: process.env.QUANTUM_SWITCH_HOME, idleMs: 1e12, presenceMs: 1e12 });
-      const opened = await unlock((await service.vault.store.envelope()).state, 'Synthetic contract master password'); opened.bytes.fill(0); service.vault.memory.open(opened.key, service.vault.memory.ticket());
-      const fetch = globalThis.fetch; globalThis.fetch = async (url, options) => { const reply = await fetch(url, options); if (String(url).includes('/objects/') && options?.method === 'PUT' && reply.ok) process.exit(86); return reply; };
-      await service.sync.switchToQuantum(); process.exit(87);
-    } catch { process.exit(88); }
-  `;
-  const exit = await new Promise((done, fail) => { const child = spawn(process.execPath, ["--input-type=module", "-e", program], { cwd: new URL("../../../", import.meta.url), env: { ...process.env, QUANTUM_SWITCH_HOME: interrupted.home }, stdio: "ignore", windowsHide: true, signal: AbortSignal.timeout(60000) }); child.once("error", fail); child.once("exit", done); });
-  assert.equal(exit, 86); await open(interrupted); assert.equal((await interrupted.api.sync.status()).origin, "folder"); await interrupted.api.unlock(password); assert.equal((await interrupted.api.entries.get(interruptedEntry.id)).entry.title, interruptedEntry.title); await interrupted.api.sync.switchToQuantum(); assert.equal((await interrupted.api.sync.status()).origin, "quantum"); assert.equal((await interrupted.api.entries.get(interruptedEntry.id)).entry.title, interruptedEntry.title); await assert.rejects(() => readFile(join(interrupted.home, "sync", "quantum-switch.json"))); checks += 6; await close(interrupted);
 
   stage = "capability refusal keeps local use";
   const bareEmail = "contract-no-capability@cosmic.invalid", bare = await make("no-capability"), bareOwner = quantum.account(bareEmail); bareOwner.plan = false; await bare.api.create(password); const bareEntry = await add(bare, "no-capability-local"); await signIn(bare, bareEmail);

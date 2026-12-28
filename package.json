@@ -1,6 +1,6 @@
 {
   "name": "vault",
-  "version": "1.2.0-beta.1",
+  "version": "1.0.0-beta.7",
   "private": true,
   "description": "Vault, the local password service shared by Cosmic apps.",
   "license": "Apache-2.0",
@@ -12,12 +12,16 @@
     "npm": ">=11.19.0 <12"
   },
   "scripts": {
-    "test": "node test/spanish.mjs && node test/release.mjs && node test/secrets.mjs && npm run build && node packages/core/test/run.mjs && node packages/service/test/run.mjs && node packages/app/test/run.mjs",
+    "test": "node test/spanish.mjs && node test/release.mjs && node test/secrets.mjs && node test/private.mjs && npm run build && node packages/core/test/run.mjs && node packages/service/test/run.mjs && node packages/app/test/run.mjs",
+    "dist:linux": "node scripts/package-linux.mjs --check && npm run build && node scripts/stage.mjs && node scripts/package-linux.mjs",
+    "test:linux": "node test/spanish.mjs && node test/release.mjs && node test/secrets.mjs && node test/private.mjs && npm run build && node packages/core/test/run.mjs && node packages/service/test/run.mjs",
     "scan:secrets": "node scripts/scan-secrets.mjs",
     "typecheck": "tsc -p packages/core --noEmit && tsc -p packages/client --noEmit && tsc -p packages/service --noEmit && tsc -p packages/cli --noEmit && npm run typecheck -w vault-app",
     "build": "node scripts/build-helper.mjs && tsc -p packages/core && tsc -p packages/client && tsc -p packages/service && tsc -p packages/cli && npm run build -w vault-app",
     "app": "node packages/app/scripts/start.mjs",
-    "dist": "npm run build && node scripts/stage.mjs && node scripts/package-console.mjs && node scripts/package-installer.mjs && node scripts/package-console.mjs --finish"
+    "dist": "npm run build && node scripts/stage.mjs && node scripts/package-console.mjs && node scripts/package-installer.mjs && node scripts/package-console.mjs --finish",
+    "store": "node scripts/package-store.mjs",
+    "site": "node scripts/package-site.mjs"
   },
   "devDependencies": {
     "@types/node": "24.19.0",

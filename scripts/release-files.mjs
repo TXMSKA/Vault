@@ -4,8 +4,10 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const INSTALLER = "Vault-Setup-x64.exe";
-/** The five files of a release: the installer and its two update files, and the console install (the zip and its script). The sums file is the sixth and cannot list itself. */
-export const RELEASE_FILES = [INSTALLER, `${INSTALLER}.blockmap`, "latest.yml", "vault-x64.zip", "install.ps1"];
+/** The two files built on Linux: the archive of the command line and the script that installs it. */
+export const LINUX_FILES = ["vault-linux-x64.tar.gz", "install.sh"];
+/** The seven files of a release: the installer and its two update files, the console install for Windows (the zip and its script) and the one for Linux. The sums file is the eighth and cannot list itself. */
+export const RELEASE_FILES = [INSTALLER, `${INSTALLER}.blockmap`, "latest.yml", "vault-x64.zip", "install.ps1", ...LINUX_FILES];
 export const SUMS_FILE = "SHA256SUMS.txt";
 
 /** The release files a folder lacks, and the files it holds that no release has (electron-builder's debug files, a leftover of an earlier build). The sums file is neither. */

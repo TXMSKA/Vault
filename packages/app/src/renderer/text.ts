@@ -52,3 +52,5 @@ export const initial = (title: string) => (Array.from(title.trim())[0] ?? "?").t
 export const codeGroups = (code: string) => code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
 /** A version as the menu hints it: the label without its build ("1.2.0 beta (build 3)" is "1.2.0 beta"). */
 export const withoutBuild = (label: string) => label.replace(/ \(build \d+\)$/, "");
+/** The day a passkey was made, as "21 dic 2026" or "21 Dec 2026"; a date that cannot be read is nothing. */
+export const dayOf = (iso: string, language: string) => { const day = new Date(iso); return Number.isNaN(day.getTime()) ? "" : day.toLocaleDateString(language === "es" ? "es" : "en-GB", { day: "numeric", month: "short", year: "numeric" }).replace(".", ""); };

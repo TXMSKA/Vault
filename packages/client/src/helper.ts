@@ -22,6 +22,9 @@ const calls = {
   "hello-verify": { request: { hwnd: handle, message: sentence }, response: { result: word } },
   "dpapi-protect": sealed, "dpapi-unprotect": sealed,
   "foreground-window": { request: {}, response: { hwnd: handle } },
+  // The console copies a value kept out of clipboard history and the cloud; the marker lets it clear only its own copy.
+  "clipboard-set": { request: { data: (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 20000, marker: matching(/^[0-9a-f]{32}$/, 32) }, response: { ok: done } },
+  "clipboard-clear": { request: { marker: matching(/^[0-9a-f]{32}$/, 32) }, response: { ok: done } },
   "protect-folder": { request: { path: location }, response: { ok: done } },
   "check-file": { request: { path: location }, response: { ok: done } },
   "user-path-add": { request: { path: location }, response: { changed: flag } },
@@ -32,7 +35,7 @@ type Typed = { [V in HelperVerb]: { request: Infer<(typeof calls)[V]["request"]>
 export type HelperRequest<V extends HelperVerb> = Typed[V]["request"];
 export type HelperResponse<V extends HelperVerb> = Typed[V]["response"];
 /** `timeout` is in milliseconds: 60 seconds, since a new unsigned helper build waits on the antivirus for up to half a minute on its first run, or 2 minutes for hello-verify, which waits for the person. `home` names the Vault install whose record gives the helper, as `connect` does; it defaults to the resolved one. */
-export type HelperOptions = { timeout?: number; home?: string };
+export type HelperOptions = { timeout?: number; home?: string; signal?: AbortSignal };
 const unavailable = () => new VaultClientError("unavailable");
 const absolute = /^(?:[A-Za-z]:[\\/]|\/)/;
 // Exactly the expected keys, each passing its check; anything else is refused.
@@ -57,7 +60,7 @@ function recorded(home?: string): string | undefined {
   return statSync(helper, { throwIfNoEntry: false })?.isFile() ? helper : undefined;
 }
 // VAULT_HELPER (tests), then the install record, then the build beside this checkout.
-function executable(home?: string): string {
+export function executable(home?: string): string {
   const named = process.env.VAULT_HELPER;
   if (named) { if (!absolute.test(named)) throw new VaultClientError("invalid"); return named; }
   return recorded(home) ?? fileURLToPath(new URL("../../helper/bin/vault-helper.exe", import.meta.url));
@@ -81,17 +84,19 @@ function accept<V extends HelperVerb>(verb: V, output: Buffer): HelperResponse<V
 /** Runs one helper verb and resolves with its validated answer; any failure, timeout or odd output rejects as `unavailable`. */
 export function runHelper<V extends HelperVerb>(verb: V, request: HelperRequest<V>, options: HelperOptions = {}): Promise<HelperResponse<V>> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) { reject(unavailable()); return; }
     let ready: ReturnType<typeof plan<V>>;
     try { ready = plan(verb, request, options); } catch (error) { reject(error); return; }
     const child = spawn(ready.executable, [verb], { shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
     const chunks: Buffer[] = []; let size = 0, settled = false;
     const finish = (answer: () => HelperResponse<V>) => {
-      if (settled) return; settled = true; clearTimeout(timer);
+      if (settled) return; settled = true; clearTimeout(timer); options.signal?.removeEventListener("abort", fail);
       try { resolve(answer()); } catch (error) { child.kill(); reject(error instanceof VaultClientError ? error : unavailable()); }
       finally { ready.input.fill(0); for (const chunk of chunks) chunk.fill(0); }
     };
     const fail = () => finish(() => { throw unavailable(); });
     const timer = setTimeout(fail, ready.timeout);
+    options.signal?.addEventListener("abort", fail, { once: true });
     child.stdout.on("data", (chunk: Buffer) => { if (settled) return; chunks.push(chunk); size += chunk.length; if (size > CAP) fail(); });
     child.on("error", fail); child.stdin.on("error", fail);
     child.on("close", code => finish(() => { if (code !== 0) throw unavailable(); return accept(verb, Buffer.concat(chunks)); }));

@@ -4,11 +4,12 @@ import type { FileHandle } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { CHUNK_BYTES, MAX_FILE_BYTES, MAX_ENTRIES, decrypt, decryptJson, encrypt, encryptJson, filename } from "vault-core";
+import { APPS_FIELD, CHUNK_BYTES, MAX_FILE_BYTES, MAX_ENTRIES, decrypt, decryptJson, encrypt, encryptJson, filename } from "vault-core";
 import type { Entry, Kind, Sealed } from "vault-core";
 import type { AppView, EntryRow, ImportChoice, ImportConflictDetail, ImportCount, ImportFormat, ImportLine, ImportMapping, ImportPreview, ImportResolution, ImportResult, ImportSide, ImportSource, ImportUnmapped } from "../../client/src/types.ts";
 import { FILE_CAP } from "../../client/src/files.ts";
 import { ServiceError, text } from "./errors.ts";
+import { unshared } from "./import-model.ts";
 import type { Attached, Parsed } from "./import-model.ts";
 import { formats, parseText, parseZip } from "./imports.ts";
 import type { Outcome } from "./imports.ts";
@@ -30,7 +31,7 @@ function identity(entry: Entry): string | undefined {
 /** Everything an entry holds except its id and dates, for telling an entry already in Vault from one that differs; a favourite and a hidden field count too. */
 function canon(entry: Entry, files: { name: string; size: number }[]): string {
   const sorted = <T>(list: T[]) => list.map(item => JSON.stringify(item)).sort();
-  return JSON.stringify([entry.kind, entry.title, entry.note, entry.totp, entry.favorite, sorted(entry.fields.map(item => [item.id, item.name, item.value, item.secret])), sorted(files.map(item => [item.name, item.size]))]);
+  return JSON.stringify([entry.kind, entry.title, entry.note, entry.totp, entry.favorite, sorted(entry.fields.filter(item => item.id !== APPS_FIELD).map(item => [item.id, item.name, item.value, item.secret])), sorted(files.map(item => [item.name, item.size]))]);
 }
 const filesOf = (entry: Entry) => entry.files.map(file => ({ name: file.name, size: file.size }));
 const blobsOf = (parsed: Parsed, entry: Entry) => (parsed.blobs.get(entry.id) ?? []).map(blob => ({ name: filename(blob.name), size: blob.size }));
@@ -72,7 +73,7 @@ const shown = (value: string) => value.length > SHOWN ? `${value.slice(0, SHOWN)
 function sides(existing: Entry, incoming: Entry, files: { existing: string[]; incoming: string[] }, reveal: boolean): ImportConflictDetail {
   const lines = new Map<string, { name: string; secret: boolean; a: string; b: string }>();
   const add = (id: string, name: string, secret: boolean, a: string, b: string) => { const line = lines.get(id); if (line) { line.a ||= a; line.b ||= b; line.secret ||= secret; } else lines.set(id, { name, secret, a, b }); };
-  for (const item of existing.fields) add(item.id, item.name, item.secret, item.value, "");
+  for (const item of existing.fields.filter(item => item.id !== APPS_FIELD)) add(item.id, item.name, item.secret, item.value, "");
   for (const item of incoming.fields) { const line = lines.get(item.id); if (line) { line.b = item.value; line.secret ||= item.secret; if (!line.name) line.name = item.name; } else lines.set(item.id, { name: item.name, secret: item.secret, a: "", b: item.value }); }
   lines.set("note", { name: "", secret: true, a: existing.note, b: incoming.note }); lines.set("totp", { name: "", secret: true, a: existing.totp, b: incoming.totp });
   const side = (entry: Entry, pick: "a" | "b", names: string[]): ImportSide => ({
@@ -200,7 +201,7 @@ export class ImportFlow {
     for (const entry of parsed.entries) validateEntry(entry);
     if (rows.length + sorted.fresh.length > this.limits.entries) throw new ServiceError("limited", 429);
     const now = new Date(this.vault.now()).toISOString();
-    await this.vault.store.staged(async store => { for (const at of sorted.fresh) { const entry = { ...parsed.entries[at], updatedAt: now }; this.vault.check(ticket); await store.save(entry.id, await encryptJson(key, entry, `entry:${entry.id}`), 0, []); } });
+    await this.vault.store.staged(async store => { for (const at of sorted.fresh) { const entry = { ...unshared(structuredClone(parsed.entries[at])), updatedAt: now }; this.vault.check(ticket); await store.save(entry.id, await encryptJson(key, entry, `entry:${entry.id}`), 0, []); } });
     this.vault.check(ticket); return { imported: sorted.fresh.length, duplicates: sorted.same + sorted.conflicts.length, skipped: parsed.unmapped.length + refused };
   }
   cancel(sessionId: unknown) { this.drop(text(sessionId, 64)); return { ok: true as const }; }
@@ -256,11 +257,11 @@ export class ImportFlow {
         };
         const now = new Date(this.vault.now()).toISOString(), writes: { entry: Entry; version: number }[] = [];
         try {
-          for (const at of adds) { const entry = structuredClone(parsed.entries[at]); entry.files = await attach(entry); entry.updatedAt = now; writes.push({ entry, version: 0 }); }
+          for (const at of adds) { const entry = unshared(structuredClone(parsed.entries[at])); entry.files = await attach(entry); entry.updatedAt = now; writes.push({ entry, version: 0 }); }
           for (const { existing, at } of swaps) {
-            const entry = structuredClone(parsed.entries[at]), added = await attach(entry);
+            const entry = unshared(structuredClone(parsed.entries[at])), added = await attach(entry), sharing = existing.entry.kind === "login" && entry.kind === "login" ? existing.entry.fields.filter(item => item.id === APPS_FIELD) : [];
             if (existing.entry.files.length + added.length > 50) { result.unmapped.push(...added.map((item): ImportUnmapped => ({ name: `${entry.title}: ${item.name}`.slice(0, 200), reason: "limits" }))); added.length = 0; }
-            writes.push({ entry: { ...entry, id: existing.entry.id, recovery: existing.entry.recovery, ...existing.entry.icon ? { icon: existing.entry.icon } : {}, files: [...existing.entry.files, ...added], updatedAt: now }, version: existing.version });
+            writes.push({ entry: { ...entry, fields: [...entry.fields, ...sharing], id: existing.entry.id, recovery: existing.entry.recovery, ...existing.entry.icon ? { icon: existing.entry.icon } : {}, files: [...existing.entry.files, ...added], updatedAt: now }, version: existing.version });
           }
           for (const write of writes) validateEntry(write.entry);
           for (const write of writes) {

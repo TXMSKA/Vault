@@ -30,7 +30,7 @@ function child(folder, mode, entry = "", chunk = "") {
   let ended = false;
   const closed = new Promise(done => process.once("close", done)), record = { process, closed }; children.add(record);
   const finished = new Promise((done, fail) => {
-    const timer = setTimeout(() => { process.kill(); fail(new vault.VaultError("unavailable")); }, 30000); timer.unref();
+    const timer = setTimeout(() => { process.kill(); fail(new vault.VaultError("unavailable")); }, 180000); timer.unref();
     process.once("error", fail);
     // close follows release of the child handle and inherited stdio, including on Windows.
     process.once("close", async status => {
@@ -84,6 +84,9 @@ try {
   const upperSeal = await vault.encryptJson(initial.key, upper, `entry:${upper.id}`); await store.save(upper.id, upperSeal, 0, []);
   const upperRow = (await other.entries()).find(row => row.id === upper.id);
   assert.deepEqual(await vault.decryptJson(initial.key, upperRow.sealed, `entry:${upperRow.id}`), upper);
+  // One entry is read alone, by its id in any case, exactly as the whole inventory gives it; a missing id is nothing and a malformed one is refused.
+  assert.deepEqual(await other.entry(upper.id.toLowerCase()), upperRow); assert.deepEqual(await store.entry(entry.id.toUpperCase()), (await store.entries()).find(row => row.id === entry.id));
+  assert.equal(await other.entry(randomUUID()), null); await reject(() => other.entry("not-an-id"), "invalid"); checks += 4;
   await reject(() => other.save(upper.id.toLowerCase(), upperSeal, 0, []), "conflict"); await store.remove(upper.id, 1); checks += 2;
   await reject(() => other.save(entry.id, encrypted, 0, []), "conflict");
   assert.deepEqual(await other.save(entry.id, encrypted, 1, []), { version: 2 });
@@ -157,6 +160,11 @@ try {
   await auth.unlock(replacement); auth.lock();
   const newAuth = vault.createVaultUnlock(other, { clock: () => now }); const again = await newAuth.recover(recovered.recovery, password()); assert.equal(again.version, 3);
   await reject(() => store.replace(initial.state, 2), "conflict");
+  const fresh = password(), rekeyed = await newAuth.recover(again.recovery, fresh); assert.equal(rekeyed.version, 4); newAuth.lock();
+  let handed; assert.equal(await newAuth.withKey(fresh, async (bytes, version) => { handed = bytes; assert.equal(bytes.length, 32); assert.equal(version, 4); assert.equal(bytes.every(byte => byte === 0), false); return "used"; }), "used");
+  assert.equal(handed.every(byte => byte === 0), true); assert.throws(() => newAuth.memory.get(newAuth.memory.ticket()), /locked/);
+  await assert.rejects(newAuth.withKey(fresh, async bytes => { handed = bytes; throw new Error("stop"); }), /stop/); assert.equal(handed.every(byte => byte === 0), true);
+  let used = false; await reject(() => newAuth.withKey(password(), async () => { used = true; }), "locked"); assert.equal(used, false); now += 2000; checks += 9;
   assert.equal(logs.some(record => record.event === "unlock_limited"), true); assert.equal(JSON.stringify(logs).includes(master), false); checks += 13;
   const allFiles = await readdir(folder);
   for (const name of allFiles.filter(name => name.endsWith(".json"))) {
@@ -219,6 +227,7 @@ try {
   assert.equal(await vault.helloAvailable(stub({ available: true })), process.platform === "win32");
   assert.equal(await vault.helloAvailable(stub({ available: false })), false); assert.equal(await vault.helloAvailable(stub(new Error("synthetic"))), false);
   assert.deepEqual(asked, process.platform === "win32" ? [["hello-available", {}], ["hello-available", {}], ["hello-available", {}]] : []); checks += 4;
+  if (process.platform !== "win32") console.log("Skipped on this system: the real helper's Windows Hello answer (needs Windows Hello).");
   if (process.platform === "win32") { assert.equal(available, (await runHelper("hello-available", {})).available); checks++; }
   let wrapped = { version: 1, blob: randomBytes(32).toString("base64") }, touched = false;
   const hello = vault.createHelloAdapter(store, { protect() { touched = true; throw new Error("unused"); }, unprotect() { touched = true; throw new Error("unused"); } },

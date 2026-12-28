@@ -48,7 +48,7 @@ try {
       remove: async ids => { removed.push(...ids); for (const id of ids) chunks.delete(id); return { ok: true }; },
     } };
     const entries = createEntries({ service: () => client, clipboard: { copy: async () => {} }, openUrl: async () => {} });
-    const document = newEntry("doc"), input = { id: document.id, kind: "doc", title: "Synthetic document", favorite: false, fields: [] };
+    const document = newEntry("doc"), input = { id: document.id, kind: "note", title: "Synthetic document", favorite: false, fields: [] };
     await writeFile(source, bytes);
     const attached = await entries.attach(source); check.equal(attached.ok, true); check.deepEqual([attached.file.name, attached.file.size, attached.file.type], ["synthetic.keystore", bytes.length, "application/octet-stream"]);
     check.deepEqual(Object.keys(attached.file).sort(), ["id", "name", "size", "type"]);
@@ -80,7 +80,7 @@ try {
     check.deepEqual(await entries.save({ ...input, files: [failed.file.id] }, 6), { ok: false, code: "not_found" });
     const partial = await entries.attach(source); failPut = puts.length + 2;
     check.deepEqual(await entries.save({ ...input, files: [partial.file.id] }, 6), { ok: false, code: "unavailable" }); failPut = 0; check.equal(removed.length, 129);
-    const pending = await entries.attach(source); check.deepEqual(await entries.save({ ...input, kind: "note", files: [pending.file.id] }, 0), { ok: false, code: "invalid" });
+    const pending = await entries.attach(source); check.deepEqual(await entries.save({ ...input, id: crypto.randomUUID(), kind: "env", title: "Synthetic project", files: [pending.file.id] }, 0), { ok: true, version: 1 });
     check.deepEqual(await entries.save({ ...input, files: [pending.file.id] }, 6), { ok: false, code: "not_found" });
     const allocate = Buffer.alloc; let heldBytes;
     Buffer.alloc = (...args) => { const value = allocate(...args); if (args[0] === bytes.length + 1) heldBytes = value; return value; };
@@ -92,7 +92,7 @@ try {
     const large = join(scratch, "large.txt"), handle = await open(large, "w"); try { await handle.truncate(MAX_FILE_BYTES + 1); } finally { await handle.close(); } check.deepEqual(await entries.attach(large), { ok: false, code: "too_large" });
     await writeFile(source, "x"); for (let i = 0; i < 50; i++) check.equal((await entries.attach(source)).ok, true);
     check.deepEqual(await entries.attach(source), { ok: false, code: "limited" }); entries.discard(); check.equal((await entries.attach(source)).ok, true); entries.forget(); bytes.fill(0);
-    check.deepEqual([en.dropFile, es.dropFile, en.downloadFile("x"), es.removeFile("x"), en.fileTooLarge, es.fileTooLarge], ["Drop a file here or choose one", "Soltar un archivo aquí o elegir uno", "Save x", "Quitar x", "The file is larger than 20 MB", "El archivo supera los 20 MB"]);
+    check.deepEqual([en.downloadFile("x"), es.removeFile("x"), en.fileTooLarge, es.fileTooLarge], ["Save x", "Quitar x", "The file is larger than 20 MB", "El archivo supera los 20 MB"]);
   }
   // ---- what the window may see: no secret value in a row or an open entry ---------------------------------------------------------------------
   {
@@ -100,13 +100,21 @@ try {
     clean(view, "view"); clean(row, "row");
     check.deepEqual(view.fields.map(field => [field.id, field.secret, field.filled, field.value]), [["username", false, true, "alex.rivera"], ["password", true, true, null], ["website", false, true, "https://northwind.example/login"]]);
     check.deepEqual([view.note, view.totp, view.files, view.version], [{ filled: true }, true, [], 3]);
-    check.deepEqual(row, { id: entry.id, kind: "login", title: "Northwind Mail", favorite: false, version: 3, updatedAt: "2026-10-09T12:00:00.000Z", detail: "alex.rivera", count: 0, search: "northwind mail\nalex.rivera\nhttps://northwind.example/login", icon: null });
+    check.deepEqual([view.kind, view.main, view.apps], ["key", "password", []]);
+    check.deepEqual(row, { id: entry.id, kind: "key", title: "Northwind Mail", favorite: false, version: 3, updatedAt: "2026-10-09T12:00:00.000Z", detail: "alex.rivera", count: 0, search: "northwind mail\nalex.rivera\nhttps://northwind.example/login", icon: null, passkey: false });
+    // A login with passkeys: the window gets each one's site, account and day, never a key; a save that keeps only some drops the rest, and one that says nothing keeps them all.
+    const keyed = { ...entry, passkeys: [1, 2].map(n => ({ credentialId: `cred-${n}`, rpId: "northwind.example", rpName: "Northwind", userId: `u${n}`, userName: `alex${n}`, displayName: "Alex", signCount: 0, created: "2026-12-21T10:00:00.000Z" })) };
+    check.deepEqual(viewOf(keyed, 1).passkeys, [{ id: "cred-1", site: "northwind.example", user: "alex1", created: "2026-12-21T10:00:00.000Z" }, { id: "cred-2", site: "northwind.example", user: "alex2", created: "2026-12-21T10:00:00.000Z" }]);
+    check.equal(summarize(keyed, 1).passkey, true); check.equal(JSON.stringify(viewOf(keyed, 1)).includes("privateKey"), false);
+    const keptInput = { id: entry.id, kind: "key", title: "Northwind Mail", favorite: false, fields: [] };
+    check.deepEqual(merge(keyed, { ...keptInput, passkeys: ["cred-2"] }, "2026-12-21T11:00:00.000Z").passkeys.map(item => item.credentialId), ["cred-2"]);
+    check.equal(Object.hasOwn(merge(keyed, keptInput, "2026-12-21T11:00:00.000Z"), "passkeys"), false);
     const worn = { ...entry, icon: "glyph:mail:#83aee6" }; check.deepEqual([view.icon, viewOf(worn, 1).icon, summarize(worn, 1).icon], [null, worn.icon, worn.icon]);
     // A field is secret as its own flag says, whatever its name; an empty secret field says it holds nothing.
     const odd = newEntry("custom"); odd.title = "Gate"; odd.fields = [{ id: "a", name: "Code", secret: false, value: "public-1234" }, { id: "b", name: "Pin", secret: true, value: "hidden-5678" }, { id: "c", name: "Empty", secret: true, value: "" }];
     const shown = viewOf(odd, 1);
     check.deepEqual(shown.fields.map(field => [field.value, field.filled]), [["public-1234", true], [null, true], [null, false]]); check.equal(JSON.stringify([shown, summarize(odd, 1)]).includes("hidden-5678"), false); check.equal(summarize(odd, 1).search.includes("public-1234"), true);
-    check.deepEqual([summarize(odd, 1).count, detailOf(odd)], [3, ""]);
+    check.deepEqual([summarize(odd, 1).count, detailOf(odd), shown.kind, shown.main], [0, "", "note", "key"]);
     // An environment value under 8 characters is flagged for the window, as a boolean and nothing else; no other kind and no empty value is.
     const shorts = newEntry("env"); shorts.title = "sprout"; shorts.fields = [{ id: "DATABASE_URL", name: "DATABASE_URL", secret: true, value: "postgres://x" }, { id: "PORT", name: "PORT", secret: true, value: "80" }, { id: "DEBUG", name: "DEBUG", secret: true, value: "1234567" }, { id: "EDGE", name: "EDGE", secret: true, value: "12345678" }, { id: "EMPTY", name: "EMPTY", secret: true, value: "" }];
     check.deepEqual(viewOf(shorts, 1).fields.map(field => [field.id, field.short]), [["DATABASE_URL", false], ["PORT", true], ["DEBUG", true], ["EDGE", false], ["EMPTY", false]]);
@@ -129,9 +137,9 @@ try {
   // ---- what a save keeps: a secret the window never held, the note, the key, the files and the recovery codes ---------------------------------------
   {
     const old = login(); old.files = [{ id: newEntry("doc").id, name: "a.txt", type: "text/plain", size: 1, chunks: ["c1"] }]; old.fields.push({ id: "bank", name: "Bank", secret: false, value: "Riverbank" });
-    const input = { id: old.id, kind: "login", title: "Northwind Mail 2", favorite: true, fields: [{ id: "username", name: "Username", secret: false, value: "new.name" }, { id: "password", name: "Password", secret: true }, { id: "website", name: "Website", secret: false, value: "" }] };
+    const input = { id: old.id, kind: "key", title: "Northwind Mail 2", favorite: true, fields: [{ id: "username", name: "Username", secret: false, value: "new.name" }, { id: "password", name: "Password", secret: true }, { id: "website", name: "Website", secret: false, value: "" }] };
     const next = merge(old, input, "2026-10-10T00:00:00.000Z");
-    check.deepEqual(next.fields.map(field => [field.id, field.value]), [["username", "new.name"], ["password", canary], ["website", ""], ["bank", "Riverbank"]]);
+    check.deepEqual(next.fields.map(field => [field.id, field.value]), [["username", "new.name"], ["password", canary], ["website", ""]]);
     check.deepEqual([next.title, next.favorite, next.note, next.totp, next.updatedAt, next.recovery, next.files], ["Northwind Mail 2", true, note, secret32, "2026-10-10T00:00:00.000Z", old.recovery, old.files]);
     check.notEqual(next.recovery, old.recovery); check.notEqual(next.files[0].chunks, old.files[0].chunks);
     // An icon the window does not mention stays; one it sends replaces it, and an empty one is passed on for the service to take it away.
@@ -139,10 +147,11 @@ try {
     // A value sent replaces the one kept, and the note and key follow when they are sent.
     const replaced = merge(old, { ...input, fields: [{ id: "password", name: "Password", secret: true, value: "new-value" }], note: "", totp: "" }, "2026-10-10T00:00:00.000Z");
     check.deepEqual([replaced.fields.find(field => field.id === "password").value, replaced.note, replaced.totp], ["new-value", "", ""]);
-    // A custom or environment entry has exactly the fields it was sent; the others also keep what was not mentioned.
+    // Every entry has exactly the fields it was sent: one left out is gone, and one sent is kept.
+    check.deepEqual(merge(old, { ...input, fields: [...input.fields, { id: "bank", name: "Bank", secret: false }] }, "2026-10-10T00:00:00.000Z").fields.map(field => [field.id, field.value]), [["username", "new.name"], ["password", canary], ["website", ""], ["bank", "Riverbank"]]);
     const custom = newEntry("custom"); custom.fields = [{ id: "one", name: "One", secret: true, value: "v1" }, { id: "two", name: "Two", secret: false, value: "v2" }];
-    check.deepEqual(merge(custom, { id: custom.id, kind: "custom", title: "T", favorite: false, fields: [{ id: "two", name: "Two", secret: false, value: "v2b" }] }, "2026-10-10T00:00:00.000Z").fields, [{ id: "two", name: "Two", secret: false, value: "v2b" }]);
-    check.deepEqual(merge(undefined, { id: custom.id, kind: "custom", title: "T", favorite: false, fields: [{ id: "x", name: "X", secret: true }] }, "2026-10-10T00:00:00.000Z"), { id: custom.id, kind: "custom", title: "T", favorite: false, fields: [{ id: "x", name: "X", secret: true, value: "" }], note: "", totp: "", recovery: [], files: [], updatedAt: "2026-10-10T00:00:00.000Z" });
+    check.deepEqual(merge(custom, { id: custom.id, kind: "note", title: "T", favorite: false, fields: [{ id: "two", name: "Two", secret: false, value: "v2b" }] }, "2026-10-10T00:00:00.000Z").fields, [{ id: "two", name: "Two", secret: false, value: "v2b" }]);
+    check.deepEqual(merge(undefined, { id: custom.id, kind: "note", title: "T", favorite: false, fields: [{ id: "x", name: "X", secret: true }] }, "2026-10-10T00:00:00.000Z"), { id: custom.id, kind: "note", title: "T", favorite: false, fields: [{ id: "x", name: "X", secret: true, value: "" }], note: "", totp: "", recovery: [], files: [], updatedAt: "2026-10-10T00:00:00.000Z" });
   }
 
   // ---- one-time codes: RFC 4226 and RFC 6238, and the keys people store -------------------------------------------------------------------------
@@ -249,13 +258,13 @@ try {
 
   // ---- the controller: lists and views without secrets, reveal and copy fetch again, saves use the version --------------------------------------------
   {
-    const rows = new Map(), seen = { calls: [] }, shut = []; let locked = false, now = Date.parse("2026-10-09T12:00:00.000Z");
+    const rows = new Map(), deleted = new Map(), seen = { calls: [], quiet: [] }, shut = []; let locked = false, now = Date.parse("2026-10-09T12:00:00.000Z");
     const gate = () => { if (locked) throw { code: "locked" }; };
     const client = { entries: {
       list: async () => { gate(); seen.calls.push("list"); return [...rows.values()].map(row => structuredClone(row)); },
-      get: async id => { gate(); seen.calls.push("get"); const row = rows.get(id); if (!row) throw { code: "not_found" }; return structuredClone(row); },
-      save: async (entry, expected) => { gate(); seen.calls.push("save"); const row = rows.get(entry.id); if ((row?.version ?? 0) !== expected) throw { code: "conflict" }; rows.set(entry.id, { entry: structuredClone(entry), version: expected + 1 }); return { version: expected + 1 }; },
-      remove: async (id, expected) => { gate(); seen.calls.push("remove"); const row = rows.get(id); if (!row) throw { code: "not_found" }; if (row.version !== expected) throw { code: "conflict" }; rows.delete(id); return { ok: true }; },
+      get: async (id, options) => { gate(); seen.calls.push("get"); seen.quiet.push(options?.quiet === true); const row = rows.get(id); if (!row) throw { code: "not_found" }; return structuredClone(row); },
+      save: async (entry, expected) => { gate(); seen.calls.push("save"); const row = rows.get(entry.id); if ((row?.version ?? 0) !== expected) throw { code: "conflict" }; const version = (row?.version ?? deleted.get(entry.id) ?? 0) + 1; rows.set(entry.id, { entry: structuredClone(entry), version }); return { version }; },
+      remove: async (id, expected) => { gate(); seen.calls.push("remove"); const row = rows.get(id); if (!row) throw { code: "not_found" }; if (row.version !== expected) throw { code: "conflict" }; deleted.set(id, expected); rows.delete(id); return { ok: true }; },
     } };
     const board = { text: "", clears: 0 }, opened = [];
     const clipboard = createClipboard({ readText: async () => board.text, writeText: async text => { board.text = text; }, clear() { board.clears++; board.text = ""; } }, { ms: 10 });
@@ -283,6 +292,8 @@ try {
     // The code is made here from the stored key; only the code and its seconds come out.
     now = 59000; const code = await entries.code(one.id);
     check.deepEqual(code, { ok: true, code: totp(Buffer.from("12345678901234567890"), 59000).code, remaining: 1 }); clean(code, "code"); check.equal(code.code, "287082");
+    // Only the code tick reads quietly (it is not the person's activity); copying a code still counts.
+    seen.quiet.length = 0; await entries.code(one.id); check.deepEqual(seen.quiet, [true]); seen.quiet.length = 0; await entries.copyCode(one.id); check.deepEqual(seen.quiet, [false]); seen.quiet.length = 0; await entries.copy(one.id, "f:password"); await entries.reveal(one.id, "f:password"); check.deepEqual(seen.quiet.every(quiet => quiet === false), true);
     check.deepEqual(await entries.copyCode(one.id), { ok: true }); check.equal(board.text, "287082");
     check.deepEqual(await entries.code(two.id), { ok: false, code: "not_found" }); check.deepEqual(await entries.copyCode(two.id), { ok: false, code: "not_found" });
     const badKey = login(); badKey.totp = "this is not base32!"; rows.set(badKey.id, { entry: badKey, version: 1 }); check.deepEqual(await entries.code(badKey.id), { ok: false, code: "invalid_code_key" }); rows.delete(badKey.id);
@@ -294,14 +305,14 @@ try {
     // A failure to read the entry says what happened (gone, locked, too many calls), never "invalid", which is kept for an address that is not a web address.
     check.deepEqual(await entries.openSite(randomUUID()), { ok: false, code: "not_found" });
     // A favourite changes that and nothing else.
-    check.deepEqual(await entries.favorite(one.id, true), { ok: true, version: 5 }); check.deepEqual([rows.get(one.id).entry.favorite, rows.get(one.id).entry.updatedAt, rows.get(one.id).entry.fields[1].value], [true, "2026-10-09T10:00:00.000Z", canary]);
-    check.deepEqual(await entries.favorite(one.id, true), { ok: true, version: 5 });
+    check.deepEqual(await entries.favorite(one.id, true), { ok: true, wrote: true, from: 4, version: 5 }); check.deepEqual([rows.get(one.id).entry.favorite, rows.get(one.id).entry.updatedAt, rows.get(one.id).entry.fields[1].value], [true, "2026-10-09T10:00:00.000Z", canary]);
+    check.deepEqual(await entries.favorite(one.id, true), { ok: true, wrote: false, from: 5, version: 5 });
 
     // Saving: a new entry, then changes against the version that was seen.
     const created = { id: "5c1f0e3a-8a39-4b6d-9d57-3a1f2d6b7c10", kind: "note", title: "Home Wi-Fi", favorite: false, fields: [], note: "network and key" };
     check.deepEqual(await entries.save(created, 0), { ok: true, version: 1 }); check.equal(rows.get(created.id).entry.note, "network and key"); check.equal(rows.get(created.id).entry.updatedAt, "2026-10-09T12:00:00.000Z");
     check.deepEqual(await entries.save(created, 0), { ok: false, code: "conflict" });
-    const edit = { id: one.id, kind: "login", title: "Northwind Mail", favorite: true, fields: [{ id: "username", name: "Username", secret: false, value: "alex.r" }, { id: "password", name: "Password", secret: true }, { id: "website", name: "Website", secret: false, value: "https://northwind.example" }] };
+    const edit = { id: one.id, kind: "key", title: "Northwind Mail", favorite: true, fields: [{ id: "username", name: "Username", secret: false, value: "alex.r" }, { id: "password", name: "Password", secret: true }, { id: "website", name: "Website", secret: false, value: "https://northwind.example" }] };
     check.deepEqual(await entries.save(edit, 4), { ok: false, code: "conflict" }); check.equal(rows.get(one.id).entry.fields[0].value, "alex.rivera");
     check.deepEqual(await entries.save({ ...edit, kind: "card" }, 5), { ok: false, code: "invalid" });
     check.deepEqual(await entries.save(edit, 5), { ok: true, version: 6 }); const saved = rows.get(one.id).entry;
@@ -317,9 +328,9 @@ try {
     check.deepEqual(await entries.remove(one.id, 5), { ok: false, code: "conflict" }); check.equal(rows.has(one.id), true);
     check.deepEqual(await entries.remove(one.id, 6), { ok: true, undo: true }); check.equal(rows.has(one.id), false);
     check.deepEqual(await entries.undo(two.id), { ok: false, code: "not_found" });
-    check.deepEqual(await entries.undo(one.id), { ok: true }); check.deepEqual([rows.get(one.id).entry.fields[1].value, rows.get(one.id).entry.totp, rows.get(one.id).version], [canary, secret32, 1]);
+    check.deepEqual(await entries.undo(one.id), { ok: true }); check.deepEqual([rows.get(one.id).entry.fields[1].value, rows.get(one.id).entry.totp, rows.get(one.id).version], [canary, secret32, 7]);
     check.deepEqual(await entries.undo(one.id), { ok: false, code: "not_found" });
-    check.deepEqual(await entries.remove(one.id, 1), { ok: true, undo: true }); await wait(160); check.deepEqual(await entries.undo(one.id), { ok: false, code: "not_found" });
+    check.deepEqual(await entries.remove(one.id, 7), { ok: true, undo: true }); await wait(160); check.deepEqual(await entries.undo(one.id), { ok: false, code: "not_found" });
     rows.set(one.id, { entry: one, version: 1 });
     check.deepEqual(await entries.remove(one.id, 1), { ok: true, undo: true }); entries.forget(); check.deepEqual(await entries.undo(one.id), { ok: false, code: "not_found" });
     const withFiles = newEntry("doc"); withFiles.title = "Lease"; withFiles.files = [{ id: newEntry("doc").id, name: "lease.pdf", type: "application/pdf", size: 9, chunks: ["c1"] }]; rows.set(withFiles.id, { entry: withFiles, version: 2 });
@@ -335,7 +346,7 @@ try {
 
   // ---- the bridge accepts exactly what the entries calls take ---------------------------------------------------------------------------------------
   {
-    const id = "0f8fad5b-d9cb-469f-a165-70867728950e", entry = { id, kind: "login", title: "Northwind Mail", favorite: false, fields: [{ id: "username", name: "Username", secret: false, value: "alex" }, { id: "password", name: "", secret: true }], note: "n", totp: "t" };
+    const id = "0f8fad5b-d9cb-469f-a165-70867728950e", entry = { id, kind: "key", title: "Northwind Mail", favorite: false, fields: [{ id: "username", name: "Username", secret: false, value: "alex" }, { id: "password", name: "", secret: true }], note: "n", totp: "t" };
     check.equal(accepts("entries", undefined), true); check.equal(accepts("entries", {}), false);
     for (const call of ["entryOpen", "entryCode", "entryCopyCode", "entryOpenSite", "entryUndo"]) { check.equal(accepts(call, { id }), true); check.equal(accepts(call, { id: "x" }), false); check.equal(accepts(call, { id, extra: 1 }), false); check.equal(accepts(call, {}), false); }
     for (const call of ["entryReveal", "entryCopy"]) {
@@ -366,7 +377,7 @@ try {
     check.equal(accepts("importCommit", { session, rest: "keep", items: { 0: "both", 12: "replace" } }), true); check.equal(accepts("importCommit", { session, rest: "keep", items: {} }), true);
     for (const bad of [{ session, rest: "nope", items: {} }, { session, rest: "keep", items: { 0: "nope" } }, { session, rest: "keep", items: { x: "keep" } }, { session, rest: "keep", items: [] }, { session, rest: "keep", items: Object.fromEntries(Array.from({ length: 10001 }, (_, n) => [n, "keep"])) }, { session, rest: "keep" }]) check.equal(accepts("importCommit", bad), false);
     check.equal(accepts("importCancel", { session }), true); check.equal(accepts("importCancel", { session: "x" }), false);
-    check.equal(Object.keys(SHAPES).length, 72);
+    check.equal(Object.keys(SHAPES).length, 119); check.equal(accepts("passkeyApprove", { id: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", choice: "new", password: "x" }), true); check.equal(accepts("passkeyApproveWithHello", { id: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", choice: "" }), false); check.equal(accepts("entryPaste", undefined), true); check.equal(accepts("entryPaste", {}), false);
   }
 
   // ---- the settings the window offers are the ones the service takes ------------------------------------------------------------------------------------
@@ -420,14 +431,16 @@ try {
   // ---- the list: what a search and a filter show, and what the menu counts --------------------------------------------------------------------------------
   {
     const row = (title, kind, extra = {}) => ({ id: title, kind, title, favorite: false, version: 1, updatedAt: "", detail: "", count: 0, search: title.toLowerCase(), ...extra });
-    const list = [row("Northwind Mail", "login", { favorite: true, search: "northwind mail\nalex.rivera@northwind.example" }), row("Northside Gym", "login", { search: "northside gym\nalex.rivera" }), row("Atlas Card", "card"), row("Home Wi-Fi", "note", { favorite: true }), row("Sprout", "env")];
-    // Favourites are pinned at the top; each group keeps the order received.
+    const list = [row("Northwind Mail", "key", { favorite: true, search: "northwind mail\nalex.rivera@northwind.example" }), row("Northside Gym", "key", { search: "northside gym\nalex.rivera" }), row("Atlas Card", "card"), row("Home Wi-Fi", "note", { favorite: true }), row("Sprout", "env")];
+    // Pinned entries are at the top; each group keeps the order received.
     check.deepEqual(visible(list, "all", "").map(entry => entry.title), ["Northwind Mail", "Home Wi-Fi", "Northside Gym", "Atlas Card", "Sprout"]);
-    check.deepEqual(visible(list, "favourites", "").map(entry => entry.title), ["Northwind Mail", "Home Wi-Fi"]); check.deepEqual(visible(list, "card", "").map(entry => entry.title), ["Atlas Card"]); check.deepEqual(visible(list, "doc", ""), []);
+    check.deepEqual(visible(list, "pinned", "").map(entry => entry.title), ["Northwind Mail", "Home Wi-Fi"]); check.deepEqual(visible(list, "card", "").map(entry => entry.title), ["Atlas Card"]); check.deepEqual(visible(list, "key", "").map(entry => entry.title), ["Northwind Mail", "Northside Gym"]);
+    // A filter of an older version (a stored kind) is everything.
+    for (const old of ["login", "doc", "custom", "apikey", "", "nonsense"]) check.deepEqual(visible(list, old, "").map(entry => entry.title), ["Northwind Mail", "Home Wi-Fi", "Northside Gym", "Atlas Card", "Sprout"], old);
     // A search looks through every entry, whatever the filter, over names, usernames and websites, word by word.
     check.deepEqual(visible(list, "card", "north").map(entry => entry.title), ["Northwind Mail", "Northside Gym"]); check.deepEqual(visible(list, "all", "  NORTH  alex.rivera@ ").map(entry => entry.title), ["Northwind Mail"]); check.deepEqual(visible(list, "all", "zzz"), []);
     check.deepEqual(visible(list, "env", "   ").map(entry => entry.title), ["Sprout"]);
-    const number = entryCounts(list); check.deepEqual(number, { all: 5, favourites: 2, login: 2, card: 1, doc: 0, note: 1, key: 0, apikey: 0, env: 1, custom: 0 }); check.deepEqual(Object.keys(number), [...FILTERS]);
+    const number = entryCounts(list); check.deepEqual(number, { all: 5, pinned: 2, key: 2, passkey: 0, card: 1, note: 1, env: 1, ssh: 0, signing: 0 }); check.deepEqual(visible(list.map(entry => ({ ...entry, passkey: entry.title === "Home Wi-Fi" })), "passkey", "").map(entry => entry.title), ["Home Wi-Fi"]); check.deepEqual(Object.keys(number), [...FILTERS]);
     check.deepEqual([initial("northwind"), initial("  élan"), initial(""), initial("😀 smile"), initial("ß")], ["N", "É", "?", "😀", "SS"]);
   }
 

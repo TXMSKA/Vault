@@ -12,7 +12,7 @@ import { isPromptId, isReason } from "./prompts.ts";
 const counts = (fields: unknown): Record<string, string> => Object.fromEntries(Object.entries(fields && typeof fields === "object" ? fields : {}).filter(([key, value]) => ["entries", "held", "limit"].includes(key) && typeof value === "string" && /^\d{1,7}$/.test(value))) as Record<string, string>;
 import { installedApp } from "./app.ts";
 import { recoveryKit } from "./kit.ts";
-import type { ApiKey, ApiKeyUsage, ApiKeyValue, AppView, Backup, Client, ConnectOptions, CosmicPasswordStatus, CosmicPasswordValue, EntryRow, EnvImportCount, ImportCount, InstallRecord, LoginSummary, Prompt, PromptState, PromptTicket, RunProgress, RunSummary, ServiceRecord, Settings, Status, SyncStatus, SyncConflict, TokenStore } from "./types.ts";
+import type { ApiKey, ApiKeyUsage, ApiKeyValue, AppView, Backup, Client, ConnectOptions, CosmicPasswordStatus, CosmicPasswordValue, EntryRow, EnvImportCount, ImportCount, InstallRecord, LoginSummary, PickOptions, Prompt, PromptState, PromptTicket, PromptWait, RunProgress, RunSummary, ServiceRecord, Settings, Status, SyncStatus, SyncConflict, TokenStore } from "./types.ts";
 export type * from "./types.ts";
 export { VaultClientError, resolveHome, readCapped, readFirstLine, FILE_CAP, installedApp, recoveryKit };
 const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
@@ -48,6 +48,38 @@ export async function findService(home = resolveHome(), timeout = 1000): Promise
     const health = await request<{ ok: boolean; pid: number }>(record, "GET", "/v1/health", undefined, undefined, timeout);
     return health.ok && health.pid === record.pid ? record : undefined;
   } catch { return undefined; }
+}
+/** The person's proof as the body of a request carries it; the window sends none. */
+const proven = (proof?: object) => proof === undefined ? {} : { proof };
+/** Registers the app with the key only this Windows account reads, and keeps its token. */
+async function register(record: ServiceRecord, home: string, app: ConnectOptions["app"], tokens: TokenStore) {
+  const keyFile = join(home, "secrets", "bootstrap.key"); await privateFileAsync(keyFile, home);
+  const key = await readCapped(keyFile, 43);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new VaultClientError("unavailable");
+  const result = await request<{ token: string; app: AppView }>(record, "POST", "/v1/apps/register", `Bootstrap ${key}`, app);
+  await tokens.set(result.token); return result;
+}
+/** Whether the service of this home left a record and its process is alive, however slow it is to answer. */
+async function serving(home: string): Promise<boolean> {
+  let pid: unknown; try { pid = (JSON.parse(await readCapped(join(home, "run", "service.json"), 4096)) as ServiceRecord).pid; } catch { return false; }
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid < 1) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+/**
+ * Locks a running service, for a program that only watches: it starts nothing and is never counted as a present app, so it keeps nothing open.
+ * It asks again until the service says it locked: a busy service that answers late must not leave the vault open. The tries are counted, not timed, so they go on after the computer sleeps, and last longer than the minute a rate limit does.
+ */
+export async function lockRunning(home: string, app: ConnectOptions["app"], tokens: TokenStore = fileTokenStore(home, app.id), tries = 150): Promise<void> {
+  home = resolve(home);
+  for (let left = tries; ; left--) {
+    const record = await findService(home, 10000);
+    if (record) {
+      try { await request(record, "POST", "/v1/lock", `Bearer ${await tokens.get() ?? (await register(record, home, app, tokens)).token}`, {}, 10000); return; }
+      catch (error) { if (left <= 1 || !(error instanceof VaultClientError) || !["unavailable", "busy", "rate_limited"].includes(error.code)) throw error; }
+    } else if (!await serving(home)) return;
+    else if (left <= 1) throw new VaultClientError("unavailable");
+    await pause(500);
+  }
 }
 const starting = new Map<string, Promise<ServiceRecord>>();
 export async function ensureRunning(home = resolveHome(), timeout = 15000): Promise<ServiceRecord> {
@@ -92,20 +124,20 @@ export async function connect(options: ConnectOptions): Promise<Client> {
   let record: ServiceRecord | undefined = await ensureRunning(home, options.startTimeoutMs);
   let token = await tokens.get(), granted = true, closed = false;
   if (!token) {
-    const keyFile = join(home, "secrets", "bootstrap.key"); await privateFileAsync(keyFile, home);
-    const key = await readCapped(keyFile, 43);
-    if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new VaultClientError("unavailable");
-    const result = await request<{ token: string; app: AppView }>(record, "POST", "/v1/apps/register", `Bootstrap ${key}`, options.app);
-    token = result.token; await tokens.set(token); granted = result.app.status === "granted";
+    const result = await register(record, home, options.app, tokens);
+    token = result.token; granted = result.app.status === "granted";
   }
-  async function call<T>(method: string, route: string, body?: unknown, timeout?: number, signal?: AbortSignal): Promise<T> {
+  // A call can wait up to 30 seconds behind a sync at the service before that answers "busy". Giving up sooner would report a failure for something still going to happen.
+  const held = 35000;
+  async function call<T>(method: string, route: string, body?: unknown, timeout = held, signal?: AbortSignal): Promise<T> {
     if (closed) throw new VaultClientError("closed");
     record ??= await ensureRunning(home, options.startTimeoutMs);
     try { return await request<T>(record, method, route, `Bearer ${token}`, body, timeout, signal); }
     catch (error) { if (error instanceof VaultClientError && error.code === "unavailable") record = undefined; throw error; }
   }
   const session = randomUUID();
-  const present = () => call<{ ok: true }>("POST", "/v1/apps/present", { session });
+  // An app that shows only a request window says so at every presence, so closing that window never locks the vault.
+  const present = () => call<{ ok: true }>("POST", "/v1/apps/present", { session, ...options.requestOnly?.() ? { requestOnly: true } : {} }, 15000);
   // An agent never keeps Vault open; it only proposes runs and reads their masked output.
   const holds = options.app.kind !== "agent";
   if (granted && holds) await present();
@@ -115,70 +147,129 @@ export async function connect(options: ConnectOptions): Promise<Client> {
   const appId = (id: string) => { if (!appIdPattern.test(id)) throw new VaultClientError("invalid"); return id; };
   const appPath = (id: string) => `/v1/apps/${appId(id)}`, named = (app?: string) => app === undefined ? {} : { app: appId(app) };
   const promptId = (id: string) => { if (!isPromptId(id)) throw new VaultClientError("invalid"); return id; };
-  // The long calls wait 25 seconds at the service, so they get more time than the usual 15.
-  const held = 35000;
   return {
     status: () => call<Status>("GET", "/v1/status"), create: password => call("POST", "/v1/create", { password }),
+    erase: {
+      preview: () => call("GET", "/v1/erase", undefined, 120000),
+      start: (input, proof) => call("POST", "/v1/erase", proof === undefined ? input : { ...input, proof }, 120000),
+      progress: id => call("GET", id === undefined ? "/v1/operations" : `/v1/operations?id=${promptId(id)}`),
+      control: (id, action) => call("POST", "/v1/operations/control", { id: promptId(id), action }, 120000),
+      approval: id => call("GET", `/v1/erase/approval?id=${promptId(id)}`),
+    },
+    local: {
+      status: () => call("GET", "/v1/local", undefined, 35000),
+      inspect: (path, purpose) => call("POST", "/v1/local/inspect", { path, purpose }, 120000),
+      change: (selection, revision, proof) => call("POST", "/v1/local/change", { selection, revision, ...proven(proof) }, 600000),
+      default: (revision, proof) => call("POST", "/v1/local/default", { revision, ...proven(proof) }, 600000),
+      retry: revision => call("POST", "/v1/local/retry", { revision }, 600000),
+      join: (selection, secret) => call("POST", "/v1/local/join", { ...secret, selection }, 600000),
+    },
+    account: {
+      status: () => call("GET", "/v1/account", undefined, 120000),
+      disconnect: (options, proof) => call("POST", "/v1/account/disconnect", { ...options, ...proof === undefined ? {} : { proof } }, 600000),
+    },
     sync: {
-      status: () => call<SyncStatus>("GET", "/v1/sync", undefined, held), setup: folder => call<SyncStatus>("POST", "/v1/sync/setup", { folder }, 130000), join: (folder, credentials) => call<SyncStatus>("POST", "/v1/sync/join", { folder, ...credentials }, 130000),
+      status: () => call<SyncStatus>("GET", "/v1/sync", undefined, held), setup: (folder, proof) => call<SyncStatus>("POST", "/v1/sync/setup", { folder, ...proven(proof) }, 130000), join: (folder, credentials) => call<SyncStatus>("POST", "/v1/sync/join", { folder, ...credentials }, 130000),
       quantum: {
-        signIn: (api, site) => call<{ url: string; id: string }>("POST", "/v1/sync/quantum/signin", { api, site }, held),
+        signIn: (api, site, proof) => call<{ url: string; id: string }>("POST", "/v1/sync/quantum/signin", { api, site, ...proven(proof) }, proof ? 130000 : held),
         acceptance: () => call<{ url: string; id: string }>("POST", "/v1/sync/quantum/acceptance", {}, held),
         poll: (id, signal) => call<{ pending: true } | { account: string }>("POST", "/v1/sync/quantum/wait", { id }, held, signal),
         async wait(id) { for (;;) { const result = await call<{ pending: true } | { account: string }>("POST", "/v1/sync/quantum/wait", { id }, held); if ("account" in result) return result; } },
         cancelAcceptance: id => call<{ ok: true }>("POST", "/v1/sync/quantum/acceptance/cancel", { id }, held),
         account: () => call<{ account: string; datasets: number }>("POST", "/v1/sync/quantum/account", {}, held),
-        signOut: () => call("POST", "/v1/sync/quantum/signout", {}, held),
+        signOut: proof => call("POST", "/v1/sync/quantum/signout", proven(proof), proof ? 130000 : held),
       },
-      setupQuantum: () => call<SyncStatus>("POST", "/v1/sync/setup", { quantum: true }, 130000), joinQuantum: credentials => call<SyncStatus>("POST", "/v1/sync/join", { quantum: true, ...credentials }, 130000), switchToQuantum: () => call<SyncStatus>("POST", "/v1/sync/switch", {}, 130000),
-      now: () => call<SyncStatus>("POST", "/v1/sync/now", {}, 130000), conflicts: () => call<SyncConflict[]>("GET", "/v1/sync/conflicts"), restore: id => call("POST", "/v1/sync/conflicts/restore", { id }), dismiss: id => call("POST", "/v1/sync/conflicts/dismiss", { id }), leave: remove => call("POST", "/v1/sync/leave", { remove }, held),
+      setupQuantum: proof => call<SyncStatus>("POST", "/v1/sync/setup", { quantum: true, ...proven(proof) }, 130000), joinQuantum: credentials => call<SyncStatus>("POST", "/v1/sync/join", { quantum: true, ...credentials }, 130000), switchToQuantum: proof => call<SyncStatus>("POST", "/v1/sync/switch", proven(proof), 130000),
+      now: () => call<SyncStatus>("POST", "/v1/sync/now", {}, 130000), conflicts: () => call<SyncConflict[]>("GET", "/v1/sync/conflicts"), restore: (id, proof) => call("POST", "/v1/sync/conflicts/restore", { id, ...proven(proof) }, proof ? 130000 : undefined), dismiss: (id, proof) => call("POST", "/v1/sync/conflicts/dismiss", { id, ...proven(proof) }, proof ? 130000 : undefined), leave: (remove, proof) => call("POST", "/v1/sync/leave", { remove, ...proof === undefined ? {} : { proof } }, held),
     },
+    password: { change: (current, next, confirm) => call("POST", "/v1/password/change", { confirm, current, next }, 130000) },
     unlock: password => call("POST", "/v1/unlock", { password }), recover: (recovery, password) => call("POST", "/v1/recover", { recovery, password }),
     cosmic: {
       passwordStatus: async email => cosmicStatus(await call<unknown>("POST", "/v1/cosmic/password/status", { email })),
       readPassword: async email => cosmicValue(await call<unknown>("POST", "/v1/cosmic/password/read", { email })),
     },
-    hello: { enable: password => call("POST", "/v1/unlock/hello/enable", { password }), unlock: hwnd => call("POST", "/v1/unlock/hello", { hwnd }), disable: () => call("POST", "/v1/unlock/hello/disable", {}) },
+    hello: { enable: password => call("POST", "/v1/unlock/hello/enable", { password }), unlock: hwnd => call("POST", "/v1/unlock/hello", { hwnd }), disable: proof => call("POST", "/v1/unlock/hello/disable", proof === undefined ? {} : { proof }) },
     lock: () => call("POST", "/v1/lock", {}), present,
-    async close() { if (closed) return; clearInterval(timer); try { if (holds) await call("POST", "/v1/apps/leave", { session }); } finally { closed = true; } },
+    async close() { if (closed) return; clearInterval(timer); try { if (holds) await call("POST", "/v1/apps/leave", { session }, 15000); } finally { closed = true; } },
     logins: origin => call<EntryRow[]>("GET", `/v1/logins?origin=${encodeURIComponent(origin)}`),
     listLogins: () => call<LoginSummary[]>("GET", "/v1/logins/all"), getLogin: id => call<EntryRow>("GET", `/v1/logins/get?id=${encodeURIComponent(id)}`),
-    entries: { list: () => call<EntryRow[]>("GET", "/v1/entries"), get: id => call<EntryRow>("GET", `/v1/entries/get?id=${encodeURIComponent(id)}`), save: (entry, expected) => call("POST", "/v1/entries", { entry, expected }), remove: (id, expected) => call("POST", "/v1/entries/remove", { id, expected }) },
+    entries: { list: () => call<EntryRow[]>("GET", "/v1/entries"), get: (id, options) => call<EntryRow>("GET", `/v1/entries/get?id=${encodeURIComponent(id)}${options?.quiet === true ? "&quiet=1" : ""}`), save: (entry, expected, proof) => call("POST", "/v1/entries", proof === undefined ? { entry, expected } : { entry, expected, proof }), remove: (id, expected, proof) => call("POST", "/v1/entries/remove", proof === undefined ? { id, expected } : { id, expected, proof }), reveal: (id, field, proof) => call("POST", "/v1/entries/reveal", { id, field, proof }, 130000) },
+    sshKey: input => call("POST", "/v1/ssh/key", input, 120000),
+    sshStatus: (input = {}) => call("POST", "/v1/ssh/status", input),
+    sshApprove: (id, proof) => call("POST", "/v1/ssh/approve", { ...proof, id: promptId(id) }, 130000),
+    passkeys: {
+      create: request => call("POST", "/v1/passkeys/create", request),
+      get: request => call("POST", "/v1/passkeys/get", request),
+      wait: id => call("GET", `/v1/passkeys/wait?id=${encodeURIComponent(promptId(id))}`, undefined, 40000),
+      cache: () => call("GET", "/v1/passkeys/cache"),
+      cancel: id => call("POST", "/v1/passkeys/cancel", { id: promptId(id) }),
+      approve: (id, choice, proof) => call("POST", "/v1/passkeys/approve", { ...proof, choice, id: promptId(id) }, 130000),
+    },
+    signing: {
+      create: name => call("POST", "/v1/signing/create", { name }),
+      sign: (name, label, data) => call("POST", "/v1/signing/sign", { data, label, name }, 60000),
+      wait: id => call("GET", `/v1/signing/wait?id=${encodeURIComponent(promptId(id))}`, undefined, 40000),
+      public: name => call("GET", `/v1/signing/public?name=${encodeURIComponent(name)}`),
+      approve: (id, proof) => call("POST", "/v1/signing/approve", { ...proof, id: promptId(id) }, 130000),
+    },
+    remote: {
+      pairStart: proof => call("POST", "/v1/remote/pair/start", proof === undefined ? {} : { proof }),
+      pairWait: id => call("GET", `/v1/remote/pair/wait?id=${encodeURIComponent(promptId(id))}`, undefined, 40000),
+      pairCancel: id => call("POST", "/v1/remote/pair/cancel", { id: promptId(id) }),
+      phones: () => call("GET", "/v1/remote/phones"),
+      phoneRemove: id => call("POST", "/v1/remote/phones/remove", { id: promptId(id) }),
+      phoneUnlock: (id, password) => call("POST", "/v1/remote/phones/unlock", password === undefined ? { id: promptId(id) } : { id: promptId(id), password }, 60000),
+    },
+    ask: {
+      request: input => call("POST", "/v1/entries/ask", input),
+      wait: id => call("GET", `/v1/entries/ask/wait?id=${encodeURIComponent(promptId(id))}`, undefined, 40000),
+      answer: (id, action, values, files) => call("POST", "/v1/entries/ask/answer", { action, id: promptId(id), values, ...files?.length ? { files } : {} }),
+    },
     keys: {
       list: () => call<ApiKey[]>("GET", "/v1/keys"), read: id => call<ApiKeyValue>("POST", "/v1/keys/read", { id }),
       approve: async (id, password) => call("POST", "/v1/keys/approve", { id: promptId(id), password }),
       // Windows Hello waits for the person, up to two minutes.
       approveWithHello: async (id, hwnd) => call("POST", "/v1/keys/approve/hello", { hwnd, id: promptId(id) }, 130000),
+      // With a proof the person already gave in this sitting (see `Status.proofValid`), no password or Windows Hello is sent.
+      approveHeld: async id => call("POST", "/v1/keys/approve", { id: promptId(id) }),
       revoke: async (app, entry) => call("POST", "/v1/keys/revoke", { app: appId(app), entry }), usage: () => call<ApiKeyUsage[]>("GET", "/v1/keys/usage"),
+      pick: () => call<PromptTicket>("POST", "/v1/keys/pick", {}), pickCancel: async id => call("POST", "/v1/keys/pick/cancel", { id: promptId(id) }),
+      pickOptions: async id => call<PickOptions>("GET", `/v1/keys/pick/options?id=${encodeURIComponent(promptId(id))}`),
+      pickApprove: async (id, entry, label, password) => call("POST", "/v1/keys/pick/approve", { entry: promptId(entry), id: promptId(id), label, password }),
+      pickApproveHeld: async (id, entry, label) => call("POST", "/v1/keys/pick/approve", { entry: promptId(entry), id: promptId(id), label }),
+      pickApproveWithHello: async (id, entry, label, hwnd) => call("POST", "/v1/keys/pick/approve/hello", { entry: promptId(entry), hwnd, id: promptId(id), label }, 130000),
     },
     // A batch is up to 64 sealed chunks written and synced one by one; on a busy disk that outlasts the usual 15 seconds.
-    chunks: { put: data => call("POST", "/v1/chunks", { data }, 120000), get: (entry, ids) => call("POST", "/v1/chunks/get", { entry, ids }, 120000), remove: ids => call("POST", "/v1/chunks/remove", { ids }, 120000) },
+    chunks: { put: data => call("POST", "/v1/chunks", { data }, 120000), get: (entry, ids, proof) => call("POST", "/v1/chunks/get", proof === undefined ? { entry, ids } : { entry, ids, proof }, 120000), remove: ids => call("POST", "/v1/chunks/remove", { ids }, 120000) },
     environment: project => call("GET", `/v1/env?project=${encodeURIComponent(project)}`),
     importer: {
       preview: (path, source = "auto", mapping = null) => call("POST", "/v1/import/preview", { path, source, mapping }, 120000), detail: (session, index, reveal) => call("POST", "/v1/import/detail", { session, index, reveal }),
-      commit: (session, resolution) => call("POST", "/v1/import/commit", { session, rest: resolution.rest, items: resolution.items }, 600000), cancel: session => call("POST", "/v1/import/cancel", { session }),
+      commit: (session, resolution, proof) => call("POST", "/v1/import/commit", { session, rest: resolution.rest, items: resolution.items, ...proof === undefined ? {} : { proof } }, 600000), cancel: session => call("POST", "/v1/import/cancel", { session }),
     },
-    import: (format, text) => call<ImportCount>("POST", "/v1/import", { format, text }), importEnv: (project, text) => call<EnvImportCount>("POST", "/v1/import/env", { project, text }), export: password => call<Backup>("POST", "/v1/export", { password }), restore: (backup, password) => call<ImportCount>("POST", "/v1/restore", { backup, password }),
-    exportToFile: (password, path) => call("POST", "/v1/export/file", { password, path }, 600000), restoreFromFile: (path, password) => call<ImportCount>("POST", "/v1/restore/file", { password, path }, 600000),
+    import: (format, text, proof) => call<ImportCount>("POST", "/v1/import", { format, text, ...proof === undefined ? {} : { proof } }), importEnv: (project, text, proof) => call<EnvImportCount>("POST", "/v1/import/env", { project, text, ...proof === undefined ? {} : { proof } }), export: (password, masterPassword) => call<Backup>("POST", "/v1/export", { password, proof: { masterPassword } }), restore: (backup, password, proof) => call<ImportCount>("POST", "/v1/restore", { backup, password, ...proof === undefined ? {} : { proof } }),
+    exportToFile: (password, path, options) => call("POST", "/v1/export/file", { password, path, ...options?.proof === undefined ? {} : { proof: options.proof } }, 600000, options?.signal), restoreFromFile: (path, password, proof) => call<ImportCount>("POST", "/v1/restore/file", { password, path, ...proof === undefined ? {} : { proof } }, 600000),
     runs: {
       submit: value => call("POST", "/v1/runs", value), list: () => call<RunSummary[]>("GET", "/v1/runs"),
       get(id, after = 0) { if (!Number.isSafeInteger(after) || after < 0) throw new VaultClientError("invalid"); return call<RunProgress>("GET", `/v1/runs/get?after=${after}&id=${encodeURIComponent(id)}`); },
       approve: (id, password) => call("POST", "/v1/runs/approve", { id, password }),
       // Windows Hello waits for the person, up to two minutes.
-      approveWithHello: (id, hwnd) => call("POST", "/v1/runs/approve/hello", { hwnd, id }, 130000), reject: id => call("POST", "/v1/runs/reject", { id }),
+      approveWithHello: (id, hwnd) => call("POST", "/v1/runs/approve/hello", { hwnd, id }, 130000), approveHeld: id => call("POST", "/v1/runs/approve", { id }), reject: id => call("POST", "/v1/runs/reject", { id }),
     },
-    apps: { list: () => call<AppView[]>("GET", "/v1/apps"), self: () => call<AppView>("GET", "/v1/apps/self"), allow: id => call("POST", `${appPath(id)}/allow`, {}), revoke: id => call("POST", `${appPath(id)}/revoke`, {}) },
+    apps: { list: () => call<AppView[]>("GET", "/v1/apps"), self: () => call<AppView>("GET", "/v1/apps/self"), allow: (id, proof) => call("POST", `${appPath(id)}/allow`, proof === undefined ? {} : { proof }), revoke: id => call("POST", `${appPath(id)}/revoke`, {}) },
     // Windows Hello waits for the person, up to two minutes.
     permissions: {
       importWithPassword: async (password, app, requestId) => call<AppView>("POST", "/v1/apps/permissions/import", { password, ...named(app), ...requestId === undefined ? {} : { requestId: promptId(requestId) } }),
+      importHeld: async (app, requestId) => call<AppView>("POST", "/v1/apps/permissions/import", { app: appId(app), requestId: promptId(requestId) }),
       importWithHello: async (hwnd, app, requestId) => call<AppView>("POST", "/v1/apps/permissions/import/hello", { hwnd, ...named(app), ...requestId === undefined ? {} : { requestId: promptId(requestId) } }, 130000),
       request: () => call<PromptTicket>("POST", "/v1/apps/permissions/import/request", {}),
     },
-    settings: { get: () => call<Settings>("GET", "/v1/settings"), async set(value) { if (!isSettings(value)) throw new VaultClientError("invalid"); return call<Settings>("PUT", "/v1/settings", value); } },
+    settings: { get: () => call<Settings>("GET", "/v1/settings"), async set(value, proof) { if (!isSettings(value)) throw new VaultClientError("invalid"); return call<Settings>("PUT", "/v1/settings", proof === undefined ? value : { ...value, proof }); } },
     prompts: {
       list: immediate => call<Prompt[]>("GET", immediate ? "/v1/prompts?wait=0" : "/v1/prompts", undefined, held), dismiss: async id => call("POST", "/v1/prompts/dismiss", { id: promptId(id) }),
+      // One proof for the whole list: a password, Windows Hello, or none while the proof of the desktop app's sitting stands. Each card answers on its own.
+      approveAll: async (ids, proof) => call("POST", "/v1/prompts/approve-all", { ids: (Array.isArray(ids) ? ids : (() => { throw new VaultClientError("invalid"); })()).map(promptId), ...proof === undefined ? {} : "password" in proof ? { password: proof.password } : { hwnd: proof.hwnd } }, 130000),
       async unlock(reason) { if (reason !== undefined && !isReason(reason)) throw new VaultClientError("invalid"); return call<PromptTicket>("POST", "/v1/prompts/unlock", reason === undefined ? {} : { reason }); },
-      wait: async id => call<{ state: PromptState }>("GET", `/v1/prompts/wait?id=${encodeURIComponent(promptId(id))}`, undefined, held),
+      wait: async id => call<PromptWait>("GET", `/v1/prompts/wait?id=${encodeURIComponent(promptId(id))}`, undefined, held),
     },
   };
 }

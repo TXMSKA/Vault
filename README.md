@@ -28,13 +28,16 @@ no runtime dependencies outside the workspaces except the app's `electron-update
   the foreground window, private ACLs and the user Path. Vault starts no
   shell for any of them.
 - `scripts`: the helper build, the staging script, the console packaging
-  with `install.ps1` and the installer packaging; see Install.
+  with `install.ps1`, the Linux packaging with `install.sh` and the installer packaging; see Install.
 - `assets/icon`: the app icon, a brass keyhole on a steel field, as SVG and
   512 and 1024 px PNG. Other documents and repositories take it from here.
 
 The core keeps Nebula's format 1 envelope, `nebula-vault:1:*` encryption
 contexts and 600000 PBKDF2 iterations. `env` is an added entry kind; existing
-kinds and sealed data stay compatible. Nebula's migration is a later task.
+kinds and sealed data stay compatible. Nebula's migration is a later task. The stored kinds never change: an
+API key (`apikey`) holds a `key` and the `apps` it is shared with, and a login is shared through a `$apps`
+field that exists only while it names an app. The window shows four families (Key, Card, Note, Environment)
+and derives them from the stored kind, so older vaults, backups and sync open as before.
 
 ## Development
 
@@ -151,6 +154,57 @@ after a typed `DELETE` (`BORRAR` in Spanish) at a terminal, and refuses without
 one. With `VAULT_HOME` set, neither command touches the Path and both print the
 folder. The program folder itself stays until it is deleted by hand.
 
+Vault's **Erase** action on the locked screen and in Settings under Data keeps
+Vault installed. It removes the vault, Windows Hello for Vault, the sync setup,
+the local Cosmic session, app permissions and activity. Vault keeps its app
+settings and built-in app registrations and tokens. An external folder that
+cannot be reached can keep its encrypted files when **Erase here** is chosen.
+**Remove copies** asks Cosmic to erase the cloud copy. The completion notice
+reports when Cosmic has closed copies for removal, or when removal could not
+be confirmed. Older Cosmic servers can remove only this device's copies.
+**Export** saves an encrypted backup before erase.
+For uninstalling Vault and deleting its whole data folder, use
+`vault uninstall --remove-data`.
+
+### Linux
+
+Vault for Linux is the background service and the `vault` command, for 64-bit x86 with glibc.
+It installs for the current user, without sudo:
+
+```
+curl -fsSL https://github.com/TXMSKA/Vault/releases/latest/download/install.sh | sh
+```
+
+For one version, add `-s -- 0.1.0` after `sh`. `install.sh` needs curl or wget, tar and sha256sum. It
+downloads `vault-linux-x64.tar.gz` and `SHA256SUMS.txt` from the release, stops when the archive does
+not match its sum, unpacks it into `${XDG_DATA_HOME:-~/.local/share}/vault-app` and runs `vault install`
+from there, which links `~/.local/bin/vault`. A copy already there first runs its own `vault uninstall`,
+which keeps the vault, and stays aside until the new one is installed: an update that fails or is
+interrupted puts it back with its command. One install runs at a time. The script says when
+`~/.local/bin` is not on PATH, refuses musl systems, sudo and a data folder reached through a link, and
+never asks for a password.
+
+**On a server.** Over SSH, `vault create --kit <file.txt>` creates the vault, `vault unlock` opens it and
+`vault approve --terminal` answers, in another terminal, what a program or agent asks for. A phone paired
+with `vault phones pair` approves too. To sign in to Cosmic with a browser on another computer, run
+`vault sync signin`, open the printed address there, and paste into the command the
+`http://127.0.0.1` address that browser ends at. The service keeps running when the terminal closes;
+where the system ends a person's processes at logout, `vault status` afterwards says that Vault is
+locked, and nothing is lost. `vault uninstall` keeps the data, `vault uninstall --remove-data` deletes it,
+and the program folder stays until it is deleted by hand.
+
+**What Linux does not have.** No app window, so a request that only the window answers (`vault ask`,
+picking a key) cannot be answered there, and an erase that stops halfway is answered in the terminal, by
+`vault erase` itself or by running it again. No Windows Hello: the proof is the master password or a
+paired phone. No SSH agent yet: `vault ssh keys`, `generate` and `import` work, and `status`, `use`,
+`add`, `hosts` and `drop` say so. The `vault` view copies through `wl-copy` or `xclip` on a desktop;
+without them it offers to show the value.
+
+`npm run dist:linux`, on Linux only, builds the packages, stages the layout and writes
+`vault-linux-x64.tar.gz`, `install.sh` and their sums into `build/release-linux`.
+`node test/linux-install.mjs` then installs from them, against a server on the same computer, into a
+temporary home.
+
 ### The installer
 
 `npm run dist` builds the packages, stages the layout, packs the console zip, builds
@@ -179,6 +233,8 @@ The release is these files, and `SHA256SUMS.txt` has the SHA-256 of each:
   fails. Uninstalling runs `vault uninstall` too and never deletes the vault.
 - `Vault-Setup-x64.exe.blockmap` and `latest.yml`: what the updater reads (below).
 - `vault-x64.zip` and `install.ps1`: the console install, without the app.
+- `vault-linux-x64.tar.gz` and `install.sh`: the install on Linux (above). The release workflow
+  builds them on Linux, so `npm run dist` on Windows does not have them and says so.
 - `SHA256SUMS.txt`: the sums.
 
 Vault.exe is packed with the Electron fuses Horizon uses (no `ELECTRON_RUN_AS_NODE`, no
@@ -195,8 +251,9 @@ to an older version, then asks in a native dialog, in the language of the app: i
 quits, installs silently and opens again) or later (the question comes back at the next start).
 A start only for prompts (`--prompts`) never asks until its window is shown.
 
-**Releases.** `.github/workflows/check.yml` runs the typecheck, the tests and `npm run dist`
-on every push and pull request. Pushing a tag `vX.Y.Z`, where the version is the one in
+**Releases.** `.github/workflows/check.yml` runs, on every push and pull request, the typecheck, the
+tests and `npm run dist` on Windows, the app smoke in parts, and on Linux the tests of the core, the
+service and the command line, `npm run dist:linux` and the install. Pushing a tag `vX.Y.Z`, where the version is the one in
 `package.json` and the commit is on the default branch, runs `.github/workflows/release.yml` in
 TXMSKA/Vault only: it builds, tests and, when the repository variable `SIGNPATH_ENABLED` is
 `true`, has SignPath sign `Vault.exe`, `vault-helper.exe` and the installer (the secret
@@ -206,7 +263,8 @@ TXMSKA/Vault only: it builds, tests and, when the repository variable `SIGNPATH_
 `.signpath/policies/vault/release-signing.yml`). Without the variable the unsigned files go on.
 The last job alone can write to the repository: it makes a draft release for the tag with the
 files above and the notes of `docs/release-notes.md`, and a person publishes it. Every action
-is pinned to a commit, and every job runs on a GitHub-hosted Windows runner with Node 26.8.2.
+is pinned to a commit, and every job runs on a GitHub-hosted runner with Node 26.8.2: Windows, and Ubuntu
+for the Linux package.
 
 ## Storage and access
 
@@ -235,6 +293,14 @@ Saving or removing checks both the existing and replacement entry kind.
 An entry outside the caller's kinds returns 404 on read, update, remove and
 environment access, like a missing entry. Lists omit those entries. Horizon
 cannot use generic entry reads to bypass origin filtering.
+
+An API key, or a login that names apps in `$apps`, is shared with those apps (Lyra and ONEM1ND); each app reads the
+value only after the person approves that entry once, and the approval follows the entry between a login and an API
+key, because the id does not change. Only `vault-app` and `vault-cli` change who an entry is shared with: a save by
+any other app keeps the stored `$apps` of a login whatever it sends, a list, get or login read by any other app
+never contains `$apps`, an API key stays hidden from every app that does not manage, and an import never brings
+`$apps` in. A stored entry with a malformed `$apps` still opens and is shared with nobody; the field is checked
+when an entry is saved, not when it is read.
 
 These grants are consent and revocation within one user's account. Like
 Lyra's bootstrap design, another process running as that user can read the
@@ -271,7 +337,18 @@ every value is checked and unknown keys are refused. The idle time reaches the k
 memory at once. With `lockWithLastApp` true Vault locks when the last app leaves, as before;
 with false it stays unlocked until the idle time runs out. The client has `settings.get()` and
 `settings.set(value)`; `vault settings` prints the four and `vault settings set <key> <value>`
-changes one.
+changes one. From the console, a longer idle time or `lockWithLastApp` turned off takes the
+person's proof (the master password, or Windows Hello), as do `sync leave`, `account disconnect`,
+`restore` and `import`; a shorter time and a stricter lock never do, and the window sends none.
+
+The master password is changed by `POST /v1/password/change` (`current`, `next`, `confirm`; the
+window and the console, never an agent, never Windows Hello). Only the wrapping of the vault key
+is replaced, in one atomic write of the envelope: the vault key, the recovery key and everything
+sealed with the vault key stay as they were, Windows Hello keeps its wrapped key (tied to the new
+envelope version) and the vault stays unlocked. A wrong current password is `wrong_password` and
+counts in the same pause as a wrong unlock. Synced devices take the new envelope with the next
+sync, so their master password changes too; a copy of the envelope kept elsewhere (a sync folder's
+history, an old copy of the data folder) still opens with the old password.
 
 The service keeps what waits for a person in a queue in memory. An *unlock* prompt is created by
 any allowed app or the CLI (`POST /v1/prompts/unlock`, with an optional short plain-text reason)
@@ -301,13 +378,31 @@ that is an absolute path to an existing file, the service starts it once with `-
 (detached, no shell, not again within 30 seconds); with no app recorded nothing starts.
 
 With the app installed (`install.json` has `app`), a command that needs Vault unlocked (`unlock`,
-`get`, `import`, `export`, `restore`, and `sync` setup, now, conflicts, restore and dismiss)
+`get`, `keys`, `import`, `export`, `restore`, and `sync` setup, now, conflicts, restore and dismiss)
 creates an unlock prompt, prints one line and waits for the person to answer it in Vault's window
 instead of asking for the master password in the terminal. `run` waits for its approval in the
 window too, for a person and for an agent, and `vault approve` only says that approvals happen
 there. `--terminal` on those commands keeps the terminal flow, so agents and scripts can rely on
 it; after `--` the word belongs to the command. Without the app nothing changes: the password is
 asked in the terminal and `vault approve` lists the waiting requests.
+
+## Unlocking from a paired phone
+
+A paired phone can unlock a locked Vault with its passkey, once it is allowed. The phone sets it up
+first (the sheet after pairing, or its Settings), and it is turned on at the computer with the master
+password: in Settings, Security, in the step `vault phones pair` offers, or with
+`vault phones unlock <id>`. `vault phones unlock <id> off`, the app or the phone turns it off without a
+proof. It needs a passkey that gives a key (the WebAuthn PRF extension); a phone without it says so.
+
+While it is on, a locked Vault with a request waiting asks the phones for an unlock, through the same
+relay, and contacts the relay only then. The phone's answer carries a passkey signature over that
+request and the phone's part of the key, encrypted for that one request. Vault then stays open exactly
+as after `vault unlock`. Rejecting the request on the phone turns down what was waiting. What a locked
+Vault needs for this is in `remote-unlock.json` in its home (protected with DPAPI on Windows), which
+holds no phone's part of the key, vault key or pairing secret. On Linux that file is only closed to
+other users: somebody who copies it can send the phone a false request, so an unlock nobody asked for
+is rejected. Removing the phone or erasing the vault
+ends it, and after a recovery or a sync that replaces the vault's keys it is allowed again.
 
 ## The app
 
@@ -337,10 +432,14 @@ home, in `<home>/app`, a folder of its own beside the service's `run`, `secrets`
 
 The window opens on the entries of the vault. The list on the left has a search (names, usernames,
 websites and the other fields that are not secret), a kind filter with the count of each kind and of the
-favourites, and the + button, whose menu offers the seven kinds: login, card, document, note, key,
-environment and custom. An open entry shows its fields hidden: a secret field shows dots until the person
+pinned entries, and the + button, whose menu offers the four kinds: Key, Card, Note and Environment. The service keeps
+its eight stored kinds; the window shows each one as one of the four (login, key and API key are a Key; document,
+note and custom are a Note). All four share one form: a name, the rows of the kind and, under them, chips that add the rest
+(a Key: username, website, 2FA key, apps, file, note, other; a card: bank, PIN, file, note, other; a note: file, other;
+an environment: value). A Key becomes a login when it has a username or a website, an API key when it only has apps, and a
+note that gains a file becomes a document, with nothing to choose. An open entry shows its fields hidden: a secret field shows dots until the person
 reveals it, a login's one-time code counts down its 30 seconds, and every value can be copied. Edit, Delete (with
-Undo for as long as the toast is up) and the favourite star work on every kind; a login's form has a password
+Undo for as long as the toast is up) and Pin (a star) work on every kind, and a right click on a row opens a menu with Open (a Key with a website), Edit, Pin and Delete; a Key's form has a password
 generator (length, symbols, numbers, uppercase). The three dots in the title bar open the menu: the password generator (it copies
 a password the same protected way as a row, and clears it after 30 seconds), Sync, Import, Settings, Updates (checks for an update
 and answers in its own row) and Lock. While a downloaded update waits, the three dots carry a dot and the menu starts with Update;
@@ -360,10 +459,17 @@ that value (and at once on quit). One-time codes (RFC 6238, SHA-1, 30 seconds, 6
 process from the entry's key, a base32 secret or an `otpauth://totp` address, and only the current code
 and its seconds reach the window. Saving sends the version the window saw; an entry that changed meanwhile
 answers a conflict instead of being overwritten, and a secret the form never held is put back by the main
-process, not sent by the window. A document takes files (up to 20 MiB each) from a picker or by dropping
-them, lists them with name and size, saves each back to disk and removes them; the bytes travel to the service
-in encrypted 32 KiB chunks and never reach the window. Deleting a document that has files asks first and cannot
+process, not sent by the window. A Key, a card, a note and an environment take files (up to 20 MiB each) from a picker or by dropping
+them on the form, list them with name and size, saves each back to disk and removes them; the bytes travel to the service
+in encrypted 32 KiB chunks and never reach the window. Deleting an entry that has files asks first and cannot
 be undone.
+
+An agent asks for an entry with `vault ask <kind> <name> [--field <label>]... [--file <label>]...`, for every
+kind but SSH and signing keys, and the person fills the request card: typed values and, for each file label, a
+file chosen in the system dialog. Only an API key and an environment hand their typed values back; the other
+kinds answer that the entry was saved, with its labels. A request with a file, and a request of another kind,
+can only be saved. A file never reaches the agent, and neither does its name, size or path.
+One entry holds up to 50 files, and they can add up to 80 MB.
 
 The main process alone talks to the service. The window is a frameless 920 by 640
 page served from `app://vault/` (no other address loads) under a strict
@@ -402,8 +508,10 @@ vault status
 vault apps
 vault apps allow <id>
 vault apps revoke <id>
+vault keys
 vault settings
 vault settings set <key> <value>
+vault password change
 vault run --project <name> -- <command> [args...]
 vault approve [--terminal]
 vault get <entry-id> [field-id] [--reveal]
@@ -411,6 +519,8 @@ vault import <file> [--from 1password|bitwarden|chrome|edge|firefox|apple|keepas
 vault export <file>
 vault restore <file>
 ```
+
+`vault keys` lists the API keys and the logins shared with apps, by name and apps, never their values.
 
 Creation generates a recovery key. It is returned once to the requesting
 app and written by the CLI into the chosen plain-text recovery kit. The
@@ -456,29 +566,67 @@ master password.
 
 ## Sync between computers
 
-Run `vault sync setup <folder>` on the computer with your vault, then
-`vault sync join <folder>` on an empty computer with the same master
-password (or `--recovery` for the recovery key). Both ask before sharing
-encrypted copies. The folder holds your vault protected by the master
-password, so choose a strong one and keep your recovery kit safe.
-`vault sync status` shows the folder, last sync, computers and conflicts;
-`vault sync now` syncs while unlocked. Conflicts keep the other version
-until you restore or dismiss it. Under `Vault Sync/<datasetId>`,
-`dataset.vsync` holds the wrapped envelope, and each writer's own
-`writers/<deviceId>/<generationId>/` holds immutable encrypted batches,
-checkpoint parts, blobs and wrapped envelopes. Local bookkeeping stays
-under `<home>/sync/`.
+Local defaults to the Vault home. Use `vault local status` to see the selected
+folder and its state, `vault local change <folder>` to select an existing
+directory by absolute path, and `vault local default` to return home.
+`vault local join <folder> [--recovery]` joins an existing vault on a computer
+that has no vault. `vault sync setup <folder>` and `vault sync join <folder>`
+are aliases for the Local commands.
+
+Vault keeps the live encrypted store in its private home. It writes and reads
+back a complete checkpoint before switching folders. After the switch it removes
+this computer's writer files from the previous folder, unless Cosmic sync is on and
+another computer also writes there: then they stay, so that a computer that was off
+still receives the last edits. It preserves other writers,
+unrelated files, and datasets known to have been shared. A failed cleanup can be
+retried with `vault local retry`. An interrupted copy can leave encrypted staging
+files in the destination. Cloud providers may retain encrypted history.
+
+If the selected folder goes offline or disappears, edits stay in the private
+store. Vault publishes them when the same folder returns. Use `vault local retry`
+to check again. If a different folder appears at the same path, Vault pauses
+publication. Losing the private disk before pending changes reach another copy
+can still lose those changes.
+
+The chosen folder holds encrypted entries, attachments and retained conflicts,
+protected by your master password. Under `Vault Sync/<datasetId>`, each computer
+writes immutable packages in its own writer directory. A join needs the master
+password or recovery key and a complete authenticated checkpoint. A shared folder
+can take time to receive all files. `vault sync conflicts` shows retained revisions
+that can be restored or dismissed while the vault is unlocked.
 
 Quantum sync carries the same packages through a Cosmic account that has
 the `vault:sync` capability: `vault sync signin` opens the Cosmic sign-in
 page in the browser, then `vault sync setup --quantum` or
-`vault sync join --quantum` (or Settings, Sync in the app; a new computer can
-join from the welcome screen). `vault sync switch --quantum` moves a
-folder-synced vault to the account and keeps the folder's files. One
-transport is used at a time. Signing in never unlocks the vault: joining
-still takes the master password or the recovery key. The addresses default
+`vault sync join --quantum` (or Settings, Sync in the app; on a new computer, choose
+**Use Cosmic** on the welcome screen). Cosmic sync works with the default Local folder
+or an external one, and both receive the same packages. A Cosmic session
+can remain signed in with sync off. Disconnecting can also remove this
+computer's own Cosmic writer objects and sign out. Cosmic keeps its dataset
+record and other writers' objects. `vault sync status` shows the account and
+storage, `vault sync leave` disconnects sync, and `vault sync signout` ends the
+session. The addresses default
 to https://quantum.txmska.com and https://cosmic.txmska.com;
 `VAULT_QUANTUM_API` and `VAULT_QUANTUM_SITE` override them for local tests.
+
+## Publishing the website
+
+Approval from the phone needs the web app and its relay at vault.txmska.com. `npm run site` makes
+them from nothing: `build/site/` holds `remote/web` at its root and the relay in `api/`, and
+`build/release-site/vault-site-<version>.zip` holds the same files at the zip's root.
+
+- Give it a website of its own. Its folder must not sit inside another site's public folder: the
+  relay keeps its data in the folder above the site's root.
+- The server needs PHP 8.1 or later.
+- Put no CDN or proxy in front of it, unless the server itself gives PHP the visitor's address in
+  `REMOTE_ADDR`. The relay counts opened slots by that address and trusts no header, so behind a
+  proxy every person would share the limit of 20 an hour. To check, start a pairing from two
+  networks: the `rate` folder of the relay's data must hold two files.
+- Upload the contents of `build/site`, hidden files included.
+- Then test the relay that was uploaded. In PowerShell:
+  `$env:VAULT_RELAY_URL = "https://vault.txmska.com"; node --test remote/relay/relay.test.mjs`.
+  It opens fewer than 20 slots, the hourly limit of one address, and closes every one; the cases
+  that need the mock are skipped.
 
 ## Code signing policy
 
@@ -537,7 +685,7 @@ caller's HWND and a service-owned DPAPI wrapper for the current user. `hello.ena
 the master password; `hello.unlock` requires verification before unwrapping.
 Interactive Hello verification needs a person and a real host window.
 Automated tests never trigger its prompt. Background-process verification with
-a real host window remains to be tested with Tom; master-password unlock is
+a real host window remains to be tested by a person; master-password unlock is
 the tested interactive path.
 
 The managed Windows sandbox refuses the ACL change. Production fails closed if
@@ -549,7 +697,7 @@ a person, and `user-path-add` and `user-path-remove`, which edit the real user P
 never called by tests: install and uninstall tests set `VAULT_HOME`, which leaves the
 Path alone, and the helper tests send those verbs only requests it refuses before
 opening the registry.
-POSIX permissions are implemented but were not exercised on Linux here.
+POSIX permissions are exercised by the Linux job of `check.yml`.
 
 ## Not here
 

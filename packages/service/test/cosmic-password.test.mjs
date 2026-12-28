@@ -78,6 +78,8 @@ try {
   errorShape(await probe(service, "/v1/cosmic/password/read", { method: "POST", api: horizon, body: { email } }), 404, "not_found");
   check.equal(reads, beforeMissing);
   const created = await cli.create(vaultPassword); secrets.push(created.recovery); await cli.lock();
+  // The console proves itself on every change to entries: here with the same password that unlocks the vault.
+  const consoleEntries = cli.entries; cli.entries = { ...consoleEntries, save: (entry, expected) => consoleEntries.save(entry, expected, { masterPassword: vaultPassword }), remove: (id, expected) => consoleEntries.remove(id, expected, { masterPassword: vaultPassword }) };
   const beforeLocked = reads;
   const locked = await probe(service, "/v1/cosmic/password/status", { method: "POST", api: host, body: { email } });
   hide(locked.text); check.deepEqual(locked.value, { state: "locked" }); check.equal(locked.headers["cache-control"], "no-store");
@@ -102,13 +104,13 @@ try {
 
   stage = "callers";
   const stranger = await as("synthetic-host", "app"), pending = await as("synthetic-pending", "app"), agent = await as("synthetic-agent", "agent"), worker = await as("lyra-worker", "app");
-  await cli.apps.allow("synthetic-host"); await stranger.present(); await cli.apps.allow("synthetic-agent");
-  await rejects(() => cli.apps.allow("lyra-worker"), "forbidden"); await rejects(() => as("hivem1nd", "agent"), "invalid");
+  await ui.apps.allow("synthetic-host"); await stranger.present(); await ui.apps.allow("synthetic-agent");
+  await rejects(() => ui.apps.allow("lyra-worker"), "forbidden"); await rejects(() => as("hivem1nd", "agent"), "invalid");
   for (const [api, code] of [[cli, "forbidden"], [ui, "forbidden"], [stranger, "forbidden"], [pending, "pending"], [agent, "forbidden"], [worker, "pending"]]) {
     const before = reads; errorShape(await probe(service, "/v1/cosmic/password/status", { method: "POST", api, body: { email } }), 403, code); errorShape(await probe(service, "/v1/cosmic/password/read", { method: "POST", api, body: { email } }), 403, code); check.equal(reads, before);
   }
   const beforeRevoked = reads; await cli.apps.revoke("hivem1nd"); errorShape(await probe(service, "/v1/cosmic/password/read", { method: "POST", api: host, body: { email } }), 403, "revoked"); check.equal(reads, beforeRevoked);
-  await cli.apps.allow("hivem1nd"); await host.present();
+  await ui.apps.allow("hivem1nd"); await host.present();
   const lyraToken = lyra.token(); await lyra.close(); const beforeAbsent = reads;
   errorShape(await probe(service, "/v1/cosmic/password/status", { method: "POST", api: { token: () => lyraToken }, body: { email } }), 403, "not_present"); check.equal(reads, beforeAbsent);
   const lyraAgain = await as("lyra");
@@ -172,7 +174,7 @@ try {
   stage = "idle";
   let idleNow = 1_800_000_000_000; const idle = await startService({ home: join(scratch, "idle"), now: () => idleNow, idleMs: 5000, presenceMs: 1e12 }); services.push(idle);
   const idleCli = await as("vault-cli", "cosmic", idle.home), idleHorizon = await as("horizon", "cosmic", idle.home);
-  const idleCreated = await idleCli.create(vaultPassword); secrets.push(idleCreated.recovery); await idleCli.entries.save(login("https://accounts.example/account", email, cosmicPassword), 0);
+  const idleCreated = await idleCli.create(vaultPassword); secrets.push(idleCreated.recovery); await idleCli.entries.save(login("https://accounts.example/account", email, cosmicPassword), 0, { masterPassword: vaultPassword });
   idleNow += 4999; check.equal((await idleHorizon.cosmic.passwordStatus(email)).state, "available"); idleNow += 1; check.equal((await idleHorizon.cosmic.passwordStatus(email)).state, "locked");
   await idleHorizon.unlock(vaultPassword); const failedAt = idleNow; idleNow = failedAt + 4999; await rejects(() => idleHorizon.cosmic.readPassword(otherEmail), "not_found"); idleNow = failedAt + 5000; check.equal((await idleHorizon.cosmic.passwordStatus(email)).state, "locked");
   await idleHorizon.unlock(vaultPassword); const readAt = idleNow; idleNow = readAt + 4999; const extended = await idleHorizon.cosmic.readPassword(email); check.equal(extended.password === cosmicPassword, true); hide(extended, cosmicPassword);
@@ -186,10 +188,10 @@ try {
   await horizon.unlock(vaultPassword); held = arm(adverse); reading = horizon.cosmic.readPassword(email); await until(held.opened, "entries_not_called"); adverse.vault.auth.lock(); await adverse.vault.auth.unlock(vaultPassword); held.stop(); await withheld(reading, ["locked"]);
   const alone = await startService({ home: join(scratch, "alone"), now: () => now, idleMs: 1e12, presenceMs: 1e12 }); services.push(alone);
   const aloneCli = await as("vault-cli", "cosmic", alone.home), aloneHorizon = await as("horizon", "cosmic", alone.home);
-  const aloneCreated = await aloneCli.create(vaultPassword); secrets.push(aloneCreated.recovery); await aloneCli.entries.save(login("https://accounts.example/account", email, cosmicPassword), 0); await aloneCli.close();
+  const aloneCreated = await aloneCli.create(vaultPassword); secrets.push(aloneCreated.recovery); await aloneCli.entries.save(login("https://accounts.example/account", email, cosmicPassword), 0, { masterPassword: vaultPassword }); await aloneCli.close();
   held = arm(alone); reading = aloneHorizon.cosmic.readPassword(email); await until(held.opened, "entries_not_called"); await aloneHorizon.close(); held.stop(); await withheld(reading, ["locked", "unavailable", "not_present", "closed"]);
   await horizon.unlock(vaultPassword); held = arm(adverse); reading = horizon.cosmic.readPassword(email); await until(held.opened, "entries_not_called"); await adverse.apps.setStatus("horizon", "revoked"); held.stop(); await withheld(reading, ["revoked"]);
-  await cli.apps.allow("horizon"); await horizon.present(); await horizon.unlock(vaultPassword);
+  await ui.apps.allow("horizon"); await horizon.present(); await horizon.unlock(vaultPassword);
   const originalPulse = adverse.sync.pulse.bind(adverse.sync), originalSave = adverse.vault.store.save.bind(adverse.vault.store); let pulsed = false, saved = false;
   adverse.sync.pulse = async () => { pulsed = true; throw new ServiceError("unavailable", 503); }; adverse.vault.store.save = async (...args) => { saved = true; return originalSave(...args); };
   try {
@@ -208,7 +210,7 @@ try {
   check.equal(busy > 0, true);
   const stoppingHome = join(scratch, "stopping"); const stopping = await startService({ home: stoppingHome, now: () => now, idleMs: 1e12, presenceMs: 1e12 }); services.push(stopping);
   const stoppingCli = await as("vault-cli", "cosmic", stoppingHome), stoppingHorizon = await as("horizon", "cosmic", stoppingHome);
-  const stoppingCreated = await stoppingCli.create(vaultPassword); secrets.push(stoppingCreated.recovery); await stoppingCli.entries.save(login("https://accounts.example/account", email, cosmicPassword), 0);
+  const stoppingCreated = await stoppingCli.create(vaultPassword); secrets.push(stoppingCreated.recovery); await stoppingCli.entries.save(login("https://accounts.example/account", email, cosmicPassword), 0, { masterPassword: vaultPassword });
   held = arm(stopping); reading = stoppingHorizon.cosmic.readPassword(email); await until(held.opened, "entries_not_called"); const closing = stopping.shutdown(); held.stop(); await withheld(reading, ["locked", "unavailable", "busy"]); await closing;
 
   stage = "old and malformed";
@@ -247,7 +249,7 @@ try {
   let record; const deadline = Date.now() + 8000; while (Date.now() < deadline && child.exitCode === null) { record = await findService(childHome, 200); if (record) break; await pause(50); }
   hide(childOut); check.equal(Boolean(record), true);
   const childCli = await as("vault-cli", "cosmic", childHome), childHorizon = await as("horizon", "cosmic", childHome);
-  const childCreated = await childCli.create(vaultPassword); secrets.push(childCreated.recovery); await childCli.entries.save(login("http://127.0.0.1:9/login", email, cosmicPassword), 0);
+  const childCreated = await childCli.create(vaultPassword); secrets.push(childCreated.recovery); await childCli.entries.save(login("http://127.0.0.1:9/login", email, cosmicPassword), 0, { masterPassword: vaultPassword });
   check.equal((await childHorizon.cosmic.passwordStatus(email)).state, "available"); const childValue = await childHorizon.cosmic.readPassword(email); check.equal(childValue.password === cosmicPassword, true); hide(childValue, cosmicPassword); hide(childOut);
   await childCli.close(); await childHorizon.close(); child.kill(); await Promise.race([new Promise(resolve => child.once("exit", resolve)), pause(1000)]);
 

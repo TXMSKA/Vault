@@ -1,4 +1,4 @@
-// Compiles packages/helper/src/vault-helper.cs into packages/helper/bin/vault-helper.exe with the .NET Framework 4 compiler every Windows 10 and 11 ships.
+// Compiles packages/helper/src/vault-helper.cs into packages/helper/bin/vault-helper.exe, and vault-passkey.cs (the Windows passkey provider) into vault-passkey.exe, with the .NET Framework 4 compiler every Windows 10 and 11 ships.
 // There is no SDK, package or download. Other platforms have no helper, so the script does nothing there.
 // The file version Windows shows comes from the version in the root package.json: the two version attributes of the source are replaced in a copy beside the executable.
 import { spawnSync } from "node:child_process";
@@ -11,7 +11,9 @@ const root = process.env.SystemRoot || "C:\\Windows", framework = join(root, "Mi
 const source = fileURLToPath(new URL("../packages/helper/src/vault-helper.cs", import.meta.url)), output = fileURLToPath(new URL("../packages/helper/bin/vault-helper.exe", import.meta.url));
 const versioned = fileURLToPath(new URL("../packages/helper/bin/vault-helper.versioned.cs", import.meta.url)), manifest = fileURLToPath(new URL("../package.json", import.meta.url));
 // The build is skipped while the executable is newer than its source, the version it carries and this script.
-if (existsSync(output) && [source, manifest, fileURLToPath(import.meta.url)].every(file => statSync(file).mtimeMs <= statSync(output).mtimeMs)) process.exit(0);
+const fresh = (built, sources) => existsSync(built) && [...sources, manifest, fileURLToPath(import.meta.url)].every(file => statSync(file).mtimeMs <= statSync(built).mtimeMs);
+const passkeySource = fileURLToPath(new URL("../packages/helper/src/vault-passkey.cs", import.meta.url)), passkeyOutput = fileURLToPath(new URL("../packages/helper/bin/vault-passkey.exe", import.meta.url));
+if (fresh(output, [source]) && fresh(passkeyOutput, [passkeySource])) process.exit(0);
 const fail = message => { console.error(message); process.exit(1); };
 const version = String(JSON.parse(readFileSync(manifest, "utf8")).version ?? "").match(/^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/);
 if (!version) fail("The version in package.json is not a version such as 0.1.0.");
@@ -27,3 +29,10 @@ rmSync(output, { force: true });
 const result = spawnSync(join(framework, "csc.exe"), ["/nologo", "/optimize", "/target:exe", `/out:${output}`, ...references.map(file => `/reference:${file}`), versioned], { shell: false, windowsHide: true, stdio: "inherit" });
 rmSync(versioned, { force: true });
 if (result.status !== 0 || !existsSync(output)) fail("The Vault helper did not compile.");
+// The passkey provider runs without a window; it needs the .NET JSON reader that ships with the framework.
+const passkeyVersioned = fileURLToPath(new URL("../packages/helper/bin/vault-passkey.versioned.cs", import.meta.url)), passkeyText = readFileSync(passkeySource, "utf8");
+if ((passkeyText.match(attribute) ?? []).length !== 2) fail("The passkey provider source does not carry the version attributes this script replaces.");
+writeFileSync(passkeyVersioned, passkeyText.replace(attribute, (_whole, name) => `[assembly: ${name}("${windowsVersion}")]`)); rmSync(passkeyOutput, { force: true });
+const passkey = spawnSync(join(framework, "csc.exe"), ["/nologo", "/optimize", "/target:winexe", "/platform:x64", `/out:${passkeyOutput}`, `/reference:${join(framework, "System.Web.Extensions.dll")}`, passkeyVersioned], { shell: false, windowsHide: true, stdio: "inherit" });
+rmSync(passkeyVersioned, { force: true });
+if (passkey.status !== 0 || !existsSync(passkeyOutput)) fail("The Vault passkey provider did not compile.");

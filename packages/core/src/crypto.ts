@@ -48,6 +48,15 @@ export async function createEnvelope(password: string, retained?: Uint8Array<Arr
     return { state, recovery, key: await importKey(dataKey), masterProof };
   } finally { dataKey.fill(0); }
 }
+/**
+ * The same envelope with the master password replaced: the vault key (opened by the old password) is wrapped again under a fresh salt and the new password. The key itself,
+ * the recovery wrap and its key stay as they were, so nothing sealed with the vault key (entries, sync, Windows Hello) has to change.
+ */
+export async function rewrapMaster(state: VaultState, dataKey: Uint8Array<ArrayBuffer>, password: string): Promise<VaultState> {
+  if (password.length < 15 || password.length > 128 || dataKey.length !== 32) throw new Error("invalid");
+  const masterSalt = base64(random(16)), masterKey = await derived(password, masterSalt);
+  return { ...state, masterSalt, master: await encrypt(masterKey, dataKey, "master"), masterHash: await hashProof(await proof(masterKey)) };
+}
 export async function unlock(envelope: Envelope, password: string, recover = false): Promise<{ key: CryptoKey; proof: string; bytes: Uint8Array<ArrayBuffer> }> {
   if (envelope.format !== 1 || envelope.iterations !== 600000 || password.length > 128 || (recover && !/^[A-HJ-NP-Z2-9]{24}$/.test(normalizeRecovery(password)))) throw new Error("invalid");
   const wrap = await derived(recover ? normalizeRecovery(password) : password, recover ? envelope.recoverySalt : envelope.masterSalt);

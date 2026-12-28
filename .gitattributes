@@ -1,0 +1,2 @@
+# A shell script runs on Linux, so it keeps LF line ends in every checkout.
+*.sh text eol=lf

@@ -20,7 +20,7 @@ try {
   for (const value of [{ ...checkpoint, parts: 0 }, { ...checkpoint, part: 2 }, { ...checkpoint, applied: { bad: 1 } }, { ...checkpoint, applied: { [`${address.deviceId}/${address.generationId}`]: -1 } }]) { await assert.rejects(() => sealSync(key, checkpointAddress, value)); checks++; }
   const dataset = { format: "vault-sync", version: 1, datasetId: address.datasetId, createdAt: 10, envelope: state }; assert.deepEqual(syncDataset(dataset), dataset);
   for (const value of [{ ...dataset, version: 2 }, { ...dataset, extra: true }, { ...dataset, envelope: { ...state, extra: true } }]) { assert.throws(() => syncDataset(value)); checks++; }
-  const name = `1-${address.packageId}.vsync`; assert.equal(syncPatterns.batch.test(name), true); for (const value of [name.replace(".vsync", "-SCOUT.vsync"), `${name}.partial`, `01-${address.packageId}.vsync`, name.toUpperCase()]) { assert.equal(syncPatterns.batch.test(value), false); checks++; }
+  const name = `1-${address.packageId}.vsync`; assert.equal(syncPatterns.batch.test(name), true); for (const value of [name.replace(".vsync", "-LAPTOP.vsync"), `${name}.partial`, `01-${address.packageId}.vsync`, name.toUpperCase()]) { assert.equal(syncPatterns.batch.test(value), false); checks++; }
   assert.equal(SYNC_PACKAGE_CAP, 8 * 1024 * 1024); assert.equal(SYNC_BLOB_CAP, 64 * 1024); checks += 4;
   console.log(`Vault sync core: ${checks} checks passed.`);
 } catch { throw new Error("sync core check failed"); }

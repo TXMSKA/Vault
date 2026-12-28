@@ -1,4 +1,4 @@
-import { lstat, mkdir, readlink, rm, symlink } from "node:fs/promises";
+import { lstat, mkdir, readlink, rm, stat, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
@@ -26,7 +26,8 @@ export async function installLauncher(home: string, cli: string, node = process.
   if (process.env.VAULT_HOME) return bin;
   const local = join(homedir(), ".local", "bin"), link = join(local, "vault"); await mkdir(local, { recursive: true });
   const existing = await lstat(link).catch(() => undefined);
-  if (existing && !existing.isSymbolicLink()) return bin;
+  // Another program may be called vault too: a link to it is left alone, and only this one's own link, or one that leads nowhere, is replaced.
+  if (existing && (!existing.isSymbolicLink() || await readlink(link) !== launcher && await stat(link).then(() => true, () => false))) return bin;
   await rm(link, { force: true }); await symlink(launcher, link); return null;
 }
 // uninstall takes the launcher and its Path entry away again, the same way and under the same VAULT_HOME rule.

@@ -59,6 +59,9 @@ Var pid
     SetErrorLevel 2
     Abort
   ${endIf}
+  ; The SSH agent: Vault starts at Windows sign-in in agent mode (no window; it only starts the service, which serves the SSH pipes and stays up).
+  ; For this sign-in, opening Vault once starts the service (and the installer's last page offers to open it).
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Vault" '"$INSTDIR\Vault.exe" --agent'
   ; Earlier versions put the shortcut loose in the Start menu; once the one in the Cosmic folder is there, no loose one is left behind.
   ${if} ${FileExists} "$SMPROGRAMS\Cosmic\${SHORTCUT_NAME}.lnk"
     Delete "$SMPROGRAMS\${SHORTCUT_NAME}.lnk"
@@ -66,6 +69,7 @@ Var pid
 !macroend
 
 !macro customUnInstall
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Vault"
   ${if} ${FileExists} "$INSTDIR\node.exe"
   ${andIf} ${FileExists} "$INSTDIR\lib\cli\src\main.js"
     nsExec::ExecToStack '"$INSTDIR\node.exe" "$INSTDIR\lib\cli\src\main.js" uninstall'

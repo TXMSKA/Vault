@@ -92,6 +92,38 @@ jobs:
           path: build/release-notes.md
           if-no-files-found: error
 
+  # The Linux package holds a copy of the Node that stages it, so it is built on Linux. It is tested and installed there before it is kept.
+  linux:
+    if: github.repository == 'TXMSKA/Vault'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 26.8.2
+      - run: npm run scan:secrets
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm run test:linux
+      - run: npm run dist:linux
+      - run: node test/linux-install.mjs
+      - name: Upload the Linux files
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-linux
+          path: |
+            build/release-linux/vault-linux-x64.tar.gz
+            build/release-linux/install.sh
+          if-no-files-found: error
+
   # Signing is the only step that can see the token. It does not check out the repository or run a build.
   sign-programs:
     needs: build
@@ -251,8 +283,8 @@ jobs:
 
   finalize:
     # An enabled signer that failed must not reach publication. A skipped signer leaves the unsigned release in place.
-    needs: [repack, sign-installer]
-    if: "always() && !cancelled() && github.repository == 'TXMSKA/Vault' && needs.repack.result == 'success' && ((vars.SIGNPATH_ENABLED == 'true' && needs.sign-installer.result == 'success') || (vars.SIGNPATH_ENABLED != 'true' && needs.sign-installer.result == 'skipped'))"
+    needs: [linux, repack, sign-installer]
+    if: "always() && !cancelled() && github.repository == 'TXMSKA/Vault' && needs.repack.result == 'success' && ((vars.SIGNPATH_ENABLED == 'true' && needs.sign-installer.result == 'success') || (vars.SIGNPATH_ENABLED != 'true' && needs.sign-installer.result == 'skipped')) && needs.linux.result == 'success'"
     runs-on: windows-latest
     permissions:
       contents: read
@@ -273,6 +305,12 @@ jobs:
         run: |
           gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name release-repacked --dir build/release
           if ($LASTEXITCODE -ne 0) { throw "The repacked release was not downloaded." }
+      - name: Download the Linux files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name release-linux --dir build/release
+          if ($LASTEXITCODE -ne 0) { throw "The Linux files were not downloaded." }
       - name: Replace the signed installer
         if: vars.SIGNPATH_ENABLED == 'true'
         env:
@@ -284,7 +322,7 @@ jobs:
           Copy-Item installer-signed/Vault-Setup-x64.exe build/release/Vault-Setup-x64.exe -Force
       - name: Write the sums
         run: |
-          node scripts/package-console.mjs --finish
+          node scripts/package-console.mjs --finish --all
           if ($LASTEXITCODE -ne 0) { throw "The release files were not completed." }
       - name: Write the release notes
         env:
@@ -300,6 +338,8 @@ jobs:
             build/release/latest.yml
             build/release/vault-x64.zip
             build/release/install.ps1
+            build/release/vault-linux-x64.tar.gz
+            build/release/install.sh
             build/release/SHA256SUMS.txt
           if-no-files-found: error
       - name: Upload the release notes
@@ -332,6 +372,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $files = @(Get-ChildItem release-files -File | ForEach-Object { $_.FullName })
-          if ($files.Count -ne 6) { throw "Expected 6 release files and found $($files.Count)." }
+          if ($files.Count -ne 8) { throw "Expected 8 release files and found $($files.Count)." }
+          # Every file but the sums has its own line there, with the sum of what is about to be published.
+          $sums = @(Get-Content release-files/SHA256SUMS.txt)
+          $actual = @(Get-ChildItem release-files -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" })
+          if ($sums.Count -ne 7 -or $actual.Count -ne 7 -or @($actual | Where-Object { $sums -cnotcontains $_ }).Count) { throw "SHA256SUMS.txt does not match the release files." }
           gh release create $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Vault $($env:GITHUB_REF_NAME.Substring(1))" --notes-file release-notes/release-notes.md $files
           if ($LASTEXITCODE -ne 0) { throw "The draft release was not created." }

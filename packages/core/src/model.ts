@@ -1,4 +1,4 @@
-export const KINDS = ["login", "card", "doc", "note", "key", "custom", "env", "apikey"] as const;
+export const KINDS = ["login", "card", "doc", "note", "key", "custom", "env", "apikey", "ssh", "signing"] as const;
 export type Kind = typeof KINDS[number];
 export type Field = { id: string; name: string; value: string; secret: boolean };
 export type Attachment = { id: string; name: string; type: string; size: number; chunks: string[] };
@@ -7,7 +7,12 @@ export type Entry = {
   totp: string; recovery: { value: string; used: boolean }[]; files: Attachment[]; updatedAt: string;
   /** A glyph and its colour (`glyph:bot:#e5a06a`), or a small WebP picture (`image:` and base64). Left out, the entry shows its first letter. */
   icon?: string;
+  /** The passkeys of a login: Vault keeps each private key and signs for it; only the service ever reads `privateKey`. Left out, the entry has none. */
+  passkeys?: Passkey[];
 };
+/** A WebAuthn credential Vault made for a site. Ids and the user handle are base64url; the private key is P-256 in PKCS #8, base64. */
+export type Passkey = { credentialId: string; rpId: string; rpName: string; userId: string; userName: string; displayName: string; privateKey?: string; signCount: number; created: string };
+export const MAX_PASSKEYS = 20;
 export type Sealed = { iv: string; data: string };
 export type Envelope = {
   format: 1; iterations: 600000; masterSalt: string; recoverySalt: string; master: Sealed; recovery: Sealed;
@@ -21,7 +26,8 @@ export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_ENTRIES = 4096;
 export const FIELD_KEYS = {
   login: ["username", "password", "website"], card: ["bank", "number", "expiry", "securityCode", "holder", "pin"],
-  doc: [], note: [], key: ["key", "license"], custom: [], env: [], apikey: ["key", "apps"],
+  doc: [], note: [], key: ["key", "license"], custom: [], env: [], apikey: ["key", "apps"], ssh: ["privateKey", "publicKey", "fingerprint", "type"],
+  signing: ["privateKey", "publicKey", "fingerprint", "history"],
 } satisfies Record<Kind, string[]>;
 
 export const MAX_ICON = 32000;
@@ -38,5 +44,5 @@ export function filename(value: string): string {
 }
 
 export function newEntry(kind: Kind): Entry {
-  return { id: crypto.randomUUID(), kind, title: "", favorite: false, fields: FIELD_KEYS[kind].map(id => ({ id, name: "", value: "", secret: ["password", "number", "securityCode", "pin", "key", "license"].includes(id) })), note: "", totp: "", recovery: [], files: [], updatedAt: new Date().toISOString() };
+  return { id: crypto.randomUUID(), kind, title: "", favorite: false, fields: FIELD_KEYS[kind].map(id => ({ id, name: "", value: "", secret: ["password", "number", "securityCode", "pin", "key", "license", "privateKey"].includes(id) })), note: "", totp: "", recovery: [], files: [], updatedAt: new Date().toISOString() };
 }

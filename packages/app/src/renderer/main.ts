@@ -6,11 +6,15 @@ import type { Dialog } from "./requests.ts";
 import { listScreen } from "./list.ts";
 import { closePopovers, closePopoversIn } from "./menu.ts";
 import { dialogBox } from "./overlays.ts";
+import { openDial, relock } from "./dial.ts";
+import { dialogExit, leave } from "./motion.ts";
 import { button } from "./parts.ts";
 import { session, resetSession } from "./session.ts";
 import { settingsScreen } from "./settings.ts";
 import { importScreen } from "./import.ts";
-import { joinScreen, syncScreen } from "./sync.ts";
+import { exportPage, lockedExportPage } from "./export.ts";
+import { eraseConfirmation, eraseProgress } from "./erase.ts";
+import { cosmic, existing } from "./sync.ts";
 import { outOfReach, starting, titleBar } from "./shell.ts";
 import { create, recoveryKey, restore, welcome } from "./setup.ts";
 import { helloWaiting, locked, recoveryUnlock } from "./unlock.ts";
@@ -20,52 +24,85 @@ import type { Context } from "./ui.ts";
 const bar = document.getElementById("bar")!, screen = document.getElementById("screen")!, overlay = document.getElementById("overlay")!, sheet = document.getElementById("sheet")!, modal = document.getElementById("modal")!;
 let current: AppState | undefined, received = false, shown = { bar: "", screen: "", overlay: "", closing: false }, dialog: Dialog | undefined, leavers: (() => void)[] = [], watchers: ((state: AppState) => void)[] = [], closingDialog: HTMLElement | undefined;
 let modalOpener: HTMLElement | undefined;
+let observedErase = "", opening: (() => void) | undefined;
+const erasing = (state: AppState) => state.erase?.checking || !!(state.erase?.operation && "phase" in state.erase.operation);
+const firstScreens = { welcome, create, existing, restore, cosmic };
 
 /** The screen for the state of the service and the place the person has reached in a flow. */
 function pick(context: Context): { id: string; build: () => HTMLElement } {
   const { state } = context;
+  if (erasing(state)) return { id: "erasing", build: () => eraseProgress(context) };
   // The request window holds the request card and nothing else: the screens behind it are not drawn.
   if (state.requestWindow) return { id: "request", build: () => div("view") };
   if (state.phase === "starting") return { id: "starting", build: starting };
   if (state.phase === "unavailable") return { id: `out|${state.problem}`, build: () => outOfReach(context, () => { void bridge.retry(); }) };
   if (flow.setup) return { id: "key", build: () => recoveryKey(context) };
-  if (!state.created) return { id: flow.first, build: () => (flow.first === "welcome" ? welcome : flow.first === "create" ? create : flow.first === "join" ? joinScreen : restore)(context) };
+  if (!state.created) return { id: flow.first, build: () => firstScreens[flow.first](context) };
+  if (flow.erase) {
+    const from = state.unlocked && flow.erase === "settings" ? "settings" : "locked";
+    return { id: `erase|${from}|${state.unlocked}`, build: () => eraseConfirmation(context, from) };
+  }
   if (!state.unlocked) {
+    if (flow.exportLocked) return { id: "export-locked", build: () => lockedExportPage(context) };
     if (flow.unlock === "hello") return { id: "hello", build: () => helloWaiting(context) };
     if (flow.unlock === "recovery") return { id: "recovery", build: () => recoveryUnlock(context) };
-    const asking = state.prompt?.kind === "unlock" ? state.prompt.id : "";
-    return { id: `locked|${asking}|${state.hello && !flow.helloOff}|${flow.note ?? ""}`, build: () => locked(context) };
+    // A request to unlock is not in the key: the screen follows it by itself, so it never takes what is being typed. Nor is the note, which only a drawing after Windows Hello brings.
+    return { id: `locked|${state.hello && !flow.helloOff}`, build: () => locked(context) };
   }
   if (session.page === "settings") return { id: "settings", build: () => settingsScreen(context) };
-  if (session.page === "sync") return { id: "sync", build: () => syncScreen(context) };
   if (session.page === "import") return { id: "import", build: () => importScreen(context) };
+  if (session.page === "export") return { id: "export", build: () => exportPage(context) };
   return { id: "list", build: () => listScreen(context) };
 }
 
 function render() {
   const state = current; if (!state) return;
+  // The locked screen stays while it opens, with nothing of the vault under or over it; a lock or a failure meanwhile draws it again. Under a request's card nothing
+  // opens: the card would stay still meanwhile, and the first press on it would only end the opening.
+  const open = state.phase === "ready" && state.created && state.unlocked && !flow.setup && !state.requestWindow && !erasing(state) && !flow.erase;
+  if (opening) { if (open) return; opening(); opening = undefined; shown.screen = ""; }
+  else if (open && !shown.overlay && /\|(locked\||hello$)/.test(shown.screen)) { opening = openDial(screen, () => { opening = undefined; shown.screen = shown.screen.replace(/\|(locked\|.*|hello)$/, "|opened"); render(); }); if (opening) return; }
   const t = dictionary(state.language), context: Context = { state, t };
   document.documentElement.lang = state.language; document.documentElement.dataset.theme = state.theme; document.documentElement.toggleAttribute("data-request", state.requestWindow);
-  // Lock and the menu belong to an open vault, not to setup and not to the locked screens.
-  const open = state.phase === "ready" && state.created && state.unlocked && !flow.setup && !state.requestWindow, barKey = `${state.language}|${open}|${state.maximized}|${state.requestWindow}|${state.update}`;
-  // A menu or popover anchored in the bar loses its anchor when the bar is drawn again, so it closes first.
-  if (barKey !== shown.bar) { shown.bar = barKey; closePopoversIn(bar); bar.replaceChildren(titleBar(context, open)); }
   const next = pick(context), screenKey = `${state.language}|${next.id}`;
+  const exclusive = erasing(state) || !!flow.erase;
+  const ready = !exclusive && state.phase === "ready" && state.created && !flow.setup;
+  // The locked screen offers Recover and Erase there; the pages they open, the Windows Hello wait and the request window do not.
+  const lockedMenu = ready && !state.unlocked && !state.requestWindow && next.id.startsWith("locked|");
+  const mode = ready && state.unlocked && !state.requestWindow ? "open" : lockedMenu ? "locked" : "none";
+  const barKey = `${state.language}|${mode}|${state.maximized}|${state.requestWindow}|${state.update}|${exclusive}`;
+  // A menu or popover anchored in the bar loses its anchor when the bar is drawn again, so it closes first.
+  if (barKey !== shown.bar) {
+    shown.bar = barKey; closePopoversIn(bar);
+    bar.replaceChildren(titleBar(exclusive ? { state: { ...state, update: null }, t } : context, mode));
+  }
   if (screenKey !== shown.screen) {
+    // Another kind of screen (unlocking, Settings) fades: the one leaving goes in 0.1 s, then the new one comes in 0.16 s, never both at once. A screen drawn
+    // again as itself (a prompt on the locked screen, another language) does not move.
+    const before = shown.screen.split("|"), same = (id: string) => id === "hello" ? "locked" : id, moving = before.length > 1 && before[0] === state.language && same(before[1]) !== same(next.id.split("|")[0]) && !state.requestWindow;
+    // Locked just now, in view: the dial turns back to rest.
+    if (next.id.startsWith("locked|") && ["list", "settings", "import", "export"].includes(before[1]) && document.visibilityState === "visible") relock();
     shown.screen = screenKey; view.sheet(undefined);
     // What the screen left running (a timer, a listener, an open menu) stops with it.
     closePopovers(); watchers.length = 0; for (const leave of leavers.splice(0)) leave();
-    if (!state.unlocked || state.phase !== "ready") { resetSession(); view.modal(undefined); }
-    screen.replaceChildren(next.build());
+    if (!state.unlocked || state.phase !== "ready" || erasing(state)) { resetSession(); view.modal(undefined); }
+    if (moving) leave(screen, 1, copy => [copy.animate([{ opacity: 0 }], { duration: 100, easing: "ease-out", fill: "forwards" })]);
+    const page = next.build(); if (moving) page.classList.add("arrive");
+    screen.replaceChildren(page);
   }
   // A run or a permission waits over whatever is on screen. An unlock prompt is part of the locked screen itself, except in the request window, where it is the same card.
-  const asked = state.phase === "ready" && state.created && state.prompt && (state.requestWindow || state.prompt.kind !== "unlock") ? state.prompt : undefined;
-  const overlayKey = asked ? `${state.language}|${state.requestWindow}|${asked.id}|${asked.kind === "run" ? asked.problem ?? "" : ""}|${state.hello && !flow.helloOff}` : "";
+  const asked = !exclusive && state.phase === "ready" && state.created && state.prompt && (state.requestWindow || state.prompt.kind !== "unlock") ? state.prompt : undefined;
+  const overlayKey = asked ? `${state.language}|${state.requestWindow}|${asked.id}|${asked.kind === "run" ? asked.problem ?? "" : asked.kind === "pick" ? JSON.stringify(asked.options) : ""}|${state.hello && !flow.helloOff}|${state.proofValid}` : "";
+  // A refusal held for a pick is dropped once nothing waits for an answer, so it never outlives its pick.
+  if (!state.prompt) flow.pickFailed = undefined;
   if (overlayKey !== shown.overlay) {
+    const was = overlay.firstElementChild;
+    // A request that goes leaves as a dialog does; one that takes the place of another comes in still, so the backdrop does not blink.
+    if (!asked) leave(was, 40, dialogExit);
     shown.overlay = overlayKey; dialog?.dispose(); dialog = undefined; overlay.replaceChildren();
-    if (asked) { dialog = request(context, asked); overlay.append(dialog.root); }
+    if (asked) { dialog = request(context, asked); if (was) dialog.root.classList.add("swap"); overlay.append(dialog.root); }
   }
-  dialog?.updateWaiting(state.waiting);
+  dialog?.updateWaiting(state.waiting, state.batch, state.batchKey);
   screen.toggleAttribute("inert", Boolean(asked) || modal.childElementCount > 0);
   for (const watcher of watchers) watcher(state);
   // Closing while the recovery key is unsaved asks first; the question stays up until it is answered.
@@ -80,8 +117,25 @@ function render() {
 }
 
 function apply(state: AppState) {
+  const operation = state.erase?.operation;
+  if (operation) {
+    const stage = "phase" in operation ? "active" : operation.state;
+    const key = `${operation.id}|${stage}`;
+    if (observedErase !== key) {
+      observedErase = key;
+      if (operation.state === "cancelled") {
+        flow.erase = state.unlocked ? "settings" : "locked"; flow.eraseNote = "intact";
+      } else {
+        resetSession();
+        flow.first = "welcome"; flow.createAccount = undefined; flow.setup = undefined; flow.unlock = "locked";
+        flow.erase = undefined; flow.eraseNote = undefined; flow.exportLocked = undefined; flow.note = undefined;
+        flow.pickFailed = undefined; flow.pickCard = undefined; flow.helloOff = false; flow.hello++;
+        flow.eraseResult = operation.state === "complete" ? operation.result : undefined;
+      }
+    }
+  }
   current = state;
-  if (state.unlocked) { flow.unlock = "locked"; flow.note = undefined; }
+  if (state.unlocked) { flow.unlock = "locked"; flow.note = undefined; flow.exportLocked = undefined; }
   render();
 }
 
@@ -96,9 +150,11 @@ if (!window.vault) {
   // A dialog over the whole window holds everything else still until it is answered.
   view.modal = page => {
     if (page && !modal.childElementCount && document.activeElement instanceof HTMLElement) modalOpener = document.activeElement;
+    const was = modal.firstElementChild;
+    if (!page) leave(was, 45, dialogExit); else if (was && was !== page) page.classList.add("swap");
     modal.replaceChildren(...page ? [page] : []);
     const held = modal.childElementCount > 0;
-    for (const part of [bar, screen, overlay]) part.toggleAttribute("inert", held || part === screen && Boolean(current?.prompt && current.prompt.kind !== "unlock" && current.created));
+    for (const part of [bar, screen, overlay]) part.toggleAttribute("inert", held || part === screen && Boolean(current && !erasing(current) && !flow.erase && current.prompt && current.prompt.kind !== "unlock" && current.created));
     if (!held) {
       if (modalOpener?.isConnected && modalOpener.getClientRects().length) modalOpener.focus({ preventScroll: true });
       modalOpener = undefined;

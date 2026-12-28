@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { createEnvelope, hashProof, unlock } from "./crypto.js";
+import { createEnvelope, hashProof, rewrapMaster, unlock } from "./crypto.js";
 import { VaultMemory } from "./memory.js";
 import { stateInput, VaultError } from "./store.js";
 import type { VaultStore } from "./store.js";
@@ -62,6 +62,35 @@ export function createVaultUnlock(store: VaultStore, options: UnlockOptions = {}
           if (!memory.open(next.key, fresh)) throw new VaultError("locked");
           event("recovery", "allowed"); return { key: next.key, recovery: next.recovery, version: result.version };
         } catch (error) { throw error instanceof VaultError ? error : new VaultError("unavailable"); }
+        finally { opened.bytes.fill(0); }
+      });
+    },
+    /**
+     * Replaces the master password: the current one opens the vault key, which is wrapped again under the new one and written in a single atomic replace of the envelope,
+     * so the file on disk is always either the old envelope (the old password works) or the new one (the new password works), never neither. A wrong current password
+     * counts as any other wrong attempt. The recovery key is untouched and the memory is neither opened nor locked.
+     */
+    changePassword(current: string, next: string) {
+      return queue(async () => {
+        if (typeof next !== "string" || next.length < 15 || next.length > 128 || typeof current !== "string") throw new VaultError("invalid");
+        const { current: before, opened } = await authenticate(current, false);
+        try {
+          const state = await rewrapMaster(before.state!, opened.bytes, next), check = await unlock(state, next);
+          check.bytes.fill(0);
+          const result = await store.replace(state, before.version);
+          event("password", "allowed"); return { previous: before.version, version: result.version };
+        } catch (error) { throw error instanceof VaultError ? error : new VaultError("unavailable"); }
+        finally { opened.bytes.fill(0); }
+      });
+    },
+    /**
+     * Hands the raw vault key bytes and the envelope version to `use`, after the master password, counted as any other attempt. The bytes are zeroed when it ends,
+     * however it ends, and the memory is neither opened nor locked.
+     */
+    withKey<T>(password: string, use: (bytes: Uint8Array, version: number) => Promise<T>) {
+      return queue(async () => {
+        const { current, opened } = await authenticate(password, false);
+        try { return await use(opened.bytes, current.version); }
         finally { opened.bytes.fill(0); }
       });
     },

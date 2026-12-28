@@ -73,7 +73,7 @@ try {
     assert.equal((await localSync.status()).failure.cause, cause); regression(2);
   }
   await rename(join(measuredFolder, "Vault Sync", idleHeader.datasetId), join(measuredFolder, "missing-dataset"));
-  try { await reject(() => measured.service.sync.pulse(), "sync_folder_missing"); assert.equal((await measured.service.sync.status()).failure.cause, "sync_folder_missing"); regression(2); } finally { await rename(join(measuredFolder, "missing-dataset"), join(measuredFolder, "Vault Sync", idleHeader.datasetId)); }
+  try { await reject(() => measured.service.sync.pulse(), "local_incomplete"); assert.equal((await measured.service.sync.status()).failure.cause, "local_incomplete"); regression(2); } finally { await rename(join(measuredFolder, "missing-dataset"), join(measuredFolder, "Vault Sync", idleHeader.datasetId)); }
   await measured.service.sync.pulse(); assert.equal((await measured.service.sync.status()).failure, null); regression(1);
   stage = "hard-linked stage process crashes";
   for (const point of ["stage", "swap", "state"]) {
@@ -149,8 +149,8 @@ try {
   const match = /^(\d+)-(.+)\.vsync$/.exec(name), address = { datasetId: config.datasetId, deviceId: config.deviceId, generationId: config.generationId, type: "batch", sequence: Number(match[1]), packageId: match[2] }, payload = await openSync(key(a), address, original), foreign = await sealSync(key(a), { ...address, datasetId: randomUUID() }, payload);
   await writeFile(batchPath, foreign); await reject(() => b.api.sync.now(), "invalid"); assert.equal(await storeHash(b), before); checks += 2;
   await writeFile(batchPath, await sealSync(key(a), { ...address, deviceId: randomUUID() }, payload)); await reject(() => b.api.sync.now(), "invalid"); assert.equal(await storeHash(b), before); checks += 2;
-  await writeFile(batchPath, original); await rename(batchPath, batchPath.replace(".vsync", "-SCOUT.vsync")); await writeFile(`${batchPath}.partial`, original.slice(0, 12)); await writeFile(join(batchFolder, ".partial-download"), original.slice(0, 12)); await sync(b); assert.equal(await storeHash(b), before); checks++;
-  await rename(batchPath.replace(".vsync", "-SCOUT.vsync"), batchPath); await sync(b); await equal(a, b);
+  await writeFile(batchPath, original); await rename(batchPath, batchPath.replace(".vsync", "-LAPTOP.vsync")); await writeFile(`${batchPath}.partial`, original.slice(0, 12)); await writeFile(join(batchFolder, ".partial-download"), original.slice(0, 12)); await sync(b); assert.equal(await storeHash(b), before); checks++;
+  await rename(batchPath.replace(".vsync", "-LAPTOP.vsync"), batchPath); await sync(b); await equal(a, b);
   stage = "sequence gap";
   await change(a, login.id, "synthetic-gap-one"); await sync(a); const gapState = await state(a), gapName = (await readdir(batchFolder)).find(name => name.startsWith(`${gapState.sequence}-`)), gapPath = join(batchFolder, gapName), gapBytes = await readFile(gapPath, "utf8"); await rename(gapPath, `${gapPath}.partial`); await change(a, login.id, "synthetic-gap-two"); await sync(a); const gapHash = await storeHash(b), applied = (await state(b)).index;
   await reject(() => b.api.sync.now(), "sync_gap"); assert.equal(await storeHash(b), gapHash); assert.equal((await state(b)).index, applied); await writeFile(gapPath, gapBytes); await sync(b); await equal(a, b); checks += 3;
@@ -424,8 +424,8 @@ try {
   await scheduledApi.lock(); scheduledClock = 70000; await scheduledApi.unlock(password); assert.equal((await scheduledApi.sync.status()).lastSynced, new Date(70000).toISOString()); await scheduledApi.close(); await scheduledService.shutdown(); checks++;
   stage = "CLI languages and family consent";
   process.env.VAULT_HOME = a.home; const lines = [], answers = [], io = { isTTY: () => true, async ask() { return answers.shift(); }, write(value) { lines.push(value); }, error(value) { lines.push(value); }, out(value) { lines.push(value); }, err(value) { lines.push(value); } };
-  process.env.LC_ALL = "en"; assert.equal(await main(["sync", "status"], io), 0); assert.equal(lines.some(line => line.startsWith("Folder: ")), true); assert.equal(lines.some(line => line.includes("pending changes")), true); checks += 3;
-  lines.length = 0; process.env.LC_ALL = "es"; assert.equal(await main(["sync", "status"], io), 0); assert.equal(lines.some(line => line.startsWith("Carpeta: ")), true); assert.equal(lines.some(line => line.includes("cambios pendientes")), true); checks += 3;
+  process.env.LC_ALL = "en"; assert.equal(await main(["local", "status"], io), 0); assert.equal(lines.some(line => line.startsWith("Folder: ")), true); assert.equal(lines.some(line => line.startsWith("State: ")), true); checks += 3;
+  lines.length = 0; process.env.LC_ALL = "es"; assert.equal(await main(["local", "status"], io), 0); assert.equal(lines.some(line => line.startsWith("Carpeta: ")), true); assert.equal(lines.some(line => line.startsWith("Estado: ")), true); checks += 3;
   lines.length = 0; process.env.VAULT_HOME = join(scratch, "no-consent"); answers.push("no"); assert.equal(await main(["sync", "setup", join(scratch, "refused")], io), 1); await assert.rejects(() => readdir(process.env.VAULT_HOME)); assert.equal(lines.some(line => line.includes("fortaleza")), true); checks += 3;
   stage = "secret-free folder and local records";
   for (const path of await files(folder)) { const content = await readFile(path, "utf8"); for (const secret of new Set(hidden)) assert.equal(content.includes(secret), false); }

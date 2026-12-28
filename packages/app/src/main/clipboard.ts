@@ -69,7 +69,7 @@ export function createClipboard(port: ClipboardPort, options: { ms?: number; tim
       });
     },
     /** Clears now if the clipboard still holds the last copy; resolves once it is done. */
-    flush: () => enqueue(() => finish(held, false)),
+    flush: (retry = false) => enqueue(() => finish(held, retry)),
     /** Stops accepting new copies and clears the final one after any accepted writes finish. */
     close() { closing = true; return enqueue(() => finish(held, false)); },
     pending: () => held !== undefined,

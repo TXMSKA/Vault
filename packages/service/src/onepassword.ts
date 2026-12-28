@@ -49,7 +49,7 @@ export async function onePassword(zip: Zip): Promise<Parsed> {
       const item = object(raw), details = object(item?.details) ?? {}, overview = object(item?.overview) ?? {}; if (!item) throw invalid();
       const title = str(overview.title), state = str(item.state) || "active", code = str(item.categoryUuid);
       if (state !== "active" && state !== "archived") { out.unmapped.push({ name: title || code, reason: "state" }); continue; }
-      const kind: Kind = code === "001" || code === "005" ? "login" : code === "002" ? "card" : code === "003" ? "note" : code === "006" ? "doc" : code === "100" || code === "114" ? "key" : "custom";
+      const kind: Kind = code === "001" || code === "005" ? "login" : code === "002" ? "card" : code === "003" ? "note" : code === "006" ? "doc" : code === "114" ? "ssh" : code === "100" ? "key" : "custom";
       const entry = draft(kind, title); entry.favorite = Number(item.favIndex) > 0; entry.note = str(details.notesPlain);
       const attached: Attached[] = [];
       const attach = (file: unknown) => {
@@ -82,6 +82,7 @@ export async function onePassword(zip: Zip): Promise<Parsed> {
             const known = CARD.find(([pattern]) => pattern.test(id) || pattern.test(label));
             if (known) { const slot = entry.fields.find(f => f.id === known[1])!; if (!slot.value) { slot.value = known[1] === "expiry" ? read.text.replace(/^(\d{2})\/\d{2}(\d{2})$/, "$1/$2") : read.text; continue; } }
           }
+          if (kind === "ssh" && (read.kind === "sshKey" || id === "private_key" || id === "privatekey" || label === "private key")) { set(entry, "privateKey", read.text); continue; }
           if (kind === "key" && read.text && (read.kind === "sshKey" || id === "reg_code" || id === "private_key" || /^(license key|private key)$/.test(label))) { const slot = entry.fields.find(f => f.id === (id === "reg_code" || label === "license key" ? "license" : "key"))!; if (!slot.value) { slot.value = read.text; for (const [more, name, value] of read.more ?? []) put(entry, more, name, value); continue; } }
           put(entry, id || "field", title || "Field", read.text, read.secret || /password|pin|secret/.test(id));
           for (const [more, name, value] of read.more ?? []) put(entry, `${id}-${more}`, `${title} ${name.toLowerCase()}`, value);

@@ -11,7 +11,7 @@ import { KINDS, decrypt } from "vault-core";
 import { Vault } from "../src/vault.ts";
 import { csv, parseText, parseZip } from "../src/imports.ts";
 import { openZip } from "../src/zip.ts";
-import { DOCUMENT, MiB, NOTE_FILE, SECRET, appleCsv, bitwardenCsv, bitwardenJson, bitwardenZip, chromeCsv, firefoxCsv, genericCsv, keepassCsv, keepassXcCsv, keepassXml, onePasswordCsv, onePux, zip } from "./import-fixtures.mjs";
+import { sshFixture, DOCUMENT, MiB, NOTE_FILE, SECRET, appleCsv, bitwardenCsv, bitwardenJson, bitwardenZip, chromeCsv, firefoxCsv, genericCsv, keepassCsv, keepassXcCsv, keepassXml, onePasswordCsv, onePux, zip } from "./import-fixtures.mjs";
 
 const parent = resolve(fileURLToPath(new URL("../../../.test-tmp/", import.meta.url))); await mkdir(parent, { recursive: true });
 const scratch = await mkdtemp(join(parent, "service-import-")), password = "Synthetic import master password";
@@ -72,13 +72,13 @@ try {
   stage = "Bitwarden JSON and zip";
   const bw = await make("bitwarden");
   ({ preview, result } = await run(bw, bitwardenJson()));
-  check.equal(preview.source, "bitwarden"); check.deepEqual(preview.kinds, { login: 1, note: 1, card: 1, custom: 1, key: 1 });
+  check.equal(preview.source, "bitwarden"); check.deepEqual(preview.kinds, { login: 1, note: 1, card: 1, custom: 1, ssh: 1 });
   check.deepEqual(unmappedOf(preview), ["history:Bitwarden Ñ", "passkey:Bitwarden Ñ", "state:Borrado"]);
   const [bwLogin] = await byTitle(bw, "Bitwarden Ñ");
   check.equal(bwLogin.favorite, true); check.equal(value(bwLogin, "website-2"), "https://bw2.example.test"); check.equal(value(bwLogin, "folder"), "Trabajo"); check.equal(bwLogin.note, "nota\ncon salto");
   check.equal(bwLogin.fields.find(field => field.name === "PIN").secret, true); check.equal(bwLogin.fields.find(field => field.name === "Flag").value, "true"); check.equal(bwLogin.totp.startsWith("otpauth://"), true);
   const [bwCard] = await byTitle(bw, "Tarjeta BW"); check.equal(value(bwCard, "expiry"), "03/29"); check.equal(value(bwCard, "securityCode"), "321");
-  check.equal(value((await byTitle(bw, "SSH BW"))[0], "key").includes("BEGIN PRIVATE KEY"), true); check.equal((await byTitle(bw, "Identidad BW"))[0].fields.find(field => field.name === "Social security number").secret, true);
+  check.equal(value((await byTitle(bw, "SSH BW"))[0], "privateKey") === sshFixture, true); check.equal((await byTitle(bw, "Identidad BW"))[0].fields.find(field => field.name === "Social security number").secret, true);
   const bz = await make("bitwarden-zip");
   ({ preview, result } = await run(bz, bitwardenZip()));
   check.equal(preview.source, "bitwarden"); check.equal(preview.files, 2); check.equal(result.files, 2);
@@ -299,9 +299,9 @@ try {
   const pux = items => zip([["export.data", JSON.stringify({ accounts: [{ vaults: [{ attrs: { name: "V" }, items }] }] })]]);
   const puxItem = (code, title, fields, history = []) => ({ categoryUuid: code, state: "active", overview: { title }, details: { loginFields: [], notesPlain: "", passwordHistory: history, sections: [{ title: "", fields: fields.map(([id, name, shape]) => ({ id, title: name, value: shape })) }] } });
   ({ preview } = await run(keep, pux([puxItem("001", "Pux object login", [["email", "Email", { email: { email_address: "qa@example.test", provider: "QA provider" } }]], [{ value: "old" }]),
-    puxItem("114", "Pux ssh", [["private_key", "private key", { sshKey: { privateKey: "fake-private", metadata: { privateKey: "fake-private", publicKey: "fake-public", fingerprint: "SHA256:fake", keyType: "ed25519" } } }]])])));
+    puxItem("114", "Pux ssh", [["private_key", "private key", { sshKey: { privateKey: sshFixture, metadata: { privateKey: sshFixture, publicKey: "fake-public", fingerprint: "SHA256:fake", keyType: "ed25519" } } }]])])));
   const [puxLogin] = await byTitle(keep, "Pux object login"), [puxKey] = await byTitle(keep, "Pux ssh");
-  check.equal(value(puxLogin, "email"), "qa@example.test"); check.equal(value(puxLogin, "email-provider"), "QA provider"); check.equal(value(puxKey, "key"), "fake-private"); check.equal(value(puxKey, "public-key"), "fake-public"); check.equal(value(puxKey, "fingerprint"), "SHA256:fake");
+  check.equal(value(puxLogin, "email"), "qa@example.test"); check.equal(value(puxLogin, "email-provider"), "QA provider"); check.equal(puxKey.kind, "ssh"); check.equal(value(puxKey, "privateKey") === sshFixture, true); check.equal(value(puxKey, "publicKey").endsWith(" Pux ssh"), true); check.equal(value(puxKey, "fingerprint") === value((await byTitle(bw, "SSH BW"))[0], "fingerprint"), true);
   check.deepEqual(unmappedOf(preview), ["history:Pux object login"]);
 
   stage = "round two: Bitwarden zip layout by item name";

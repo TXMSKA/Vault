@@ -1,4 +1,5 @@
 // Synthetic exports in each product's layout, for the import tests and the app smoke. Every value is invented; the secrets are marked so a test can look for them.
+import { generateKeyPairSync } from "node:crypto";
 import { crc32, deflateRawSync } from "node:zlib";
 export const SECRET = "synthetic-import-secret", MiB = 1024 * 1024;
 /** A zip archive. A file is [name, bytes, options]; `declared`, `flags`, `method` and `packed` let a test lie in the directory the way a hostile archive would. */
@@ -47,6 +48,7 @@ export function onePux({ big = false } = {}) {
   if (big) files.push(["files/BIG___big.bin", Buffer.alloc(20 * MiB + 1)], ["files/EXACT___exact.bin", Buffer.alloc(20 * MiB, 7)]);
   return zip(files);
 }
+export const sshFixture = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 /** Bitwarden's JSON export: the four documented item types, a folder, custom fields of each documented kind, a trashed item and a passkey. */
 export function bitwardenJson() {
   const base = { organizationId: null, folderId: null, reprompt: 0, favorite: false, collectionIds: null, revisionDate: "2026-01-01T00:00:00.000Z", creationDate: "2026-01-01T00:00:00.000Z", deletedDate: null, passwordHistory: null, notes: null, fields: [] };
@@ -56,7 +58,7 @@ export function bitwardenJson() {
     { ...base, id: "I2", type: 2, name: "Nota BW", notes: "texto de la nota", secureNote: { type: 0 } },
     { ...base, id: "I3", type: 3, name: "Tarjeta BW", card: { cardholderName: "Alex", brand: "Visa", number: "4111111111111111", expMonth: "3", expYear: "2029", code: "321" } },
     { ...base, id: "I4", type: 4, name: "Identidad BW", identity: { title: "Sra", firstName: "Alex", lastName: "Ñ", address1: "1 Calle", city: "Madrid", country: "ES", email: "a@example.test", ssn: "000-00-0000", passportNumber: "P123" } },
-    { ...base, id: "I5", type: 5, name: "SSH BW", sshKey: { privateKey: ["-----BEGIN ", "PRIVATE KEY-----\nsynthetic\n-----END ", "PRIVATE KEY-----"].join(""), publicKey: "ssh-ed25519 AAAA synthetic", keyFingerprint: "SHA256:synthetic" } },
+    { ...base, id: "I5", type: 5, name: "SSH BW", sshKey: { privateKey: sshFixture, publicKey: "ssh-ed25519 AAAA synthetic", keyFingerprint: "SHA256:synthetic" } },
     { ...base, id: "I6", type: 1, name: "Borrado", deletedDate: "2026-02-01T00:00:00.000Z", login: { uris: [], username: "x", password: "y" } },
   ] });
 }

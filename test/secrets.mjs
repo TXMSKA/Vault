@@ -127,6 +127,10 @@ synthetic
   const base = git(fixtureHistory, ["commit-tree", baseTree, "-m", "fixture"]).trim();
   git(fixtureHistory, ["update-ref", "refs/heads/master", base]);
   expectClean(fixtureHistory, fixtureScanner);
+  // In the working tree it is allowed with either line end, and only as that content at that path.
+  for (const end of ["\n", "\r\n"]) { write(fixtureHistory, fixturePath, `${pem}${end}synthetic${end}`); expectClean(fixtureHistory, fixtureScanner); }
+  write(fixtureHistory, "copy.txt", `${pem}\r\nsynthetic\r\n`); expectFinding(fixtureHistory, pem, "pem-private-key", "worktree:copy.txt", fixtureScanner); rmSync(join(fixtureHistory, "copy.txt"));
+  write(fixtureHistory, fixturePath, `${pem}\r\nother\r\n`); expectFinding(fixtureHistory, pem, "pem-private-key", `worktree:${fixturePath}`, fixtureScanner); rmSync(join(fixtureHistory, fixturePath));
   git(fixtureHistory, ["update-index", "--index-info"], `100644 ${blob}\tzz-copy.txt\n`);
   const copyTree = git(fixtureHistory, ["write-tree"]).trim();
   const copied = git(fixtureHistory, ["commit-tree", copyTree, "-p", base, "-m", "copy of fixture"]).trim();

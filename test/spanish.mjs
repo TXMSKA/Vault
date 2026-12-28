@@ -1,4 +1,4 @@
-// Every Spanish text a person reads in Vault is neutral and impersonal: no voseo and no tuteo (Tom, 2026-10-09).
+// Every Spanish text a person reads in Vault is neutral and impersonal: no voseo and no tuteo.
 // This check reads the Spanish side of every copy pair in the command line, the client and the service, the Spanish instruction of the recovery kit
 // (packages/client/src/kit.ts), the Spanish strings of the installer (packages/app/installer/installer.nsh), the Spanish half of the release notes
 // (docs/release-notes.md) and the Spanish signing lines of the release (scripts/release-files.mjs), and fails on second-person pronouns, voseo and
@@ -62,6 +62,13 @@ else notes.slice(start).split("\n").forEach((line, index) => { if (line.trim() &
 // The signing lines of the release.
 const signing = readFileSync(join(root, "scripts", "release-files.mjs"), "utf8");
 for (const match of signing.matchAll(/\bes: "([^"]*)"/g)) judge(match[1], `scripts/release-files.mjs:${signing.slice(0, match.index).split("\n").length}`);
+
+// The phone app's Spanish dictionary (remote/web/i18n.js): every string, with the function ones called on sample values.
+{
+  const { ES } = await import(new URL("../remote/web/i18n.js", import.meta.url).href);
+  const each = (value, where) => { if (typeof value === "string") judge(value, where); else if (typeof value === "function") judge(String(value(1, 2)), where); else if (Array.isArray(value)) value.forEach(v => each(v, where)); else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) each(v, where + "." + k); };
+  for (const [key, value] of Object.entries(ES)) each(value, "remote/web/i18n.js:" + key);
+}
 
 if (problems.length) { console.error(`Spanish copy check failed: ${problems.length} second-person forms.\n${problems.join("\n")}`); process.exitCode = 1; }
 else console.log(`Spanish copy: ${checked} texts checked, impersonal.`);

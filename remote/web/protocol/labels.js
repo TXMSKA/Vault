@@ -1,0 +1,25 @@
+// Every label of the remote approval protocol, in one place. Version 1.
+export const SALT = 'vault-remote-v1';
+export const AAD_PREFIX = 'vault-remote-v1|';
+/** WebAuthn registration challenge = SHA-256(PAIR_CHALLENGE_PREFIX + pairId). */
+export const PAIR_CHALLENGE_PREFIX = 'vault-remote-v1-pair:';
+/** "Approve all" challenge = SHA-256(BATCH_CHALLENGE_PREFIX + the text of every request in the order sent, one per line): one assertion covers the whole list. */
+export const BATCH_CHALLENGE_PREFIX = 'vault-remote-v1-batch:';
+export const SLOT_PREFIX = 'vault-remote-v1 slot|';
+export const PASSWORD_PREFIX = 'vault-remote-v1 pw|';
+export const SPAKE2_M_SEED = 'vault-remote-v1 SPAKE2 M';
+export const SPAKE2_N_SEED = 'vault-remote-v1 SPAKE2 N';
+export const CODE_SECRET_INFO = 'vault-remote-v1 code secret';
+export const CONFIRM_INFO = 'vault-remote-v1 confirmation';
+export const IDENTITY_VAULT = 'vault';
+export const IDENTITY_PHONE = 'phone';
+/** Unlock from the phone. The PRF input of the pairing's passkey = SHA-256(UNLOCK_PRF_PREFIX + pairId). */
+export const UNLOCK_PRF_PREFIX = 'vault-remote-v1-unlock-prf|';
+export const UNLOCK_SHARE_INFO = 'unlock-share|';
+export const UNLOCK_ENC_INFO = 'unlock-enc';
+export const UNLOCK_AAD_PREFIX = 'vault-remote-v1-unlock|';
+export const UNLOCK_WRAP_INFO = 'unlock-wrap|';
+export const UNLOCK_WRAP_AAD_PREFIX = 'vault-remote-v1-unlock-wrap|';
+export const UNLOCK_BOX_INFO = 'unlock-box';
+/** Unlock challenge = SHA-256(UNLOCK_CHALLENGE_PREFIX + request text), so an unlock can never pass as an approval. */
+export const UNLOCK_CHALLENGE_PREFIX = 'vault-remote-v1-unlock:';

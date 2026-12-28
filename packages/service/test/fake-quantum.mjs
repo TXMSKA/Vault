@@ -2,18 +2,21 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { gzipSync } from "node:zlib";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
 // Tokens and codes remain inside this fixture; only fixed test locations reach output.
-export async function fakeQuantum() {
+export async function fakeQuantum({ copy } = {}) {
   const accounts = new Map(), codes = new Map(), access = new Map(), refresh = new Map(), requests = [], credentials = [], held = new Set();
-  const counters = { signin: 0, refresh: 0, revoke: 0, pages: 0, usage: 0, foreign: 0, busy: 0, bootstrap: 0, me: 0, changes: 0, held: 0, maxHeld: 0, legal: 0, legalInflight: 0, legalMax: 0, keys: 0 }, controls = { busy: 0, unavailable: false, badHash: false, lostDatasetResponse: 0, postCreateListingFailure: 0, objectWriteFailure: 0, feedHoldMs: 25000, feedRetryAfter: 0, feedFailure: 0, bootstrapFailure: 0, deviceRevoked: false, accountMismatch: false, registrationBetaRequired: false, legalBlock: null, legalRetryAfter: null, legalFailure: 0, legalStatus: 429 };
+  const counters = { signin: 0, refresh: 0, revoke: 0, pages: 0, usage: 0, foreign: 0, busy: 0, bootstrap: 0, me: 0, changes: 0, held: 0, maxHeld: 0, legal: 0, legalInflight: 0, legalMax: 0, keys: 0 }, controls = { busy: 0, unavailable: false, badHash: false, lostDatasetResponse: 0, postCreateListingFailure: 0, objectWriteFailure: 0, feedHoldMs: 25000, feedRetryAfter: 0, feedFailure: 0, bootstrapFailure: 0, deviceRevoked: false, accountMismatch: false, registrationBetaRequired: false, legalBlock: null, legalRetryAfter: null, legalFailure: 0, legalStatus: 429, gzip: false };
   const account = email => { if (!accounts.has(email)) accounts.set(email, { email, accountId: randomUUID(), datasets: new Map(), plan: true, full: false, refuseRefresh: false, missingPolicies: [], deviceRevoked: false, sequences: new Map() }); return accounts.get(email); };
   const wake = () => { for (const pending of [...held]) pending.wake(); };
   const used = owner => [...owner.datasets.values()].reduce((sum, dataset) => sum + [...dataset.values()].reduce((size, row) => size + Math.max(1, row.bytes.length), 0), 0);
   const opaque = () => { const value = randomBytes(32).toString("base64url"); credentials.push(value); return value; };
   const pair = chain => { const accessToken = opaque(), refreshToken = opaque(); access.set(accessToken, { chain, expired: false }); refresh.set(refreshToken, { chain, used: false }); return { accessToken, refreshToken, tokenType: "Bearer", expiresIn: 900, deviceId: chain.registration, account_id: chain.account.accountId, syntheticMetadata: true }; };
-  const json = (res, code, value) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(value)); };
+  // With controls.gzip the answer is compressed the way a CDN in front of Quantum may do it, with the compressed Content-Length.
+  const send = (res, code, headers, bytes) => { if (controls.gzip && /\bgzip\b/.test(String(res.req?.headers["accept-encoding"] ?? ""))) { bytes = gzipSync(bytes); headers = { ...headers, "Content-Encoding": "gzip", "Content-Length": bytes.length, Vary: "Accept-Encoding" }; } res.writeHead(code, headers); res.end(bytes); };
+  const json = (res, code, value) => send(res, code, { "Content-Type": "application/json" }, Buffer.from(JSON.stringify(value)));
   const error = (res, status, code, fields = {}) => json(res, status, { error: { code, message: "Synthetic Quantum failure", fields, requestId: randomUUID() } });
   const body = async req => { const parts = []; for await (const part of req) parts.push(part); return Buffer.concat(parts); };
   const server = createServer((req, res) => { void (async () => {
@@ -39,8 +42,13 @@ export async function fakeQuantum() {
     if (!token || token.expired || token.chain.revoked) return error(res, 401, "unauthorized");
     const chain = token.chain, owner = chain.account; requests.push({ method, path, url: `${path}${url.search}`, computer: chain.computer });
     if (chain.deviceRevoked || owner.deviceRevoked || controls.deviceRevoked) return error(res, 403, "device_revoked");
+    if (copy && /^\/v1\/(?:datasets(?:\/|$)|changes$)/.test(path)) {
+      const reply = await copy({ method, path: `${path}${url.search}`, headers: req.headers, bytes: await body(req), accountId: owner.accountId, computer: chain.computer, chain: chain.registration, bearer: raw });
+      res.writeHead(reply.status, reply.headers);
+      return res.end(reply.body === null ? undefined : Buffer.isBuffer(reply.body) ? reply.body : JSON.stringify(reply.body));
+    }
     if (path === "/v1/oauth/revoke" && method === "POST") { chain.revoked = true; counters.revoke++; wake(); return json(res, 200, { success: true }); }
-    if (path === "/v1/me" && method === "GET") { counters.me++; return json(res, 200, { accountId: controls.accountMismatch ? randomUUID() : owner.accountId, email: owner.email, displayName: null, plans: [], devices: [], twoFactorEnabled: false, createdAt: new Date(0).toISOString(), consentRequired: owner.missingPolicies.some(policy => policy.id !== "beta"), deleteAt: null, syntheticMetadata: true }); }
+    if (path === "/v1/me" && method === "GET") { counters.me++; return json(res, 200, { accountId: controls.accountMismatch ? randomUUID() : owner.accountId, email: owner.email, displayName: owner.displayName ?? null, plans: [], devices: [], twoFactorEnabled: false, createdAt: new Date(0).toISOString(), consentRequired: owner.missingPolicies.some(policy => policy.id !== "beta"), deleteAt: null, syntheticMetadata: true }); }
     if (path === "/v1/bootstrap" && method === "GET") { counters.bootstrap++; if (controls.bootstrapFailure > 0) { controls.bootstrapFailure--; return error(res, 503, "identity_unavailable"); } return json(res, 200, { accountId: owner.accountId, app: "vault", device: { id: chain.registration, name: "Synthetic computer" }, capabilities: { managedSync: { vault: owner.plan } }, plans: [], pool: { poolBytes: owner.poolBytes === undefined ? 100000000 : owner.poolBytes, usedBytes: used(owner) }, legal: { missing: owner.missingPolicies }, spaces: [], after: null, cursors: { spaces: null }, syntheticMetadata: true }); }
     if (path === "/v1/legal/requirements" && method === "GET") {
       counters.legal++; counters.legalInflight++; counters.legalMax = Math.max(counters.legalMax, counters.legalInflight);
@@ -87,7 +95,7 @@ export async function fakeQuantum() {
     }
     const name = decodeURIComponent(match[2] ?? ""), previous = dataset.get(name);
     if (["PUT", "DELETE"].includes(method) && name.startsWith("writers/") && name.split("/")[1] !== chain.computer) { counters.foreign++; return error(res, 403, "writer_forbidden"); }
-    if (method === "GET") { if (!previous) return error(res, 404, "not_found"); res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": previous.bytes.length, "X-Content-SHA256": controls.badHash ? "0".repeat(64) : digest(previous.bytes) }); return res.end(previous.bytes); }
+    if (method === "GET") { if (!previous) return error(res, 404, "not_found"); return send(res, 200, { "Content-Type": "application/octet-stream", "Content-Length": previous.bytes.length, "X-Content-SHA256": controls.badHash ? "0".repeat(64) : digest(previous.bytes) }, previous.bytes); }
     if (method === "PUT") {
       const bytes = await body(req); if (req.headers["content-type"] !== "application/octet-stream" || Number(req.headers["content-length"]) !== bytes.length || req.headers["x-content-sha256"] !== digest(bytes)) return error(res, 400, "invalid_request");
       if (controls.objectWriteFailure > 0) { controls.objectWriteFailure--; return error(res, 503, "storage_unavailable"); }

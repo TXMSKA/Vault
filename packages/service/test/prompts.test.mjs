@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/
 import { startService } from "../src/server.ts";
 import { PROMPT_LIMITS } from "../src/prompts.ts";
 import { routes } from "../src/routes.ts";
-import { START_GUARD_MS } from "../src/starter.ts";
+import { RESTART_GUARD_MS, START_GUARD_MS } from "../src/starter.ts";
 import { connect, VaultClientError } from "../../client/dist/index.js";
 import { newEntry, VaultMemory } from "vault-core";
 import { main } from "../../cli/src/main.ts";
@@ -73,7 +73,7 @@ try {
     const app = { id: "vault-app" }, batch = { id: randomUUID(), project: "Example" };
     memory.open({}, memory.ticket());
     const answer = approve.handle({
-      app, body: { id: batch.id, password: "synthetic" }, lifecycle: { requirePresence() {} },
+      app, body: { id: batch.id, password: "synthetic" }, lifecycle: { requirePresence() {}, proved() {} },
       runs: { pending: () => batch, start() { starts++; } },
       vault: { memory, auth: { unlock: async () => {} }, environment: () => { reading.resolve(); return values.promise; } },
     });
@@ -86,7 +86,7 @@ try {
   stage = "settings";
   {
     const c = clock(), { home, service } = await begin("settings", c);
-    const ui = await as(home, "vault-app"), cli = await as(home, "vault-cli"), plain = await joined(home, cli, "synthetic-app"), agent = await joined(home, cli, "synthetic-agent", "agent");
+    const ui = await as(home, "vault-app"), cli = await as(home, "vault-cli"), plain = await joined(home, ui, "synthetic-app"), agent = await joined(home, ui, "synthetic-agent", "agent");
     // Nothing is written until the first change, and the running service starts on the five minutes the defaults name.
     check.deepEqual(await ui.settings.get(), defaults); check.deepEqual(await cli.settings.get(), defaults); check.equal((await ui.status()).idleMs, 300000);
     await assert.rejects(() => stat(join(home, "settings.json"))); checks++;
@@ -142,13 +142,13 @@ try {
   {
     const c = clock(), { home, service } = await begin("prompts", c, { prompts: { waitMs: 5000 } }), S = service;
     const ui = await as(home, "vault-app"), cli = await as(home, "vault-cli");
-    const asker = await joined(home, cli, "synthetic-app"), other = await joined(home, cli, "other-app"), third = await joined(home, cli, "third-app"), fourth = await joined(home, cli, "fourth-app"), agent = await joined(home, cli, "claude-code", "agent");
+    const asker = await joined(home, ui, "synthetic-app"), other = await joined(home, ui, "other-app"), third = await joined(home, ui, "third-app"), fourth = await joined(home, ui, "fourth-app"), agent = await joined(home, ui, "claude-code", "agent");
     const askerAuth = `Bearer ${asker.token()}`, queue = async () => { S.prompts.limits.waitMs = 300; try { return note(await ui.prompts.list()); } finally { S.prompts.limits.waitMs = 5000; } };
     check.deepEqual({ total: PROMPT_LIMITS.total, perApp: PROMPT_LIMITS.perApp, expiresMs: PROMPT_LIMITS.expiresMs, waitMs: PROMPT_LIMITS.waitMs, guard: START_GUARD_MS }, { total: 50, perApp: 5, expiresMs: 300000, waitMs: 25000, guard: 30000 });
     const project = newEntry("env"); project.title = "synthetic-project"; project.fields = [{ id: "SYNTHETIC_PROJECT_VALUE", name: "Synthetic variable", secret: true, value: canary }];
     await ui.create(password); await ui.entries.save(project, 0); await ui.lock();
-    for (const api of [asker, cli, agent]) await rejects(() => api.prompts.list(), "forbidden");
-    for (const api of [asker, cli, agent]) await rejects(() => api.prompts.dismiss(randomUUID()), "forbidden");
+    for (const api of [asker, agent]) await rejects(() => api.prompts.list(), "forbidden"); await cli.prompts.list();
+    for (const api of [asker, agent]) await rejects(() => api.prompts.dismiss(randomUUID()), "forbidden");
     await rejects(() => agent.prompts.unlock(), "forbidden"); await rejects(() => agent.permissions.request(), "forbidden"); await rejects(() => agent.prompts.wait(randomUUID()), "forbidden");
     // With nothing waiting the call holds for the wait and then answers an empty list.
     S.prompts.limits.waitMs = 300; const none = await timed(() => ui.prompts.list()); S.prompts.limits.waitMs = 5000;
@@ -159,7 +159,8 @@ try {
     const shown = await timed(() => ui.prompts.list()); note(shown.value);
     check.equal(shown.ms < 4000, true); check.deepEqual(shown.value, [{ id: first.id, kind: "unlock", app: { id: "synthetic-app", name: "Synthetic synthetic-app" }, createdAt: iso(c.time), expiresAt: first.expiresAt, summary: { reason: "synthetic reason" } }]);
     const bare = await asker.prompts.unlock(), edge = await asker.prompts.unlock("x".repeat(120));
-    check.deepEqual((await queue()).map(p => p.summary.reason), ["synthetic reason", null, "x".repeat(120)]);
+    // One app's repeated asks share its pending unlock (request-flow.test.mjs covers apps that ask together), so the first reason is the one shown.
+    check.equal(bare.id, first.id); check.equal(edge.id, first.id); check.deepEqual((await queue()).map(p => p.summary.reason), ["synthetic reason"]);
     for (const bad of [{ reason: "" }, { reason: "   " }, { reason: "x".repeat(121) }, { reason: "line\nbreak" }, { reason: `${String.fromCharCode(0x202e)}reversed` }, { reason: 5 }, { reason: null }, { why: "x" }, { reason: "fine", extra: 1 }, []]) check.equal((await probe(S, "/v1/prompts/unlock", { method: "POST", auth: askerAuth, body: bad })).status, 400);
     for (const bad of ["", "   ", "x".repeat(121), "a\tb", 5]) await rejects(() => asker.prompts.unlock(bad), "invalid");
     check.equal((await probe(S, "/v1/prompts/unlock", { method: "POST", auth: `Bearer ${agent.token()}`, body: {} })).status, 403);
@@ -196,7 +197,7 @@ try {
     stage = "prompt queue: runs";
     const quiet = [process.execPath, "-e", ""], ask = commands => ({ project: "synthetic-project", commands, cwd: scratch, env: { SYNTHETIC_ENV_VALUE: canary } });
     const arrivingRun = timed(() => ui.prompts.list()); await wait(150); const run1 = await agent.runs.submit(ask([quiet])); const arrivedRun = await arrivingRun;
-    check.equal(arrivedRun.ms < 4000, true); check.deepEqual(note(arrivedRun.value), [{ id: run1.id, kind: "run", app: { id: "claude-code", name: "Synthetic claude-code" }, createdAt: iso(c.time), expiresAt: run1.expiresAt, summary: { project: "synthetic-project", cwd: scratch, commands: [quiet] } }]);
+    check.equal(arrivedRun.ms < 4000, true); check.deepEqual(note(arrivedRun.value), [{ id: run1.id, kind: "run", app: { id: "claude-code", name: "Claude Code" }, createdAt: iso(c.time), expiresAt: run1.expiresAt, summary: { project: "synthetic-project", cwd: scratch, commands: [quiet] } }]);
     check.equal(JSON.stringify(arrivedRun.value).includes(canary), false);
     await ui.runs.approve(run1.id, password); check.deepEqual(await queue(), []); await rejects(() => ui.prompts.dismiss(run1.id), "not_found");
     const run2 = await agent.runs.submit(ask([quiet])); check.deepEqual((await queue()).map(p => p.id), [run2.id]); await ui.runs.reject(run2.id); check.deepEqual(await queue(), []);
@@ -239,32 +240,33 @@ try {
 
   stage = "prompt queue: limits";
   {
-    const c = clock(), { home, service } = await begin("limits", c, { prompts: { waitMs: 300 } });
-    const ui = await as(home, "vault-app"), cli = await as(home, "vault-cli"), agent = await joined(home, cli, "claude-code", "agent");
+    const c = clock(), { home, service } = await begin("limits", c, { prompts: { waitMs: 300 }, runs: { pendingPerApp: 5, open: 100 } });
+    const ui = await as(home, "vault-app"), cli = await as(home, "vault-cli"), agent = await joined(home, ui, "claude-code", "agent");
     const ask = { project: "synthetic-project", commands: [[process.execPath, "-e", ""]], cwd: scratch, env: {} };
-    const apps = []; for (let i = 0; i < 10; i++) apps.push(await joined(home, cli, `limit-app-${i}`));
-    // Five per app, runs and prompts together: the CLI's fifth prompt closes its share, and a dismissed one frees a place for a run.
-    const mine = []; for (let i = 0; i < 5; i++) mine.push(await cli.prompts.unlock());
+    const apps = []; for (let i = 0; i < 10; i++) apps.push(await joined(home, ui, `limit-app-${i}`));
+    // Five per app, runs and prompts together: the CLI's fifth request closes its share, and a dismissed one frees a place for a run.
+    // An app's unlock asks share one pending prompt, so the places are filled with runs and permission requests.
+    const mine = []; for (let i = 0; i < 5; i++) mine.push(await cli.runs.submit(ask));
     await rejects(() => cli.runs.submit(ask), "limited"); await rejects(() => cli.prompts.unlock(), "limited");
     await ui.prompts.dismiss(mine[0].id); check.match((await cli.runs.submit(ask)).id, uuid); await rejects(() => cli.prompts.unlock(), "limited");
     // The sixth request answers 429 in the usual error shape.
-    const own = []; for (let i = 0; i < 5; i++) own.push(await apps[0].prompts.unlock(`limit ${i}`));
+    const own = []; for (let i = 0; i < 5; i++) own.push(await apps[0].permissions.request());
     const sixth = await probe(service, "/v1/prompts/unlock", { method: "POST", auth: `Bearer ${apps[0].token()}`, body: {} }); note(sixth.value);
     check.equal(sixth.status, 429); check.deepEqual(Object.keys(sixth.value.error).sort(), ["code", "fields", "message", "requestId"]); check.equal(sixth.value.error.code, "limited"); check.equal(sixth.headers.get("retry-after"), "60");
-    await rejects(() => apps[0].permissions.request(), "limited"); await ui.prompts.dismiss(own[0].id); await apps[0].prompts.unlock(); await rejects(() => apps[0].prompts.unlock(), "limited");
+    await rejects(() => apps[0].permissions.request(), "limited"); await ui.prompts.dismiss(own[0].id); await apps[0].prompts.unlock(); await rejects(() => apps[0].permissions.request(), "limited");
     // Fifty in all: the CLI and nine apps hold five each, so the tenth app, a permission request and a run proposal are all refused.
-    for (const api of apps.slice(1, 9)) for (let i = 0; i < 5; i++) await api.prompts.unlock();
+    for (const api of apps.slice(1, 9)) for (let i = 0; i < 5; i++) await api.permissions.request();
     check.equal(service.prompts.pending().length, 50);
     const tenth = apps[9];
     await rejects(() => tenth.prompts.unlock(), "limited"); await rejects(() => tenth.permissions.request(), "limited"); await rejects(() => agent.runs.submit(ask), "limited");
     check.equal((await probe(service, "/v1/prompts/unlock", { method: "POST", auth: `Bearer ${tenth.token()}`, body: {} })).status, 429);
-    await ui.prompts.dismiss(service.prompts.pending()[0].id); await tenth.prompts.unlock(); check.equal(service.prompts.pending().length, 50); await rejects(() => tenth.prompts.unlock(), "limited");
+    await ui.prompts.dismiss(service.prompts.pending()[0].id); await tenth.prompts.unlock(); check.equal(service.prompts.pending(true).length, 50); await rejects(() => tenth.permissions.request(), "limited");
   }
 
   stage = "app start";
   {
     const c = clock(), { home } = await begin("starter", c, { prompts: { waitMs: 300, perApp: 40 } });
-    const cli = await as(home, "vault-cli"), asker = await joined(home, cli, "synthetic-app"), other = await joined(home, cli, "other-app"), agent = await joined(home, cli, "claude-code", "agent");
+    const cli = await as(home, "vault-cli"), ui = await as(home, "vault-app"), asker = await joined(home, ui, "synthetic-app"), other = await joined(home, ui, "other-app"), agent = await joined(home, ui, "claude-code", "agent"); await ui.close();
     const exe = await fakeApp(), log = `${exe}.log`, record = app => writeFile(join(home, "install.json"), JSON.stringify({ version: 1, command: process.execPath, args: [], ...app === undefined ? {} : { app } }));
     const lines = async () => (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean);
     const until = async condition => { for (let spent = 0; spent < 30000; spent += 100) { if (await condition()) return; await wait(100); } throw new Error("start_timeout"); };
@@ -280,8 +282,8 @@ try {
     await asker.prompts.unlock(); await until(async () => (await lines()).length === 1);
     const first = (await lines())[0], expected = `--prompts|${home}|${dirname(exe)}`;
     check.equal(process.platform === "win32" ? first.toLowerCase() : first, process.platform === "win32" ? expected.toLowerCase() : expected);
-    // It starts again only when the last start is thirty seconds old.
-    await asker.prompts.unlock(); check.equal(await quiet(), 1); c.time += START_GUARD_MS - 1; await asker.prompts.unlock(); check.equal(await quiet(), 1);
+    // The app left, so a start that is lost is tried again once the last start is three seconds old (RESTART_GUARD_MS), not thirty.
+    await asker.prompts.unlock(); check.equal(await quiet(), 1); c.time += RESTART_GUARD_MS - 1; await asker.prompts.unlock(); check.equal(await quiet(), 1);
     c.time += 1; await asker.prompts.unlock(); await until(async () => (await lines()).length === 2);
     // Every kind of prompt starts it: a run proposal and a permission request as well.
     c.time += START_GUARD_MS; await agent.runs.submit(ask); await until(async () => (await lines()).length === 3);
@@ -316,8 +318,9 @@ try {
     reset(); check.equal(await main(["unlock"], io), 0); check.deepEqual(errors, []); check.deepEqual(output, ["Vault unlocked."]);
     await ui.lock(); reset(); process.env.LC_ALL = "es"; app = unlocking(); check.equal(await main(["unlock"], io), 0); await app;
     check.deepEqual(errors, ["Desbloquear Vault en su ventana."]); check.deepEqual(output, ["Vault desbloqueado."]); process.env.LC_ALL = "en";
-    await ui.lock(); reset(); answers.push("yes"); app = unlocking(); check.equal(await main(["get", login.id, "password", "--reveal"], io), 0); found = await app;
-    check.equal(output.length, 1); check.equal(output[0] === canary, true); check.deepEqual(errors, [window]); check.equal(asked.length, 1); check.equal(asked[0].includes("Master"), false); check.equal(found.summary.reason, "vault get");
+    await ui.lock(); reset(); answers.push("yes", password); app = unlocking(); check.equal(await main(["get", login.id, "password", "--reveal"], io), 0); found = await app;
+    // The unlock goes to the window; the secret value then needs Windows Hello, which this vault does not have, so the terminal asks for the master password.
+    check.equal(output.length, 1); check.equal(output[0] === canary, true); check.deepEqual(errors, [window]); check.equal(asked.length, 2); check.equal(asked[0].includes("Master"), false); check.match(asked[1], /Master password/); check.equal(found.summary.reason, "vault get");
     // --terminal keeps the question in the terminal, before or after the command, and makes no prompt.
     for (const args of [["unlock", "--terminal"], ["--terminal", "unlock"]]) {
       await ui.lock(); reset(); answers.push(password); check.equal(await main(args, io), 0);
@@ -326,7 +329,7 @@ try {
     check.deepEqual(await ui.prompts.list(), []);
     for (const args of [["status", "--terminal"], ["lock", "--terminal"], ["unlock", "--terminal", "--terminal"], ["sync", "status", "--terminal"], ["settings", "--terminal"], ["install", "--terminal"], ["apps", "--terminal"]]) { reset(); check.equal(await main(args, io), 2); }
     // Turning the prompt down, or letting it lapse, ends the command with its own message.
-    await ui.lock(); reset(); app = answer("unlock", prompt => ui.prompts.dismiss(prompt.id)); check.equal(await main(["unlock"], io), 1); await app; check.deepEqual(errors, [window, "Cancelled."]);
+    await ui.lock(); reset(); app = answer("unlock", prompt => ui.prompts.dismiss(prompt.id)); check.equal(await main(["unlock"], io), 1); await app; check.deepEqual(errors, [window, "Cancelled. Nothing was changed."]);
     reset(); app = answer("unlock", async () => { c.time += 300000; }); check.equal(await main(["unlock"], io), 1); await app; check.deepEqual(errors, [window, "Nobody unlocked Vault in time. Try again."]);
     // Approvals happen in the window, with or without a terminal; --terminal keeps today's flow.
     for (const [language, line] of [["en", "Approvals happen in Vault's window."], ["es", "Las aprobaciones se hacen en la ventana de Vault."]]) { process.env.LC_ALL = language; for (const channel of [io, quietIo]) { reset(); check.equal(await main(["approve"], channel), 0); check.deepEqual(output, [line]); check.deepEqual(asked, []); } }
@@ -345,11 +348,11 @@ try {
     reset(); check.equal(await main(["approve"], quietIo), 1); check.equal(errors[0].includes("A terminal is required"), true); await install(process.execPath);
     // Settings, in both languages: the three that apply on separate lines (Vault has one theme, so the stored theme is neither listed nor set), a change at a time, nothing outside the listed values.
     reset(); check.equal(await main(["settings"], io), 0);
-    check.deepEqual(output.map(line => line.split(" | ").slice(0, 2).join(" | ")), ["idleMinutes | 5", "lockWithLastApp | true", "language | system"]); check.equal(output.length, 3);
-    check.equal(output[0].endsWith("(1, 5, 15, 30, 60, 240)"), true); check.equal(output[1].includes("lock when the last app closes"), true);
+    check.deepEqual(output.slice(0, 3).map(line => line.split(" | ").slice(0, 2).join(" | ")), ["idleMinutes | 5", "lockWithLastApp | true", "language | system"]); check.equal(output.length === 3 || output.length === 4 && output[3].startsWith("hello | "), true);
+    check.equal(output[0].includes("(1, 5, 15, 30, 60, 240"), true); check.equal(output[1].includes("lock when the last app closes"), true);
     reset(); process.env.LC_ALL = "es"; check.equal(await main(["settings"], io), 0); check.equal(output[0].includes("minutos sin uso"), true); check.equal(output[2].includes("idioma"), true);
     reset(); check.equal(await main(["settings", "set", "theme", "dark"], io), 2); process.env.LC_ALL = "en";
-    for (const [key, value] of [["idleMinutes", "15"], ["lockWithLastApp", "false"], ["language", "es"]]) { reset(); check.equal(await main(["settings", "set", key, value], io), 0); check.deepEqual(output, ["Saved."]); }
+    for (const [key, value] of [["idleMinutes", "15"], ["lockWithLastApp", "false"], ["language", "es"]]) { reset(); if (key !== "language") answers.push(password); check.equal(await main(["settings", "set", key, value], io), 0); check.deepEqual(output, [`The setting ${key} is now ${value}.`]); }
     check.deepEqual(await ui.settings.get(), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "system" }); check.equal(service.vault.memory.idle, 900000); check.equal(service.lifecycle.lockWithLastApp, false);
     for (const args of [["settings", "set", "idleMinutes", "2"], ["settings", "set", "idleMinutes", "15x"], ["settings", "set", "idleMinutes", ""], ["settings", "set", "bogus", "1"], ["settings", "set", "constructor", "1"], ["settings", "set", "lockWithLastApp", "maybe"], ["settings", "set", "lockWithLastApp", "constructor"], ["settings", "set", "theme", "blue"], ["settings", "set", "language", ""], ["settings", "set"], ["settings", "set", "theme"], ["settings", "get"], ["settings", "set", "theme", "dark", "extra"]]) { reset(); check.equal(await main(args, io), 2); }
     check.deepEqual(await ui.settings.get(), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "system" });

@@ -1,5 +1,6 @@
-import { newEntry, MAX_FILE_BYTES } from "vault-core";
+import { newEntry, APPS_FIELD, MAX_FILE_BYTES } from "vault-core";
 import type { Entry, Kind } from "vault-core";
+import { sshFields } from "./ssh-fields.ts";
 import { ServiceError } from "./errors.ts";
 import type { ImportUnmapped } from "../../client/src/types.ts";
 /** An attachment still in the file: its name, type and size, and where in the archive its bytes are (or the bytes themselves, when the file is not an archive). */
@@ -36,9 +37,16 @@ function sound(entry: Entry): boolean {
   if (!entry.fields.every(field => text(field.value, 32000) && text(field.name, 100) && field.id.length <= 100)) return false;
   return Buffer.byteLength(JSON.stringify(entry)) <= 220000 - 16;
 }
+/** An imported entry never says who it is shared with: a field of a file named like the apps of a login is dropped, whatever the case. */
+export function unshared(entry: Entry): Entry { entry.fields = entry.fields.filter(field => field.id.toLowerCase() !== APPS_FIELD); return entry; }
 /** Adds an entry, or lists it as not imported when it does not fit what Vault stores. A title is made when the file gave none. */
 export function accept(out: Parsed, entry: Entry, blobs: Attached[] = [], name?: string): Entry | undefined {
+  unshared(entry);
   if (!entry.title.trim()) entry.title = host(entry.fields.find(field => field.id === "website")?.value ?? "") || entry.fields.find(field => field.id === "username")?.value || "Untitled";
+  if (entry.kind === "ssh") {
+    try { entry.fields = sshFields(entry); }
+    catch { out.unmapped.push({ name: entry.title.slice(0, 120), reason: "kind" }); return undefined; }
+  }
   if (!sound(entry)) { out.unmapped.push({ name: (name ?? entry.title).slice(0, 120), reason: "limits" }); return undefined; }
   if (out.entries.length >= MAX_IMPORT) throw new ServiceError("too_large", 413);
   const kept: Attached[] = [];

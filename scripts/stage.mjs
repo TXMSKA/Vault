@@ -23,7 +23,7 @@ writeFileSync(join(lib, "package.json"), json({ name: "vault", version, private:
 copyFileSync(process.execPath, join(out, windows ? "node.exe" : "node"));
 // The service and the CLI import each other's and the client's sources by relative path, so their compiled trees share one root.
 for (const name of ["service", "cli"]) cpSync(join(packages, name, "dist"), lib, { recursive: true, force: true });
-if (windows) { mkdirSync(join(lib, "helper", "bin"), { recursive: true }); copyFileSync(helper, join(lib, "helper", "bin", "vault-helper.exe")); }
+if (windows) { mkdirSync(join(lib, "helper", "bin"), { recursive: true }); copyFileSync(helper, join(lib, "helper", "bin", "vault-helper.exe")); copyFileSync(join(packages, "helper", "bin", "vault-passkey.exe"), join(lib, "helper", "bin", "vault-passkey.exe")); }
 const core = join(lib, "node_modules", "vault-core");
 cpSync(join(packages, "core", "dist"), join(core, "dist"), { recursive: true, filter: source => statSync(source).isDirectory() || source.endsWith(".js") });
 writeFileSync(join(core, "package.json"), json({ name: "vault-core", version, private: true, type: "module", exports: { ".": "./dist/index.js" } }));

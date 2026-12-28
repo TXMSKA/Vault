@@ -3,14 +3,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { appendFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createLogger, VaultError, SYNC_PULSE_MS, SYNC_WRITE_MS } from "vault-core";
 import { resolveHome, appIdPattern } from "../../client/src/paths.ts";
 import { prepareHome } from "../../client/src/private.ts";
 import { atomicJson } from "../../client/src/files.ts";
 import type { AppView } from "../../client/src/types.ts";
 import { routes, validateRoutes, validateInput } from "./routes.ts";
-import type { Route } from "./routes.ts";
+import type { Context, Route } from "./routes.ts";
 import { acquireLock } from "./lock.ts";
 import { quantumUrl } from "./quantum.ts";
 import { bootstrapKey, matches, Apps, manages, blocked, isAgent, cosmicCaller } from "./secrets.ts";
@@ -25,6 +25,11 @@ import { appStarter } from "./starter.ts";
 import { helloAdapter } from "./hello.ts";
 import { ServiceError } from "./errors.ts";
 import { Sync, recoverSync } from "./sync.ts";
+import { sshAgent } from "./ssh-agent.ts";
+import { SshPipe } from "./ssh-pipe.ts";
+import { Erase } from "./erase.ts";
+import { Remote } from "./remote.ts";
+import type { RemoteOptions } from "./remote.ts";
 export function respond(response: ServerResponse, status: number, value: unknown, headers: Record<string, string> = {}) {
   response.writeHead(status, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "Content-Type": "application/json; charset=utf-8", ...headers }); response.end(JSON.stringify(value));
 }
@@ -39,11 +44,15 @@ async function readBody(request: IncomingMessage, cap: number): Promise<unknown>
   });
 }
 // `idleMs` replaces the idle time stored in settings.json for this start; the next change to the settings replaces it.
-export type ServiceOptions = { home?: string; now?: () => number; idleMs?: number; presenceMs?: number; routes?: Route[]; runs?: Partial<RunLimits>; prompts?: Partial<PromptLimits> };
+export type ServiceOptions = { home?: string; now?: () => number; idleMs?: number; presenceMs?: number; routes?: Route[]; runs?: Partial<RunLimits>; prompts?: Partial<PromptLimits>; consoleReadsSecrets?: boolean; consoleErase?: boolean; remote?: RemoteOptions };
 export function providerOrigin(env: NodeJS.ProcessEnv): string {
   const site = env.VAULT_QUANTUM_SITE === undefined ? "https://cosmic.txmska.com" : quantumUrl(env.VAULT_QUANTUM_SITE);
   return new URL(site).origin;
 }
+/** The waits an app sits in for a person's answer: they hold no queue, and one whose caller goes ends there. */
+const WAITS = ["/v1/entries/ask/wait", "/v1/signing/wait", "/v1/passkeys/wait"];
+// Outside the queue they miss its cap, and held by one app they would take every connection. An app has at most 5 requests pending, so 8 is never met in use.
+const APP_WAITS = 8;
 export async function startService(options: ServiceOptions = {}) {
   const cosmicOrigin = providerOrigin(process.env);
   const home = resolve(options.home ?? resolveHome()), now = options.now ?? Date.now;
@@ -54,55 +63,115 @@ export async function startService(options: ServiceOptions = {}) {
   let bootstrap: string, apps: Apps; const settings = new Settings(home);
   try { bootstrap = bootstrapKey(home); apps = new Apps(home); await apps.load(); await settings.load(); }
   catch (error) { release(); throw error; }
-  try { recoverSync(home); } catch (error) { release(); throw error; }
-  const idleMs = options.idleMs ?? settings.idleMs, vault = new Vault(join(home, "store"), now, idleMs, logger, cosmicOrigin), lifecycle = new Lifecycle(vault.memory, now, options.presenceMs), hello = helloAdapter(home, vault), runs = new Runs(now, options.runs), sync = new Sync(home, vault, now, () => hello.disable(), logger, () => settings.get().language === "system" ? Intl.DateTimeFormat().resolvedOptions().locale : settings.get().language);
+  const idleMs = options.idleMs ?? settings.idleMs, vault = new Vault(join(home, "store"), now, idleMs, logger, cosmicOrigin), lifecycle = new Lifecycle(vault.memory, now, options.presenceMs), hello = helloAdapter(home, vault), runs = new Runs(now, options.runs); vault.consoleReadsSecrets = options.consoleReadsSecrets === true;
+  const consoleErase = options.consoleErase ?? process.platform !== "win32";
+  const language = () => settings.get().language === "system" ? Intl.DateTimeFormat().resolvedOptions().locale : settings.get().language;
+  // What lets the vault open without the master password goes together when its key or owner changes.
+  const newSync = () => new Sync(home, vault, now, async () => { await hello.disable(); await remote.dropUnlock(); }, logger, language);
+  let sync = newSync();
   const unlocked = () => { try { vault.memory.get(vault.memory.ticket()); return true; } catch { return false; } };
   const starter = appStarter(home, lifecycle, now);
-  const prompts = new Prompts(now, runs, { unlocked, start: starter.start }, options.prompts);
-  lifecycle.lockWithLastApp = settings.get().lockWithLastApp; vault.memory.onOpen = () => prompts.opened();
-  try { await sync.load(); } catch (error) { vault.memory.lock(); release(); throw error; }
+  const prompts = new Prompts(now, runs, { unlocked, start: () => { starter.start(); remote.wake(); } }, options.prompts);
+  let remote: Remote; try { remote = new Remote({ apps, vault, prompts, runs, home, now, log: logger, unlocked, serial: run => serial(run), erasing: () => erase.active || !!stopping, unlockedByPhone: () => { scheduleSync(0); checkSync(); } }, options.remote); } catch (error) { release(); throw error; }
+  lifecycle.onGone = app => { if (app === "vault-app") starter.left(prompts.pending().length > 0); };
+  lifecycle.lockWithLastApp = settings.get().lockWithLastApp;
+  vault.memory.onOpen = () => {
+    if (erase.active) { vault.memory.lock(); return; }
+    prompts.opened(); remote.opened(); void serial(() => erase.active ? Promise.resolve() : vault.picks.recover(apps, vault));
+  };
   // While a pulse applies remote changes the shared queue is held, so a person's reads and entry writes answer beside it. The pulse waits for them before it replaces the store, and starts over when a write landed after it read the store.
   const beside = new Set(["/v1/status", "/v1/entries", "/v1/entries/get", "/v1/logins", "/v1/logins/all", "/v1/logins/get", "/v1/keys"]), writes = new Set(["/v1/entries", "/v1/entries/remove"]), settled: (() => void)[] = []; let readers = 0;
-  sync.quiet = () => readers ? new Promise<void>(done => { settled.push(done); }) : Promise.resolve();
+  const quiet = () => readers ? new Promise<void>(done => { settled.push(done); }) : Promise.resolve();
   const limits = new Map<string, { start: number; count: number }>(); let port = 0, pending = 0, stopping: Promise<void> | undefined, queue: Promise<unknown> = Promise.resolve();
+  const waiting = new Map<string, number>();
+  // Recovery of the pick journal runs here, in the queue the routes use, so it never interleaves with a key read, a grant or an approval.
+  const serial = <T>(run: () => Promise<T>) => { const next = queue.catch(() => undefined).then(run); queue = next; return next; };
+  const ssh = sshAgent(vault, prompts, serial, logger, () => { lifecycle.check(false); return !stopping && !erase.active; });
+  { const before = vault.memory.onLock; vault.memory.onLock = () => { try { before?.(); } finally { ssh.locked(); prompts.locked(); remote.locked(); void serial(() => erase.active ? Promise.resolve() : vault.dropUnbound()).catch(() => undefined); } }; }
+  const standard = "\\\\.\\pipe\\openssh-ssh-agent", testing = process.env.NODE_ENV === "test" || !!process.env.NODE_TEST_CONTEXT;
+  const name = process.env.VAULT_SSH_PIPE ?? (testing ? "" : standard);
+  const pipe = name && !(testing && name.toLowerCase() === standard) ? new SshPipe(name, (...args) => prompts.sshRequest(() => ssh.request(...args)), home) : undefined;
+  // Vault's own pipe always listens beside the standard one, so a host can name it with IdentityAgent while another program, such as 1Password, holds the standard pipe.
+  const ownName = process.env.VAULT_SSH_OWN_PIPE ?? (testing ? "" : "\\\\.\\pipe\\vault-ssh-agent");
+  const own = ownName && ownName.toLowerCase() !== standard && ownName.toLowerCase() !== name.toLowerCase() ? new SshPipe(ownName, (...args) => prompts.sshRequest(() => ssh.request(...args)), home) : undefined;
+  const ownLine = own ? ownName.replace(/\\/g, "/") : null;
+  const sshStatus = async (retry: boolean) => {
+    if (retry && !stopping) await Promise.all([pipe?.start(), own?.start()]);
+    return { busy: pipe?.busy ?? false, own: own && !own.busy ? ownLine : null };
+  };
   let syncDue = now() + SYNC_PULSE_MS, syncQueued = 0, feedDue = 0, feedErrors = 0, reconciled = 0, quantumMode = false, feed: AbortController | null = null;
+  const inFlight = new Map<AbortController, Promise<void>>();
+  const quiesceForErase = async () => {
+    vault.memory.lock(); feed?.abort(); prompts.cancelForErase(); remote.stop();
+    for (const controller of inFlight.keys()) controller.abort();
+    await Promise.all([queue.catch(() => undefined), ...inFlight.values(), runs.cancelForErase(), sync.quiesceForErase()]);
+    await remote.settle();
+    sync.stop();
+    vault.memory.lock();
+    await vault.picks.drain();
+  };
+  const erase = new Erase(home, now, vault, apps, hello, {
+    sync: () => sync, word: () => /^es(?:-|$)/i.test(language()) ? "BORRAR" : "DELETE",
+    quiesce: quiesceForErase,
+    resume: () => { prompts.stopped = false; },
+    reset: async () => {
+      sync = newSync(); bindSync();
+      for (const app of apps.list()) if (app.id !== "vault-app") lifecycle.revoke(app.id);
+      prompts.asked.clear(); prompts.stopped = false; runs.batches.clear();
+      vault.lastRead.clear(); vault.cosmicTicket = null;
+      await vault.picks.load(home, () => {});
+    },
+  });
   const scheduleSync = (delay: number) => { syncDue = Math.min(syncDue, now() + delay); };
   const checkSync = () => {
-    if (stopping) return;
+    if (stopping || erase.active) return;
     try { vault.memory.get(vault.memory.ticket()); } catch { feed?.abort(); return; }
     const watching = sync.watch(); if (!watching) { feed?.abort(); if (quantumMode) scheduleSync(SYNC_PULSE_MS); } quantumMode = !!watching;
     if (syncQueued || pending >= 20) return;
-    const pull = (changed?: { datasetId: string; cursor: number }) => {
-      syncQueued++; syncDue = sync.watch() ? Infinity : now() + SYNC_PULSE_MS;
-      const run = queue.catch(() => undefined).then(async () => { if (stopping || !unlocked()) return; if ((await sync.status()).configured) { try { await sync.pulse(); } catch (error) { const code = (error as ServiceError).code; if (code === "sync_changed") scheduleSync(SYNC_WRITE_MS); else if (!["sync_plan_required", "sync_storage_full"].includes(code)) throw error; } reconciled = now(); if (changed) sync.acknowledge(changed.datasetId, changed.cursor); } }); queue = run;
+    const pull = (changed?: { datasetId: string; cursor: number; reset?: boolean }) => {
+      syncQueued++; syncDue = sync.watch() && !sync.folder() ? Infinity : now() + SYNC_PULSE_MS;
+      const run = queue.catch(() => undefined).then(async () => { if (stopping || erase.active || !unlocked()) return; if (sync.moveActive()) { scheduleSync(SYNC_WRITE_MS); return; } await sync.resumeLocalCleanup(); if ((await sync.status()).configured) { try { await sync.pulse(); } catch (error) { const code = (error as ServiceError).code; if (code === "sync_changed") scheduleSync(SYNC_WRITE_MS); else if (!["sync_plan_required", "sync_storage_full"].includes(code)) throw error; } reconciled = now(); if (changed) sync.acknowledge(changed.datasetId, changed.cursor, changed.reset); } }); queue = run;
       void run.catch(() => undefined).finally(() => { syncQueued--; }); return run;
     };
     if (now() >= syncDue) { void pull(); return; }
     if (!watching || feed || now() < feedDue) return;
     const controller = new AbortController(); feed = controller;
-    void sync.changes(controller.signal).then(async result => { if (controller.signal.aborted || stopping || !unlocked() || sync.watch()?.datasetId !== result.datasetId) return; feedDue = now() + Math.max(0, result.retryAfter); if (result.changed || now() - reconciled >= SYNC_PULSE_MS) await pull(result); else { const run = queue.catch(() => undefined).then(() => { if (!controller.signal.aborted && !stopping && unlocked()) sync.acknowledge(result.datasetId, result.cursor); }); queue = run; await run; } feedErrors = 0; }).catch(error => { if (!controller.signal.aborted && !stopping) { sync.feedFailure(error); feedDue = now() + Math.max(Number((error as { retryAfter?: number }).retryAfter) || 0, Math.min(SYNC_PULSE_MS, 1000 * 2 ** Math.min(feedErrors++, 6))); } }).finally(() => { if (feed === controller) feed = null; });
+    void sync.changes(controller.signal).then(async result => { if (controller.signal.aborted || stopping || !unlocked() || sync.watch()?.datasetId !== result.datasetId) return; feedDue = now() + Math.max(0, result.retryAfter); if (result.reset || result.changed || now() - reconciled >= SYNC_PULSE_MS) await pull(result); else { const run = queue.catch(() => undefined).then(() => { if (!controller.signal.aborted && !stopping && unlocked()) sync.acknowledge(result.datasetId, result.cursor, result.reset); }); queue = run; await run; } feedErrors = 0; }).catch(error => { if (!controller.signal.aborted && !stopping) { sync.feedFailure(error); feedDue = now() + Math.max(Number((error as { retryAfter?: number }).retryAfter) || 0, Math.min(SYNC_PULSE_MS, 1000 * 2 ** Math.min(feedErrors++, 6))); } }).finally(() => { if (feed === controller) feed = null; });
   };
-  sync.onResume = () => { feedErrors = 0; feedDue = now(); scheduleSync(0); checkSync(); };
+  function bindSync() {
+    sync.quiet = quiet;
+    sync.onResume = () => { feedErrors = 0; feedDue = now(); scheduleSync(0); checkSync(); };
+  }
+  bindSync();
+  try {
+    if (!await erase.recover()) { recoverSync(home); await sync.load(); }
+    if (!erase.active) await vault.picks.load(home, outcome => { try { logger("pick_journal", { outcome }); } catch { /* the log is not what blocks the start */ } });
+  } catch (error) { vault.memory.lock(); release(); throw error; }
+  if (!erase.active) void serial(() => vault.picks.recover(apps, vault));
   const take = (actor: string, max: number) => {
     let bucket = limits.get(actor); if (!bucket || now() - bucket.start >= 60000) { bucket = { start: now(), count: 0 }; limits.set(actor, bucket); }
     if (++bucket.count > max) throw new ServiceError("rate_limited", 429);
   };
   const audit = (outcome: string, requestId: string, actor = "unknown", name = "request") => logger(name.startsWith("cosmic_password_") ? name : "request", { actor, source: "loopback", outcome, requestId });
   const server = http.createServer((request, response) => {
-    const requestId = randomUUID(); let app: AppView | undefined, event = "request";
+    const requestId = randomUUID(); let app: AppView | undefined, event = "request", audited = false, quietAudit = false, handled = false;
     void (async () => {
       if (stopping) throw new ServiceError("unavailable", 503);
       if (![ `127.0.0.1:${port}`, `localhost:${port}` ].includes(request.headers.host ?? "")) throw new ServiceError("bad_host", 421);
       if (request.headers.origin !== undefined || String(request.headers["sec-fetch-site"] ?? "").toLowerCase() === "cross-site") throw new ServiceError("browser_refused", 403);
-      take("local", 600);
       if (!request.url?.startsWith("/") || request.url.startsWith("//")) throw new ServiceError("invalid");
       const url = new URL(request.url, `http://127.0.0.1:${port}`);
       let routeId: string | undefined;
       const matchesPath = table.filter(route => { if (!route.path.includes("{id}")) return route.path === url.pathname; const [before, after] = route.path.split("{id}"); if (!url.pathname.startsWith(before) || !url.pathname.endsWith(after)) return false; const value = url.pathname.slice(before.length, -after.length); if (!appIdPattern.test(value)) return false; routeId = value; return true; });
       if (!matchesPath.length) throw new ServiceError("not_found", 404);
       const route = matchesPath.find(route => route.method === request.method); if (!route) throw new ServiceError("method_not_allowed", 405);
-      event = ({ "/v1/sync": "sync_status", "/v1/sync/setup": "sync_setup", "/v1/sync/join": "sync_join", "/v1/sync/now": "sync_now", "/v1/sync/conflicts": "sync_conflicts", "/v1/sync/conflicts/restore": "sync_restore", "/v1/sync/conflicts/dismiss": "sync_dismiss", "/v1/sync/leave": "sync_leave", "/v1/apps/register": "app_register", "/v1/apps/{id}/allow": "app_allow", "/v1/apps/{id}/revoke": "app_revoke", "/v1/apps/permissions/import": "app_permission", "/v1/apps/permissions/import/hello": "app_permission", "/v1/unlock": "unlock", "/v1/recover": "recovery", "/v1/create": "create", "/v1/lock": "lock", "/v1/import": "import", "/v1/import/env": "import", "/v1/export": "export", "/v1/restore": "restore", "/v1/export/file": "export", "/v1/restore/file": "restore", "/v1/runs": "run_request", "/v1/runs/approve": "run_approve", "/v1/runs/approve/hello": "run_approve", "/v1/runs/reject": "run_reject", "/v1/apps/permissions/import/request": "permission_request", "/v1/prompts/unlock": "prompt_unlock", "/v1/prompts/dismiss": "prompt_dismiss", "/v1/settings": "settings", "/v1/cosmic/password/status": "cosmic_password_status", "/v1/cosmic/password/read": "cosmic_password_read" } as Record<string, string>)[route.method !== "GET" || route.path.startsWith("/v1/sync") ? route.path : ""] ?? "request";
+      const eraseRoute = ["/v1/erase", "/v1/erase/approval", "/v1/operations", "/v1/operations/control"].includes(route.path);
+      quietAudit = eraseRoute || erase.active;
+      event = ({ "/v1/sync": "sync_status", "/v1/sync/setup": "sync_setup", "/v1/sync/join": "sync_join", "/v1/sync/now": "sync_now", "/v1/sync/conflicts": "sync_conflicts", "/v1/sync/conflicts/restore": "sync_restore", "/v1/sync/conflicts/dismiss": "sync_dismiss", "/v1/sync/leave": "sync_leave", "/v1/apps/register": "app_register", "/v1/apps/{id}/allow": "app_allow", "/v1/apps/{id}/revoke": "app_revoke", "/v1/apps/permissions/import": "app_permission", "/v1/apps/permissions/import/hello": "app_permission", "/v1/unlock": "unlock", "/v1/recover": "recovery", "/v1/create": "create", "/v1/lock": "lock", "/v1/import": "import", "/v1/import/env": "import", "/v1/export": "export", "/v1/restore": "restore", "/v1/export/file": "export", "/v1/entries/reveal": "reveal", "/v1/restore/file": "restore", "/v1/runs": "run_request", "/v1/runs/approve": "run_approve", "/v1/runs/approve/hello": "run_approve", "/v1/runs/reject": "run_reject", "/v1/keys/pick": "pick_request", "/v1/keys/pick/cancel": "pick_cancel", "/v1/keys/pick/approve": "pick_approve", "/v1/keys/pick/approve/hello": "pick_approve", "/v1/apps/permissions/import/request": "permission_request", "/v1/prompts/unlock": "prompt_unlock", "/v1/prompts/dismiss": "prompt_dismiss", "/v1/prompts/approve-all": "prompt_batch", "/v1/remote/pair/start": "remote_pair", "/v1/remote/pair/cancel": "remote_pair", "/v1/remote/phones/remove": "remote_unpair", "/v1/remote/phones/unlock": "remote_unlock_set", "/v1/settings": "settings", "/v1/cosmic/password/status": "cosmic_password_status", "/v1/cosmic/password/read": "cosmic_password_read" } as Record<string, string>)[route.method !== "GET" || route.path.startsWith("/v1/sync") ? route.path : ""] ?? "request";
       const authorization = request.headers.authorization ?? "";
+      // What comes without a known key shares one limit. An app with its key has its own below, so nothing else on the computer can use it up, and asking whether Vault is there or locking it is never refused.
+      const open = route.path === "/v1/health" || route.path === "/v1/lock";
+      if (!open && !(authorization.startsWith("Bearer ") && apps.byToken(authorization.slice(7))?.status === "granted")) take("local", 600);
       const authenticate = () => {
         if (route.access === "bootstrap") { if (!authorization.startsWith("Bootstrap ") || !matches(authorization.slice(10), bootstrap)) throw new ServiceError("unauthenticated", 401); }
         else if (route.access !== "public") {
@@ -114,32 +183,62 @@ export async function startService(options: ServiceOptions = {}) {
           if (blocked(app) || route.access === "manage" && !manages(app) || isAgent(app) && route.access !== "run" || app.id === "lyra" && secretBearing || app.id === "hivem1nd" && secretBearing || cosmicPath && !cosmicCaller(app)) throw new ServiceError("forbidden", 403);
         }
       };
-      authenticate(); take(app?.id ?? route.access, route.access === "bootstrap" ? 30 : 240);
+      // The window asks several things for each screen it opens, so a person who moves fast through it never meets the limit meant for other apps.
+      authenticate(); if (!open) take(app?.id ?? route.access, route.access === "bootstrap" ? 30 : app?.id === "vault-app" ? 960 : 240);
+      // Whoever answers an erase that stopped has to be present: the Vault app and, where there is none, the command line.
+      const guardErase = () => {
+        if (erase.active && !eraseRoute && route.path !== "/v1/health" && !(route.path === "/v1/apps/present" && (app?.id === "vault-app" || consoleErase && app?.id === "vault-cli"))) throw new ServiceError("erase_in_progress", 409);
+      };
+      guardErase();
+      if (route.path === "/v1/entries/reveal") take(`reveal:${app!.id}`, 12);
+      if (route.path === "/v1/erase") take(`erase:${route.method}:${app!.id}`, 12);
       if (route.path === "/v1/cosmic/password/status" || route.path === "/v1/cosmic/password/read") { take(`cosmic:${app!.id}`, 60); take("cosmic", 120); }
-      const cap = ["/v1/import", "/v1/import/env", "/v1/restore"].includes(route.path) ? 12 * 1024 * 1024 : route.path === "/v1/import/commit" ? 1024 * 1024 : route.path === "/v1/chunks" ? 4 * 1024 * 1024 : 256 * 1024;
+      const cap = ["/v1/import", "/v1/import/env", "/v1/restore"].includes(route.path) ? 12 * 1024 * 1024 : route.path === "/v1/import/commit" ? 1024 * 1024 : route.path === "/v1/chunks" ? 4 * 1024 * 1024 : route.path === "/v1/entries/ask/answer" ? 3 * 1024 * 1024 : 256 * 1024;
       const body = await readBody(request, cap); validateInput(route, body, url.searchParams);
       const execute = async () => {
         const hold = !route.path.startsWith("/v1/cosmic/password/");
-        authenticate(); lifecycle.check(hold);
+        authenticate(); guardErase(); lifecycle.check(hold);
         const detached = new AbortController();
-        if (route.path === "/v1/sync/quantum/wait") { const detach = () => { if (!response.writableEnded) detached.abort(); }; request.on("aborted", detach); response.on("close", detach); }
-        const result = await route.handle({ app, apps, vault, lifecycle, runs, sync, prompts, settings, hello, body: body as Record<string, unknown>, query: url.searchParams, id: routeId, idleMs: vault.memory.idle ?? idleMs, signal: detached.signal });
-        if (route.path === "/v1/apps/present" && app?.id === "vault-app") starter.connected();
-        if (["/v1/unlock", "/v1/unlock/hello", "/v1/recover"].includes(route.path)) scheduleSync(0);
-        else if (route.method === "POST" && ["/v1/entries", "/v1/entries/remove", "/v1/import", "/v1/import/env", "/v1/restore", "/v1/restore/file", "/v1/sync/conflicts/restore", "/v1/keys/revoke"].includes(route.path)) scheduleSync(SYNC_WRITE_MS);
-        authenticate();
-        if (hold) lifecycle.check(); else lifecycle.requirePresence(app!.id, false);
-        // A response that contains values must still have a live key after async work.
-        if (route.path === "/v1/cosmic/password/read") {
-          vault.memory.get(vault.cosmicTicket ?? -1);
-          if (!vault.memory.touch()) throw new ServiceError("locked", 423);
+        if (["/v1/sync/quantum/wait", "/v1/export/file", "/v1/entries/reveal", ...WAITS].includes(route.path)) {
+          const detach = () => { if (!response.writableEnded) detached.abort(); };
+          request.once("aborted", detach); response.once("close", detach);
+          if (request.aborted || response.destroyed) detach();
         }
-        else if (["/v1/entries", "/v1/entries/get", "/v1/logins", "/v1/logins/all", "/v1/logins/get", "/v1/env", "/v1/export", "/v1/keys/read"].includes(route.path)) vault.memory.get(vault.memory.ticket());
-        logger(event, { actor: app?.id ?? "unknown", source: "loopback", outcome: "allowed", requestId }); respond(response, 200, result);
-        if (["/v1/unlock", "/v1/unlock/hello", "/v1/recover"].includes(route.path)) checkSync();
+        // A route may write its own outcome line (`last`); then neither the generic success line nor the generic error line is added.
+        const caller = eraseRoute || route.path.startsWith("/v1/local/") ? `${app?.id}:${createHash("sha256").update(authorization).digest("hex")}` : "";
+        const context = { audit: (outcome = "allowed", last = true, name = event) => { if (!quietAudit && !erase.active) logger(name, { actor: app?.id ?? "unknown", source: "loopback", outcome, requestId }); if (last) audited = true; }, caller, app, apps, vault, lifecycle, runs, sync, prompts, settings, remote,
+          erase, sshStatus, hello: { ...hello, ...hello.forRequest(detached.signal) }, body: body as Record<string, unknown>, query: url.searchParams, id: routeId, idleMs: vault.memory.idle ?? idleMs, signal: detached.signal } as Context;
+        const waiter = WAITS.includes(route.path) ? app!.id : undefined;
+        if (waiter) { const open = waiting.get(waiter) ?? 0; if (open >= APP_WAITS) throw new ServiceError("busy", 503); waiting.set(waiter, open + 1); }
+        let done: (() => void) | undefined;
+        if (!eraseRoute && route.path !== "/v1/health" && route.path !== "/v1/apps/present") inFlight.set(detached, new Promise(resolve => { done = resolve; }));
+        try {
+          handled = true; const result = await route.handle(context);
+          guardErase();
+          if (route.method === "POST" && ["/v1/create", "/v1/restore", "/v1/restore/file", "/v1/sync/join", "/v1/local/join"].includes(route.path)) {
+            try { await erase.forgetCompleted(); } catch { /* The completed operation is still safe to read. */ }
+          }
+          if (route.path === "/v1/apps/present" && app?.id === "vault-app") starter.connected();
+          if (["/v1/unlock", "/v1/unlock/hello", "/v1/recover"].includes(route.path)) scheduleSync(0);
+          else if (route.method === "POST" && ["/v1/entries", "/v1/entries/remove", "/v1/import", "/v1/import/env", "/v1/restore", "/v1/restore/file", "/v1/sync/conflicts/restore", "/v1/keys/revoke", "/v1/signing/approve"].includes(route.path)) scheduleSync(SYNC_WRITE_MS);
+          authenticate();
+          if (hold) lifecycle.check(); else lifecycle.requirePresence(app!.id, false);
+          // A response that contains values must still have a live key after async work.
+          if (route.path === "/v1/cosmic/password/read") {
+            vault.memory.get(vault.cosmicTicket ?? -1);
+            if (!vault.memory.touch()) throw new ServiceError("locked", 423);
+          }
+          else if (["/v1/entries", "/v1/entries/get", "/v1/logins", "/v1/logins/all", "/v1/logins/get", "/v1/env", "/v1/export", "/v1/keys/read", "/v1/ssh/key"].includes(route.path)) vault.memory.get(vault.memory.ticket());
+          if (!audited) context.audit();
+          const operation = eraseRoute && result && typeof result === "object" && "state" in result ? result as { state: string } : null;
+          respond(response, operation && ["running", "approval"].includes(operation.state) ? 202 : 200, result);
+          if (["/v1/unlock", "/v1/unlock/hello", "/v1/recover"].includes(route.path)) checkSync();
+        } finally { inFlight.delete(detached); done?.(); if (waiter) waiting.set(waiter, waiting.get(waiter)! - 1); }
       };
       // Lock and presence departures invalidate in-flight key work immediately; a long poll must not hold the queue.
-      if (["/v1/lock", "/v1/apps/leave", "/v1/apps/present", "/v1/sync/quantum/wait", "/v1/sync/quantum/acceptance/cancel", "/v1/health"].includes(route.path) || route.method === "GET" && route.path.startsWith("/v1/prompts")) await execute();
+      const dismissSsh = route.path === "/v1/prompts/dismiss" && prompts.asked.get(String((body as { id: unknown }).id).toLowerCase())?.kind === "ssh";
+      if (dismissSsh || eraseRoute && !(route.path === "/v1/erase" && route.method === "GET") || route.path.startsWith("/v1/remote/") || ["/v1/lock", "/v1/apps/leave", "/v1/apps/present", "/v1/sync/quantum/wait", "/v1/sync/quantum/acceptance/cancel", "/v1/health"].includes(route.path) || route.method === "GET" && (route.path.startsWith("/v1/prompts") || WAITS.includes(route.path))) await execute();
+      else if (route.method === "GET" && route.path === "/v1/local") await execute();
       else if (route.method === "GET" ? (syncQueued > 0 || sync.pulsing > 0) && beside.has(route.path) : sync.pulsing > 0 && route.method === "POST" && writes.has(route.path)) { readers++; try { await execute(); } finally { if (route.method !== "GET") sync.touched++; if (!--readers) settled.splice(0).forEach(done => done()); } }
       else {
         if (pending >= 20) throw new ServiceError("busy", 503); pending++;
@@ -148,20 +247,32 @@ export async function startService(options: ServiceOptions = {}) {
       }
     })().catch(error => {
       const mapped = error instanceof ServiceError ? error : error instanceof VaultError ? new ServiceError(error.code, ({ invalid: 400, locked: 423, conflict: 409, unavailable: 503, not_found: 404, limited: 429 })[error.code]) : error instanceof Error && error.message === "locked" ? new ServiceError("locked", 423) : new ServiceError("internal", 500);
-      try { audit(mapped.code, requestId, app?.id, event); } catch { vault.memory.lock(); }
-      if (!response.headersSent && !response.destroyed) respond(response, mapped.status, { error: { code: mapped.code, message: "Vault could not complete the request.", fields: mapped.fields, requestId } }, mapped.status === 429 ? { "Retry-After": "60" } : {});
+      try { if (!audited && !quietAudit && !erase.active && mapped.code !== "erase_in_progress") audit(mapped.code, requestId, app?.id, event); } catch { vault.memory.lock(); }
+      const answer = (headers: Record<string, string>) => { if (!response.headersSent && !response.destroyed) respond(response, mapped.status, { error: { code: mapped.code, message: "Vault could not complete the request.", fields: mapped.fields, requestId } }, { ...mapped.status === 429 ? { "Retry-After": "60" } : {}, ...headers }); };
+      // A refusal given before the route's handler gives its connection back, so a program that keeps asking cannot fill them. A body still on its way is read first: closing over it would lose the answer.
+      if (handled || mapped.code === "too_large") answer({});
+      else if (request.complete) answer({ Connection: "close" });
+      else request.once("end", () => answer({ Connection: "close" }));
       request.resume();
     });
   });
   server.headersTimeout = 10000; server.requestTimeout = 30000; server.maxConnections = 64;
   server.on("clientError", (_error, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); });
-  async function checkLifecycle() { if (!runs.busy() && lifecycle.shouldExit()) await shutdown(); }
-  const timer = setInterval(() => { checkSync(); void checkLifecycle().catch(() => { process.exitCode = 1; }); }, 1000); timer.unref();
+  // While an SSH pipe is held the service is the SSH agent, and an agent stays up: a request can come at any time and must reach the person.
+  async function checkLifecycle() { if (!erase.active && !runs.busy() && !agentHeld() && lifecycle.shouldExit()) await shutdown(); }
+  function agentHeld() { return !!pipe || !!own; }
+  // A pipe whose helper ended (it crashed, or another program held the name and let it go) is served again, at most every 10 seconds.
+  let pipesTried = 0;
+  function keepPipes() {
+    if (stopping || erase.active || now() - pipesTried < 10000) return;
+    if ((pipe && !pipe.listening) || (own && !own.listening)) { pipesTried = now(); void Promise.all([pipe && !pipe.listening ? pipe.start() : undefined, own && !own.listening ? own.start() : undefined]).catch(() => undefined); }
+  }
+  const timer = setInterval(() => { checkSync(); keepPipes(); starter.retry(prompts.pending().length > 0); void checkLifecycle().catch(() => { process.exitCode = 1; }); }, 1000); timer.unref();
   async function shutdown() {
     if (stopping) return stopping;
-    vault.memory.lock(); feed?.abort(); clearInterval(timer); runs.stopAll(); prompts.stop(); sync.stop();
+    vault.memory.lock(); feed?.abort(); clearInterval(timer); runs.stopAll(); pipe?.close(); own?.close(); prompts.stop(); remote.stop(); sync.stop();
     stopping = (async () => {
-      try { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); await queue.catch(() => undefined); }
+      try { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); await erase.stop(); await queue.catch(() => undefined); await remote.settle(); await vault.picks.settle(); }
       finally { await rm(recordPath, { force: true }); release(); process.off("SIGINT", signal); process.off("SIGTERM", signal); }
     })(); return stopping;
   }
@@ -170,5 +281,6 @@ export async function startService(options: ServiceOptions = {}) {
     await new Promise<void>((done, fail) => { server.once("error", fail); server.listen(0, "127.0.0.1", () => { server.off("error", fail); done(); }); }); port = (server.address() as { port: number }).port;
     await atomicJson(recordPath, { version: 1, pid: process.pid, port, serviceVersion: "0.1.0", startedAt: new Date(now()).toISOString() }); process.on("SIGINT", signal); process.on("SIGTERM", signal);
   } catch (error) { clearInterval(timer); server.close(); server.closeAllConnections(); release(); throw error; }
-  return { home, port, server, vault, apps, lifecycle, runs, sync, prompts, settings, checkSync, checkLifecycle, shutdown };
+  await Promise.all([pipe?.start(), own?.start()]);
+  return { home, port, server, vault, apps, lifecycle, runs, get sync() { return sync; }, prompts, settings, remote, serial, checkSync, checkLifecycle, shutdown };
 }

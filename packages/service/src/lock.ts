@@ -27,7 +27,9 @@ const holds = (port: unknown, path: string, answers: (body: string) => boolean) 
 const image = (pid: number) => {
   try {
     if (process.platform === "win32") return /^"([^"]+)"/.exec(spawnSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true, timeout: 5000 }).stdout)?.[1];
-    return spawnSync("ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8", timeout: 5000 }).stdout.trim().split("/").pop() || undefined;
+    // Node names its main thread, and Linux shows that name in place of the program's, so the program's file is read first.
+    if (process.platform === "linux") try { return fs.readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, "").split("/").pop() || undefined; } catch { /* Not readable: ps may still tell. */ }
+    return spawnSync("ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8", timeout: 5000 }).stdout.trim().split("/").pop()?.replace(/^(?:node-)?MainThread$/, "node") || undefined;
   } catch { return undefined; }
 };
 /** Whether the lock's owner still holds it. A live pid can be reused by an unrelated process, so it holds only when something answers for it. */

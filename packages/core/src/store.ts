@@ -41,8 +41,10 @@ export function stateInput(value: unknown): VaultState {
   if (Buffer.from(master.data, "base64").length !== 48 || Buffer.from(recovery.data, "base64").length !== 48) throw new VaultError("invalid");
   return { format: 1, iterations: 600000, masterSalt: string(v.masterSalt, 16), recoverySalt: string(v.recoverySalt, 16), master, recovery, masterHash: string(v.masterHash, 32), recoveryHash: string(v.recoveryHash, 32) };
 }
+/** The chunks one entry can hold, which is what its files can add up to: 80 MB. */
+export const MAX_ENTRY_CHUNKS = 2560;
 export function chunkIds(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length > 2560) throw new VaultError("invalid");
+  if (!Array.isArray(value) || value.length > MAX_ENTRY_CHUNKS) throw new VaultError("invalid");
   const result = value.map(id); if (new Set(result.map(value => value.toLowerCase())).size !== result.length) throw new VaultError("invalid"); return result;
 }
 export function errorCode(error: unknown): VaultError["code"] { return error instanceof VaultError ? error.code : "unavailable"; }

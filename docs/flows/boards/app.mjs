@@ -1,4 +1,4 @@
-// Vault's own small app, screen by screen, in the direction Tom chose on the
+// Vault's own small app, screen by screen, in the direction chosen on the
 // identity board: Dial's theme with the keyhole as the mark. The app is a
 // small utility window, so each screen is the window itself (920 by 640).
 // Rows follow the flow: first run, unlock, the list, an entry, adding, import,
