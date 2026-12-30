@@ -4,12 +4,24 @@
 
 ### What's new
 
+New design
+- The app and vault.txmska.com share a new design, with layouts for phones, tablets and a phone held sideways.
+- The app has a bar with Entries, Generator, Settings and Lock, and the generator has its own page.
+- Lock answers at once, and the locked screen offers first the way that was used last.
+- A one-time code entry can show its QR code to add it to another authenticator.
+- A copied secret shows on its own button how long it stays on the clipboard.
+
+Approving in advance
+- A request can be allowed once, always, or together with every other request for a time that is chosen, up to 24 hours. An SSH connection allowed once covers that connection: until now one answer lasted until Vault locked. "Always" covers the same command with the same folder and variables, or the same key for the same program: anything else asks again.
+- Locking by hand, restarting or closing Vault ends the permission for every request. Unlocking, exporting, erasing and changing the settings always ask.
+- The time a confirmation stays valid and the time a request waits can be changed in Settings, Security, or with `vault settings`. Both are 15 minutes at first, belong to each device and cannot be changed from the web page.
+
 Approvals
-- A phone can approve requests from vault.txmska.com while Vault is unlocked on the computer: commands to run, API keys, SSH connections, signatures and permission to import. A phone is paired in Settings, Security, with a QR or a code, and can receive a notification when a request waits.
-- A paired phone can also unlock Vault, once it is allowed on the computer with the master password; a locked Vault contacts the relay only while a request waits.
+- A phone can approve requests from vault.txmska.com while Vault is unlocked on the device: commands to run, API keys, SSH connections, signatures and permission to import. A phone or tablet is paired in Settings, Devices, with a QR or a code, and can receive a notification when a request waits.
+- A paired phone can also unlock Vault, once it is allowed on the device with the master password; a locked Vault contacts the relay only while a request waits.
 - An agent can ask for any entry except SSH and signing keys with a request card in Vault, with fields and files in one request. When an environment of that name already exists, saving updates its variables and adds the files.
 - An app can ask to choose an existing API key from a searchable list, and is allowed for that key once it is chosen.
-- After an unlock or an approval, the following requests are approved with one click until the idle time passes.
+- After an unlock or an approval, the following requests are approved with one click until the confirmation time passes.
 - With several requests waiting, Approve all lists them and approves them with one confirmation.
 - With Windows Hello on, a request asks for it first, and the master password can be used instead.
 - The request window keeps one size while Windows Hello is waiting.
@@ -32,14 +44,13 @@ Vault and its entries
 - Vault locks when Windows locks or goes to sleep, and after the idle time also with the main window open: only the person's own actions count. Closing a request window does not lock Vault.
 
 Account, data and settings
-- The account is at the top of the three dots menu. Sync is no longer a menu item: it lives in the Account category of Settings.
-- Settings is organised in Account, Security, Data and General.
-- Security lists the apps that ask to use Vault. Each one can be allowed or revoked there.
+- Settings is organised in Account, Security, Devices, Apps, Data and General. The account and sync are in Account.
+- Apps lists the apps that ask to use Vault. Each one can be allowed or revoked there.
 - Sync works with a Local folder that can be changed, together with Cosmic. Both receive the same data.
-- When two computers change the same entry, the Account category shows the conflict. The other version can be restored or dismissed.
+- When two devices change the same entry, the Account category shows the conflict. The other version can be restored or dismissed.
 - Data in Settings has Export, an encrypted backup protected by its own password. It asks for the master password or Windows Hello, also while Vault is unlocked.
 - Restore backup, also in Data, adds the entries of a Vault backup to the open vault and skips those already in it.
-- Erase removes the vault and keeps Vault installed. It is in Settings, Data, and in the three dots menu of the locked screen, where Recover now also is.
+- Erase removes the vault and keeps Vault installed. It is in Settings, Data, and on the recovery screen of a locked Vault.
 - Screens, dialogs, menus and messages open and close with short transitions.
 
 The vault command
@@ -48,11 +59,11 @@ The vault command
 - A password or another secret value is shown only after the master password or Windows Hello.
 - The coding agent list names Grok Build instead of Cursor.
 
-If Vault is synced, update it on every computer before creating SSH entries or signing keys. A computer on an earlier version stops syncing when it receives one, until it is updated; nothing is lost.
+If Vault is synced, update it on every device before creating SSH entries or signing keys. A device on an earlier version stops syncing when it receives one, until it is updated; nothing is lost.
 
 Linux
 - There is a console version of Vault for 64-bit Linux with glibc: the background service and the `vault` command, installed for one person without sudo. It has no app window.
-- On a server, `vault approve --terminal` in another terminal or a paired phone approves requests, and a Cosmic sign-in can be finished with a browser on another computer by pasting the address that browser ends at.
+- On a server, `vault approve --terminal` in another terminal or a paired phone approves requests, and a Cosmic sign-in can be finished with a browser on another device by pasting the address that browser ends at.
 - Linux has no Windows Hello, and Vault is not an SSH agent there yet.
 
 ### What is in this release
@@ -93,12 +104,24 @@ curl -fsSL https://github.com/TXMSKA/Vault/releases/latest/download/install.sh |
 
 ### Novedades
 
+Diseño nuevo
+- La aplicación y vault.txmska.com comparten un diseño nuevo, adaptado a celulares, tablets y al celular en horizontal.
+- La aplicación tiene una barra con Entradas, Generador, Ajustes y Bloquear, y el generador tiene su propia página.
+- Bloquear responde al instante, y la pantalla de bloqueo ofrece primero la forma de desbloqueo que se usó la última vez.
+- Una entrada con código de un solo uso puede mostrar su QR para agregarla a otro autenticador.
+- Al copiar un secreto, el mismo botón muestra cuánto tiempo queda en el portapapeles.
+
+Aprobar por adelantado
+- Un pedido se puede permitir una vez, siempre, o junto con todos los demás durante un tiempo a elección, de hasta 24 horas. Una conexión SSH permitida una vez vale para esa conexión: hasta ahora una respuesta duraba hasta que Vault se bloqueaba. "Siempre" vale para el mismo comando con la misma carpeta y las mismas variables, o para la misma clave y el mismo programa: cualquier otra cosa se vuelve a preguntar.
+- Bloquear a mano, reiniciar o cerrar Vault termina el permiso para todos los pedidos. Desbloquear, exportar, borrar y cambiar los ajustes siempre se preguntan.
+- El tiempo que vale una confirmación y el tiempo que espera un pedido se cambian en Ajustes, Seguridad, o con `vault settings`. Al principio son 15 minutos, pertenecen a cada dispositivo y no se pueden cambiar desde la página web.
+
 Aprobaciones
-- Un teléfono puede aprobar pedidos desde vault.txmska.com mientras Vault está desbloqueado en la computadora: comandos para ejecutar, claves de API, conexiones SSH, firmas y el permiso de importar. El teléfono se vincula en Ajustes, Seguridad, con un QR o un código, y puede recibir una notificación cuando un pedido espera.
-- Un teléfono vinculado también puede desbloquear Vault, una vez que se permite en la computadora con la contraseña maestra; Vault bloqueado se conecta al relay solo mientras un pedido espera.
+- Un celular puede aprobar pedidos desde vault.txmska.com mientras Vault está desbloqueado en el dispositivo: comandos para ejecutar, claves de API, conexiones SSH, firmas y el permiso de importar. El celular o la tablet se vincula en Ajustes, Dispositivos, con un QR o un código, y puede recibir una notificación cuando un pedido espera.
+- Un celular vinculado también puede desbloquear Vault, una vez que se permite en el dispositivo con la contraseña maestra; Vault bloqueado se conecta al relay solo mientras un pedido espera.
 - Un agente puede pedir cualquier entrada salvo claves SSH y de firma con una tarjeta de pedido en Vault, con campos y archivos en un mismo pedido. Cuando ya existe un entorno con ese nombre, al guardar se actualizan sus variables y se agregan los archivos.
 - Una app puede pedir que se elija una clave de API existente en una lista con búsqueda, y queda permitida para esa clave al elegirla.
-- Después de desbloquear o de aprobar, los pedidos siguientes se aprueban con un clic hasta que pasa el tiempo de inactividad.
+- Después de desbloquear o de aprobar, los pedidos siguientes se aprueban con un clic hasta que pasa el tiempo de confirmación.
 - Cuando hay varios pedidos en espera, Aprobar todo los muestra en una lista y los aprueba con una sola confirmación.
 - Con Windows Hello activado, un pedido lo solicita primero, y en su lugar se puede usar la contraseña maestra.
 - La ventana de pedidos mantiene su tamaño mientras se espera a Windows Hello.
@@ -121,27 +144,26 @@ Vault y sus entradas
 - Vault se bloquea cuando Windows se bloquea o se suspende, y pasado el tiempo de inactividad también con la ventana principal abierta: solo cuentan las acciones de la persona. Cerrar una ventana de pedidos no bloquea Vault.
 
 Cuenta, datos y ajustes
-- La cuenta está al comienzo del menú de los tres puntos. Sincronización ya no es un elemento del menú: está en la categoría Cuenta de Ajustes.
-- Ajustes se organiza en Cuenta, Seguridad, Datos y General.
-- Seguridad muestra las apps que piden usar Vault. Ahí se puede permitir o revocar cada una.
+- Ajustes se organiza en Cuenta, Seguridad, Dispositivos, Apps, Datos y General. La cuenta y la sincronización están en Cuenta.
+- Apps muestra las apps que piden usar Vault. Ahí se puede permitir o revocar cada una.
 - La sincronización funciona con una carpeta Local que se puede cambiar, junto con Cosmic. Ambos reciben los mismos datos.
-- Cuando dos computadoras cambian la misma entrada, la categoría Cuenta muestra el conflicto. La otra versión se puede restaurar o descartar.
+- Cuando dos dispositivos cambian la misma entrada, la categoría Cuenta muestra el conflicto. La otra versión se puede restaurar o descartar.
 - Datos, en Ajustes, incluye Exportar, una copia cifrada protegida con su propia contraseña. Pide la contraseña maestra o Windows Hello, también con Vault desbloqueado.
 - Restaurar copia, también en Datos, agrega las entradas de una copia de Vault a la bóveda abierta y omite las que ya están.
-- Borrar elimina la bóveda y mantiene Vault instalado. Está en Ajustes, Datos, y en el menú de los tres puntos de la pantalla de bloqueo, donde ahora también está Recuperar.
+- Borrar elimina la bóveda y mantiene Vault instalado. Está en Ajustes, Datos, y en la pantalla de recuperación con Vault bloqueado.
 - Las pantallas, los diálogos, los menús y los mensajes se abren y se cierran con transiciones breves.
 
 El comando vault
-- Hay comandos nuevos para agregar, cambiar, borrar, listar y generar (`add`, `edit`, `rm`, `list`, `generate`), guardar un adjunto (`file get`), pedir una entrada (`ask`), administrar teléfonos y claves SSH (`phones`, `ssh`), crear y usar claves de firma (`signing`, `sign`), cambiar la contraseña maestra (`password change`), aprobar todos los pedidos que esperan (`approve --terminal --all`), quitar a una app el acceso a una clave (`keys revoke`), borrar la bóveda (`erase`) y comprobar si hay una versión más nueva (`update`).
+- Hay comandos nuevos para agregar, cambiar, borrar, listar y generar (`add`, `edit`, `rm`, `list`, `generate`), guardar un adjunto (`file get`), pedir una entrada (`ask`), administrar celulares y claves SSH (`phones`, `ssh`), crear y usar claves de firma (`signing`, `sign`), cambiar la contraseña maestra (`password change`), aprobar todos los pedidos que esperan (`approve --terminal --all`), quitar a una app el acceso a una clave (`keys revoke`), borrar la bóveda (`erase`) y comprobar si hay una versión más nueva (`update`).
 - Al escribir `vault` solo en una terminal se abre una vista a pantalla completa: las entradas con búsqueda, los campos de cada entrada y un valor que se muestra 20 segundos o se copia por 30 segundos después de Windows Hello o la contraseña maestra.
 - Una contraseña u otro valor secreto se muestra solo después de la contraseña maestra o Windows Hello.
 - La lista de agentes de programación nombra Grok Build en lugar de Cursor.
 
-Si Vault está sincronizado, conviene actualizarlo en todas las computadoras antes de crear entradas SSH o claves de firma. Una computadora con una versión anterior deja de sincronizar al recibir una, hasta que se actualiza; no se pierde nada.
+Si Vault está sincronizado, conviene actualizarlo en todos los dispositivos antes de crear entradas SSH o claves de firma. Un dispositivo con una versión anterior deja de sincronizar al recibir una, hasta que se actualiza; no se pierde nada.
 
 Linux
 - Hay una versión de consola de Vault para Linux de 64 bits con glibc: el servicio en segundo plano y el comando `vault`, instalados para una sola persona y sin sudo. No tiene ventana de aplicación.
-- En un servidor, los pedidos se aprueban con `vault approve --terminal` en otra terminal o desde un teléfono vinculado, y el inicio de sesión en Cosmic se puede terminar con un navegador en otra computadora, pegando la dirección en la que ese navegador termina.
+- En un servidor, los pedidos se aprueban con `vault approve --terminal` en otra terminal o desde un celular vinculado, y el inicio de sesión en Cosmic se puede terminar con un navegador en otro dispositivo, pegando la dirección en la que ese navegador termina.
 - En Linux no hay Windows Hello, y Vault todavía no es un agente SSH.
 
 ### Qué incluye esta versión
