@@ -3,6 +3,7 @@ import { div, h } from "./dom.ts";
 import { icon } from "./icons.ts";
 import { FAMILIES, familyOf, fieldTitle } from "./kinds.ts";
 import { closePopovers, openMenu, opened } from "./menu.ts";
+import { house } from "./house-words.ts";
 import { busy, button, checkbox, choice, field, iconButton, notice, reason } from "./parts.ts";
 import { origin, session } from "./session.ts";
 import { bridge, view } from "./ui.ts";
@@ -27,7 +28,8 @@ const restart = () => {
 export function openImport() {
   if (session.page === "import") return;
   restart(); session.from = origin();
-  if (session.from === "settings") session.settingsAnchor = "data";
+  // Import is a step of Settings, Data, wherever it was asked from; its way back goes where it came from.
+  session.settingsAnchor = "data"; session.settingsOpen = true;
   session.page = "import"; view.redraw();
 }
 
@@ -53,7 +55,7 @@ const countRow = (label: string, value: string) => div("setting", div("scopy", h
 
 /** The page behind Settings, Import: the source and the file, the columns of a generic CSV, a summary, each conflict, then the result. */
 export function importScreen(context: Context): HTMLElement {
-  const { t } = context;
+  const { t } = context, words = house(context.state.language);
   const content = div("syncbody"), status = div("slot");
   let disposed = false;
   view.leave(() => { disposed = true; const open = progress.preview?.session; if (open && progress.step !== "done") void bridge.importCancel({ session: open }); });
@@ -82,31 +84,34 @@ export function importScreen(context: Context): HTMLElement {
   }
   async function dismiss() { const open = progress.preview?.session; progress.preview = undefined; if (open) await bridge.importCancel({ session: open }); }
 
-  function startView(): HTMLElement {
-    const label = h("span", { class: "grow" }, sourceName(progress.source));
-    const line = h("span", { class: "hint" }, t.importSourceLine(progress.source)); line.hidden = !line.textContent;
-    const select = h("button", { class: "select wide", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": `${t.importSourceLabel}: ${sourceName(progress.source)}` }, label, icon("chevronDown", 16));
+  /** The list of sources, for a file whose origin could not be told or was told wrong. */
+  function sourceButton(picked: (env: boolean) => void): HTMLElement {
+    const select = h("button", { class: "v-quiet", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": `${t.importSourceLabel}: ${sourceName(progress.source)}. ${words.changeSource}` }, words.changeSource);
     select.addEventListener("click", () => {
       if (opened(select)) { closePopovers(); return; }
-      openMenu(select, SOURCES.map(source => ({ label: sourceName(source), on: source === progress.source, run: () => {
-        const env = (source === "dotenv") !== (progress.source === "dotenv");
-        progress.source = source; label.textContent = sourceName(source); line.textContent = t.importSourceLine(source); line.hidden = !line.textContent; select.setAttribute("aria-label", `${t.importSourceLabel}: ${sourceName(source)}`);
-        if (env) draw();
-      } })), { width: 360, align: "left", choose: true, label: t.importSourceLabel });
+      openMenu(select, SOURCES.map(source => ({ label: sourceName(source), on: source === progress.source, run: () => { progress.source = source; picked(source === "dotenv"); } })), { width: 360, align: "right", choose: true, label: t.importSourceLabel });
     });
+    return select;
+  }
+  function startView(): HTMLElement {
     const choose = async (file?: File) => {
       status.replaceChildren(); const result = await (file ? bridge.importDropped(file) : bridge.importChoose());
-      if (result.ok) { progress.file = result.name; draw(); } else if (result.code !== "cancelled") fail(result.code, result.fields);
+      if (!result.ok) { if (result.code !== "cancelled") fail(result.code, result.fields); return; }
+      progress.file = result.name;
+      // A .env file is told by its name and asks for its environment; any other is read at once.
+      progress.source = /(^|\.)env($|\.)/i.test(result.name) ? "dotenv" : progress.source === "dotenv" ? "auto" : progress.source;
+      draw(); if (progress.source !== "dotenv") await read(null);
     };
-    const zone = h("button", { class: `dropzone${progress.file ? " chosen" : ""}`, type: "button", "aria-label": `${t.importFileLabel}: ${progress.file || t.importDrop}`, onclick: () => { void choose(); } },
-      icon(progress.file ? "fileText" : "upload", 20), h("span", { class: progress.file ? "strong" : "" }, progress.file || t.importDrop), h("span", { class: "hint" }, t.importDropHint));
+    const zone = h("button", { class: `dropzone${progress.file ? " chosen" : ""}`, type: "button", "aria-label": `${t.importFileLabel}: ${progress.file || words.dropOrChoose}`, onclick: () => { void choose(); } },
+      icon(progress.file ? "fileText" : "upload", 20), h("span", { class: "strong", title: progress.file || undefined }, progress.file || words.dropOrChoose), h("span", { class: "hint" }, words.recognises), h("span", { class: "btn primary" }, words.chooseFile));
     zone.addEventListener("dragover", event => { event.preventDefault(); zone.classList.add("over"); });
     zone.addEventListener("dragleave", () => zone.classList.remove("over"));
     zone.addEventListener("drop", event => { event.preventDefault(); zone.classList.remove("over"); const file = event.dataTransfer?.files[0]; if (file) void choose(file); });
     const env = progress.source === "dotenv", project = env ? field({ label: t.importEnvProject, name: "project", hint: t.importEnvProjectHint, value: progress.project, t }) : undefined;
     project?.input.addEventListener("input", () => { progress.project = project.input.value; });
-    const next = button(env ? t.importStart : t.continue, { primary: true, glyph: env ? "download" : undefined, onclick: () => { if (!progress.file) { fail("no_file"); return; } if (project) void readEnv(project); else void read(null); } });
-    return div("syncstep", h("p", { class: "lead" }, t.importIntro), div("fg", h("span", { class: "label" }, t.importSourceLabel), select, line), div("fg", h("span", { class: "label" }, t.importFileLabel), zone), project?.root, status, div("fill"), div("actions", div("fill"), next));
+    const chosen = progress.file ? div("v-source", div("v-fact", h("span", {}, t.importSourceLabel), h("strong", { title: sourceName(progress.source) }, sourceName(progress.source))), sourceButton(isEnv => { draw(); if (!isEnv) void read(null); })) : null;
+    const next = progress.file ? button(env ? t.importStart : t.continue, { primary: true, glyph: env ? "download" : undefined, onclick: () => { if (project) void readEnv(project); else void read(null); } }) : null;
+    return div("syncstep", zone, h("p", { class: "v-note" }, words.importFormats), chosen, project?.root, status, div("fill"), next && div("actions", div("fill"), next));
   }
   function mapView(): HTMLElement {
     const columns = progress.preview!.columns!, mapping = { ...progress.mapping! };
@@ -124,17 +129,22 @@ export function importScreen(context: Context): HTMLElement {
     return div("syncstep", h("h2", { class: "h h18" }, t.importMapTitle), h("p", { class: "lead" }, t.importMapBody), div("syncrows", ...rows), status, div("fill"), div("actions", button(t.back, { onclick: () => { void dismiss(); progress.step = "start"; status.replaceChildren(); draw(); } }), div("fill"), next));
   }
   function summaryView(): HTMLElement {
-    const p = progress.preview!, families = FAMILIES.map(family => [family, (Object.entries(p.kinds) as [Kind, number][]).reduce((total, [kind, count]) => total + (familyOf(kind) === family ? count : 0), 0)] as const), rows = families.filter(([, count]) => count).map(([family, count]) => countRow(t.filterName(family), String(count)));
-    if (p.files) rows.push(countRow(t.filesLabel, t.importAttachments(p.files)));
-    if (p.same) rows.push(countRow(t.importSame(p.same), ""));
-    if (p.conflicts.length) rows.push(countRow(t.importConflicts(p.conflicts.length), ""));
+    const p = progress.preview!, families = FAMILIES.map(family => [family, (Object.entries(p.kinds) as [Kind, number][]).reduce((total, [kind, count]) => total + (familyOf(kind) === family ? count : 0), 0)] as const).filter(([, count]) => count);
+    const cell = (count: number, label: string) => div("v-cell", h("strong", {}, String(count)), h("span", {}, label));
+    // The kinds are only told apart when the file holds more than one.
+    const more = families.length > 1 ? families.map(([family, count]) => cell(count, t.filterName(family))) : [];
+    if (p.files) more.push(cell(p.files, words.attached(p.files)));
+    if (p.conflicts.length) more.push(cell(p.conflicts.length, words.conflicting(p.conflicts.length)));
+    const onlyKeys = families.length === 1 && families[0][0] === "key";
     const empty = !p.fresh && !p.conflicts.length;
-    const back = button(t.back, { onclick: () => { void dismiss(); progress.step = "start"; draw(); } });
+    const back = button(t.cancel, { onclick: () => { void dismiss(); progress.step = "start"; progress.file = ""; draw(); } });
     const go = empty ? button(t.importDone, { primary: true, onclick: () => { void dismiss(); leave(); } })
       : p.conflicts.length ? button(t.importReview, { primary: true, onclick: () => { progress.at = 0; progress.step = "conflicts"; draw(); } })
-      : button(t.importStart, { primary: true, glyph: "download", onclick: () => { void commit("keep"); } });
-    return div("syncstep", h("p", { class: "lead" }, `${t.importRead(p.file)} ${p.detected ? t.importDetected(sourceName(p.source)) : ""}`.trim()), h("h2", { class: "h h18" }, t.importSummaryTitle),
-      rows.length ? div("syncrows", ...rows) : null, empty ? notice("info", t.importNothing) : null, p.unmappedTotal ? unmappedList(t, p.unmapped, p.unmappedTotal) : null, status, div("fill"), div("actions", back, div("fill"), go));
+      : button(words.importCount(p.fresh), { primary: true, onclick: () => { void commit("keep"); } });
+    const source = div("v-card v-s v-source", div("v-gi", icon("fileText", 18)), div("v-tx", h("strong", { title: p.file }, p.file), h("span", {}, sourceName(p.source))),
+      sourceButton(isEnv => { void dismiss(); if (isEnv) { progress.step = "start"; draw(); } else void read(null); }));
+    return div("syncstep", source, h("h2", { class: "v-cap" }, words.inFile), div("v-cells", cell(p.fresh, onlyKeys ? words.newKeys(p.fresh) : words.newEntries(p.fresh)), p.same ? cell(p.same, words.already(p.same)) : null),
+      more.length ? div("v-cells", ...more) : null, empty ? notice("info", t.importNothing) : null, p.unmappedTotal ? unmappedList(t, p.unmapped, p.unmappedTotal) : null, status, div("fill"), div("actions gap v-importfoot", div("fill"), back, go));
   }
   function side(title: string, data: ImportSide, kind: Kind): HTMLElement {
     const lines = data.lines.map(line => {
@@ -205,7 +215,8 @@ export function importScreen(context: Context): HTMLElement {
     closePopovers();
     show(progress.step === "start" ? startView() : progress.step === "map" ? mapView() : progress.step === "summary" ? summaryView() : progress.step === "conflicts" ? conflictView() : progress.step === "working" ? workingView() : doneView());
   }
+  // The way back of the one column; beside the categories, choosing one of them leaves.
   const back = iconButton("arrowLeft", t.backToList, () => { void dismiss(); leave(); }, 18);
   draw();
-  return div("view page syncpage", div("sectionhead", back, h("h1", { class: "h h18" }, t.importTitle)), content);
+  return div("view page syncpage v-import", div("sectionhead", back, h("h1", { class: "v-ph" }, words.importRow)), content);
 }

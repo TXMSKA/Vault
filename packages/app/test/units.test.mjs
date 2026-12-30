@@ -91,7 +91,7 @@ try {
   check.equal(accepts("hideShortNotice", undefined), false);
   // ---- the bridge's arguments: exactly the keys of the call, each one within its cap -------------------------------------------------------
   const accountCalls = ["accountStatus", "accountDisconnect", "localStatus", "localChange", "localRetry", "localDefault", "localChooseJoin", "localCancelJoin", "localJoin", "syncSignIn", "syncSignInOpen", "syncWait", "syncCancel", "syncEnable", "syncJoin", "syncNow", "syncAcceptance", "syncAcceptanceOpen", "syncAcceptanceWait"];
-  const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "restoreInto", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowImport", "allowImportWithHello", "dismissPrompt", "askAnswer", "askChoose", "askDropped", "askRemove", "pickApprove", "pickApproveWithHello", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCopySelection", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "changePassword", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "installUpdate", "checkUpdate", "close", ...accountCalls, "exportBackup", "exportCancel", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "remotePairStart", "remotePairWait", "remotePairCancel", "remotePhones", "remotePhoneRemove", "syncConflicts", "syncConflictRestore", "syncConflictDismiss", "apps", "appAllow", "appRevoke", "importEnv", "fitRequest", "openVault"];
+  const bridge = ["state", "onState", "create", "chooseBackup", "restoreBackup", "restoreInto", "unlock", "unlockWithHello", "recover", "lock", "saveRecoverySheet", "printRecoverySheet", "finishSetup", "approveRun", "approveRunWithHello", "allowAll", "allowAllWithHello", "stopAllowAll", "automaticApprovals", "approvalRules", "revokeApprovalRule", "allowImport", "allowImportWithHello", "dismissPrompt", "askAnswer", "askChoose", "askDropped", "askRemove", "pickApprove", "pickApproveWithHello", "entries", "entryOpen", "entryReveal", "entryCopy", "entryCopySelection", "entryCode", "entryCopyCode", "entryOpenSite", "entryFavorite", "entrySave", "entryRemove", "entryUndo", "saveSettings", "enableHello", "changePassword", "disableHello", "dismissTour", "cancelClose", "confirmClose", "interact", "retry", "minimize", "toggleMaximize", "installUpdate", "checkUpdate", "close", ...accountCalls, "exportBackup", "exportCancel", "keyApprove", "keyApproveWithHello", "keyRevoke", "keyUsage", "remotePairStart", "remotePairWait", "remotePairCancel", "remotePhones", "remotePhoneRemove", "syncConflicts", "syncConflictRestore", "syncConflictDismiss", "apps", "appAllow", "appRevoke", "importEnv", "fitRequest", "openVault"];
   const preload = await readFile(new URL("../dist/preload/preload.cjs", import.meta.url), "utf8");
   let exposed, filePath = "", invoked = [];
   const dropped = {};
@@ -552,9 +552,8 @@ try {
   // Import counts agree in number in both languages.
   check.deepEqual([en.importApplyRest(1), en.importApplyRest(2)], ["Use this choice for the remaining conflict", "Use this choice for the 2 remaining conflicts"]);
   check.deepEqual([es.importApplyRest(1), es.importApplyRest(2)], ["Aplicar esta elección al conflicto restante", "Aplicar esta elección a los 2 conflictos restantes"]);
-  check.deepEqual([es.importSame(1), es.importSame(2)], ["1 ya está en Vault y se omite", "2 ya están en Vault y se omiten"]);
   check.deepEqual([en.importEarlier, es.importEarlier, en.importInVault, es.importInVault], ["Earlier in the file", "Antes en el archivo", "In Vault", "En Vault"]);
-  check.deepEqual([en.importSame(1), en.importSame(2), es.importSkipped(1), es.importSkipped(2)], ["1 already in Vault, skipped", "2 already in Vault, skipped", "1 ya estaba en Vault", "2 ya estaban en Vault"]);
+  check.deepEqual([es.importSkipped(1), es.importSkipped(2)], ["1 ya estaba en Vault", "2 ya estaban en Vault"]);
   // Pinned entries stay at the top of every result; each group keeps the order received (newest first), and the split is stable between two reloads.
   {
     const row = (id, kind, favorite, text = id) => ({ id, kind, favorite, search: text });
@@ -592,11 +591,10 @@ try {
   check.equal(en.copied("Password"), "Password copied. It clears in 30 seconds."); check.equal(es.copied("Contraseña"), "Copiado: contraseña. Se borra en 30 segundos."); check.equal(es.copied("FIRST", true), "Copiado: FIRST. Se borra en 30 segundos."); check.equal(en.copyField("FIRST", true), "Copy FIRST"); check.equal(es.copyField("FIRST", true), "Copiar FIRST"); check.equal(en.deleted("Northwind Mail"), "Northwind Mail deleted."); check.equal(es.deleted("Northwind Mail"), "Se eliminó Northwind Mail.");
   // The menu: Lock, Sync and the generator are rows of it, and what the old rows said is gone from both languages.
   for (const name of ["lockNow", "menuApps", "menuExport", "menuTips", "inCommandLine", "updateReady"]) { check.equal(name in en, false, name); check.equal(name in es, false, name); }
-  check.deepEqual([en.lock, en.syncTitle, en.menuGenerator, en.menuImport, en.menuSettings, en.menuUpdate, en.menuUpdates, en.menuUpdateReady], ["Lock", "Sync", "Generator", "Import", "Settings", "Update", "Updates", "Menu, update available"]);
-  check.deepEqual([es.lock, es.syncTitle, es.menuGenerator, es.menuImport, es.menuSettings, es.menuUpdate, es.menuUpdates, es.menuUpdateReady], ["Bloquear", "Sincronización", "Generador", "Importar", "Ajustes", "Actualizar", "Actualizaciones", "Menú, actualización disponible"]);
-  check.deepEqual([en.updateChecking, en.updateCurrent, en.updateDownloading, en.updateNone, en.copyHint, en.copiedShort, en.clearsIn, en.tipsTitle, en.tipsShow], ["Checking", "Up to date", "Downloading", "No answer", "Copy", "Copied", "Clears in 30 seconds", "Tips", "Show"]);
-  check.deepEqual([es.updateChecking, es.updateCurrent, es.updateDownloading, es.updateNone, es.copyHint, es.copiedShort, es.clearsIn, es.tipsTitle, es.tipsShow], ["Buscando", "Al día", "Descargando", "Sin respuesta", "Copiar", "Copiada", "Se borra en 30 segundos", "Consejos", "Mostrar"]);
-  check.equal(en.tipLockLine, "Lock, in the menu, closes Vault for every app. It also locks itself when idle."); check.equal(es.tipLockLine, "Bloquear, en el menú, cierra Vault para todas las apps. También se bloquea solo cuando está inactivo.");
+  check.deepEqual([en.lock, en.syncTitle, en.menuGenerator, en.menuUpdate], ["Lock", "Sync", "Generator", "Update"]);
+  check.deepEqual([es.lock, es.syncTitle, es.menuGenerator, es.menuUpdate], ["Bloquear", "Sincronización", "Generador", "Actualizar"]);
+  check.deepEqual([en.updateChecking, en.updateCurrent, en.updateDownloading, en.updateNone, en.copyHint], ["Checking", "Up to date", "Downloading", "No answer", "Copy"]);
+  check.deepEqual([es.updateChecking, es.updateCurrent, es.updateDownloading, es.updateNone, es.copyHint], ["Buscando", "Al día", "Descargando", "Sin respuesta", "Copiar"]);
   // The menu hint is the version without its build.
   check.deepEqual(["1.2.0 beta (build 3)", "1.0.0", "1.1.0 beta", "", "1.0.0-rc.1 (build 2)x", "1.2.0 beta (build 12)"].map(withoutBuild), ["1.2.0 beta", "1.0.0", "1.1.0 beta", "", "1.0.0-rc.1 (build 2)x", "1.2.0 beta"]);
   // No menu row, icon or rule is left over from the old title bar and menu.
@@ -616,11 +614,11 @@ try {
   }
   // The window has five kinds, in the order of the menu and the filter, named in both languages.
   check.deepEqual(["all", "pinned", "key", "card", "note", "env", "ssh", "results"].map(name => en.filterName(name)), ["All entries", "Pinned", "Keys", "Cards", "Notes", "Environment", "SSH", "Results"]);
-  check.deepEqual(["all", "pinned", "key", "card", "note", "env", "ssh", "results"].map(name => es.filterName(name)), ["Todas las entradas", "Destacadas", "Claves", "Tarjetas", "Notas", "Entornos", "SSH", "Resultados"]);
+  check.deepEqual(["all", "pinned", "key", "card", "note", "env", "ssh", "results"].map(name => es.filterName(name)), ["Todas", "Destacadas", "Claves", "Tarjetas", "Notas", "Entornos", "SSH", "Resultados"]);
   check.deepEqual(FAMILIES.map(kind => en.kindName(kind)), ["Key", "Card", "Note", "Environment", "SSH", "Signing"]); check.deepEqual(FAMILIES.map(kind => es.kindName(kind)), ["Clave", "Tarjeta", "Nota", "Entorno", "SSH", "Firma"]);
   check.deepEqual(FAMILIES.map(kind => en.newTitle(kind)), ["New key", "New card", "New note", "New environment", "SSH", "Signing"]); check.deepEqual(FAMILIES.map(kind => es.newTitle(kind)), ["Nueva clave", "Nueva tarjeta", "Nueva nota", "Nuevo entorno", "SSH", "Firma"]);
   check.deepEqual([en.sub("env", "", 6), en.sub("env", "", 1), en.sub("note", "PDF", 1), en.sub("note", "3", 3), en.sub("card", "", 0), en.sub("card", "Atlas Bank", 0), en.sub("note", "", 0), en.sub("key", "alex", 0), en.sub("key", "", 0), en.sub("key", "Lyra, ONEM1ND", 0), es.sub("env", "", 6), es.sub("note", "PDF", 1), es.sub("note", "2", 2), es.sub("key", "", 0)],
-    ["Environment, 6 values", "Environment, 1 value", "Note, PDF", "Note, 3 files", "Card", "Card, Atlas Bank", "Note", "alex", "Key", "Lyra, ONEM1ND", "Entorno, 6 valores", "Nota, PDF", "Nota, 2 archivos", "Clave"]);
+    ["Environment · 6 values", "Environment · 1 value", "Note · PDF", "Note · 3 files", "Card", "Card · Atlas Bank", "Note", "alex", "Key", "Lyra, ONEM1ND", "Entorno · 6 valores", "Nota · PDF", "Nota · 2 archivos", "Clave"]);
   // The words of the form: labels of both main secrets, the chips, the placeholders. Nothing says "Opcional" and no string of the old forms is left.
   check.deepEqual([en.fieldLabel("password"), en.fieldLabel("key"), es.fieldLabel("password"), es.fieldLabel("key")], ["Password or key", "Password or key", "Clave", "Clave"]);
   check.deepEqual(["username", "website", "totp", "apps", "bank", "pin", "file", "note", "other", "value"].map(id => es.fieldLabel(id)), ["Usuario", "Sitio web", "Clave 2FA", "Apps", "Banco", "PIN", "Archivo", "Nota", "Otro", "Valor"]);
@@ -630,20 +628,20 @@ try {
   check.deepEqual([en.addRow("Website"), es.addRow("Sitio web"), en.removeRow("Website"), es.removeRow("Sitio web")], ["Add Website", "Agregar Sitio web", "Remove Website", "Quitar Sitio web"]);
   for (const t of [en, es]) for (const gone of ["projectHint", "unchangedHint", "dropFile", "keptEncrypted", "valuesLabel", "addValue", "removeValue", "fieldsLabel", "addField", "lyraCanUse", "onem1ndCanUse", "noApps", "hiddenOn", "hiddenOff"]) check.equal(gone in t, false, gone);
   for (const [, text] of strings(es)) check.equal(/Opcional/i.test(text), false); for (const [, text] of strings(en)) check.equal(/Optional/i.test(text), false);
-  check.deepEqual([en.fieldLabel("securityCode"), es.fieldLabel("username"), en.fieldLabel("unheard"), en.copyField("One-time code"), es.copyField("Contraseña"), en.secondsLeft(18), en.kb(84000), en.kb(12), es.kb(3 * 1048576), es.kb(1.2 * 1048576)], ["Security code", "Usuario", "unheard", "Copy one-time code", "Copiar contraseña", "18 s", "82 KB", "12 B", "3,0 MB", "1,2 MB"]);
-  check.deepEqual([en.tipsOf(1), es.tipsOf(2), en.showLabel("Logins"), es.showLabel("Notas")], ["1 of 2", "2 de 2", "Show: Logins", "Mostrar: Notas"]);
+  check.deepEqual([en.fieldLabel("securityCode"), es.fieldLabel("username"), en.fieldLabel("unheard"), en.copyField("One-time code"), es.copyField("Contraseña"), en.secondsLeft(18), en.kb(84000), en.kb(12), es.kb(3 * 1048576), es.kb(1.2 * 1048576)], ["Security code", "Usuario", "unheard", "Copy one-time code", "Copiar contraseña", "18", "82 KB", "12 B", "3,0 MB", "1,2 MB"]);
+  check.deepEqual([en.showLabel("Logins"), es.showLabel("Notas")], ["Show: Logins", "Mostrar: Notas"]);
   check.equal(en.lockedAsks("Field Notes", "field-notes"), "Field Notes (field-notes) asks to unlock Vault.");
-  // Spanish says dispositivo, with the gender that word takes. English still says computer.
+  // Spanish says dispositivo, with the gender that word takes. English says device.
   check.equal(en.acceptInBrowser, "Accept"); check.equal(es.acceptInBrowser, "Aceptar");
   check.equal(en.acceptingBody, "Your Cosmic account page opened in your browser. Vault continues in this window once you accept.");
   check.equal(es.acceptingBody, "La página de la cuenta de Cosmic se abrió en el navegador. Vault continúa en esta ventana después de la aceptación.");
   for (const old of ["thisComputer", "otherComputer", "computers"]) { check.equal(old in en, false); check.equal(old in es, false); }
-  check.equal(es.turnOffBody.endsWith("este dispositivo."), true); check.equal(en.turnOffBody.endsWith("this computer."), true);
+  check.equal(es.turnOffBody.endsWith("este dispositivo."), true); check.equal(en.turnOffBody.endsWith("this device."), true);
   for (const [, text] of strings(es)) check.equal(/\bcomputadoras?\b|\bequipos?\b/i.test(text), false);
   // Every control that answers a hover also answers a press, and a dialog box that only holds the focus draws no ring of its own.
   {
     const css = await readFile(new URL("../src/renderer/app.css", import.meta.url), "utf8");
-    for (const selector of [".btn:active", ".btn.primary:active", ".ib:active", ".tool:active", ".wc:active", ".add:active", ".erow:active", ".filter:active", ".menu-item:active", ".toast-action:active", ".small:active", ".dropzone:active", ".select:active", ".toggle:active"]) check.ok(css.includes(selector), selector);
+    for (const selector of [".btn:active", ".btn.primary:active", ".ib:active", ".v-back:active", ".v-update:active", ".v-quiet:active", ".v-go:active", ".v-nav:active", ".v-dots:active", ".v-dlock:active", ".wc:active", ".add:active", ".erow:active", ".filter:active", ".menu-item:active", ".toast-action:active", ".small:active", ".dropzone:active", ".select:active", ".toggle:active"]) check.ok(css.includes(selector), selector);
     check.match(css, /\.dialog:focus-visible \{ outline: none; \}/);
   }
 } finally { await rm(scratch, { recursive: true, force: true }); }

@@ -3,13 +3,15 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ensureRunning, lockRunning, resolveHome } from "vault-client";
+import { ensureRunning, lockRunning, resolveHome, statusRunning } from "vault-client";
 import { parseArgs } from "./args.ts";
 import { IDENTITY } from "./link.ts";
 import { dataFolder } from "./paths.ts";
 import { resolveLanguage } from "./theme.ts";
 
 let icon: Tray | undefined;
+/** How often the icon asks the running service whether "everything" is being approved, for its tooltip. */
+const TOOLTIP_MS = 15000;
 /** Starts Vault again with these arguments, apart from this process. An open Vault takes them through its single-instance lock. */
 const launch = (...args: string[]) => { const child = spawn(process.execPath, args, { detached: true, stdio: "ignore" }); child.on("error", () => {}); child.unref(); };
 /**
@@ -45,7 +47,14 @@ export async function runAgent(env: NodeJS.ProcessEnv = process.env, argv: reado
   icon.setToolTip("Vault");
   icon.on("click", () => launch());
   icon.on("right-click", () => icon?.popUpContextMenu(Menu.buildFromTemplate([{ label: spanish() ? "Cerrar" : "Close", click: () => launch("--quit") }])));
-  const lock = () => { void lockRunning(home, IDENTITY).catch(() => {}); }, power = ports.power ?? powerMonitor;
+  // Windows locked or the device sleeps: said to the service, which only closes to view while "everything" stands.
+  const lock = () => { void lockRunning(home, IDENTITY, undefined, undefined, true).catch(() => {}); }, power = ports.power ?? powerMonitor;
+  const tooltip = async () => {
+    const all = (await statusRunning(home, IDENTITY).catch(() => undefined))?.approveAll, es = spanish();
+    const time = all?.until ? new Date(all.until).toTimeString().slice(0, 5) : null;
+    icon?.setToolTip(!all ? "Vault" : `Vault\n${time ? es ? `Permitir todo, hasta las ${time}` : `Allow everything until ${time}` : es ? "Permitir todo, hasta reiniciar" : "Allow everything until restart"}`);
+  };
+  setInterval(() => { void tooltip(); }, TOOLTIP_MS).unref();
   power.on("lock-screen", lock); power.on("suspend", lock);
   await running;
 }

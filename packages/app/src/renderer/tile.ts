@@ -1,5 +1,7 @@
 import { div, h } from "./dom.ts";
 import { icon } from "./icons.ts";
+import { KIND_GLYPH, KIND_TINT } from "./kinds.ts";
+import type { Family } from "../shared/api.js";
 import type { IconName } from "./icons.ts";
 import type { Dictionary } from "./i18n.ts";
 import { button } from "./parts.ts";
@@ -43,12 +45,15 @@ function picture(data: string): HTMLElement {
   return canvas;
 }
 /** The tile of an entry: its picture, its glyph in its colour, or its first letter on a quiet square. */
-export function tile(item: { title: string; icon?: string | null }, size: 32 | 40 | 48): HTMLElement {
-  const choice = worn(item.icon), root = div(`tile s${size}`);
+export function tile(item: { title: string; icon?: string | null; kind?: Family; main?: string; copy?: string }, size: 32 | 40 | 48): HTMLElement {
+  const choice = worn(item.icon), root = div(`tile s${size}`), glyphSize = size === 48 ? 22 : size === 40 ? 18 : 16;
   if (choice && "picture" in choice) { root.classList.add("picture"); root.append(picture(choice.picture)); return root; }
   // A glyph this version does not know keeps its colour and shows the letter.
   const glyph = GLYPHS.find(name => name === choice?.glyph);
-  root.append(glyph ? icon(glyph, size === 48 ? 22 : size === 40 ? 18 : 16) : h("span", {}, initial(item.title)));
+  // With nothing chosen the kind gives the tint and the glyph; a login keeps its letter, and an API key is a Key whose secret is the key.
+  const api = item.kind === "key" && (item.main ?? item.copy) === "key", login = item.kind === "key" && !api;
+  if (!choice && item.kind) root.classList.add(api ? "amber" : KIND_TINT[item.kind]);
+  root.append(glyph ? icon(glyph, glyphSize) : !choice && item.kind && !login ? icon(KIND_GLYPH[item.kind], glyphSize) : h("span", {}, initial(item.title)));
   if (choice) { const { ground, ink } = shades(choice.colour); root.style.backgroundColor = ground; root.style.color = ink; }
   return root;
 }

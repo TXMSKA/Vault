@@ -1,5 +1,6 @@
 /**
- * The locked screen's backdrop: the dial of a safe. It is told only how many characters the field holds, never what they are; the turns come from Math.random.
+ * The locked screen's backdrop: the dial of a safe. It is told only how many characters the field holds, never what they are, and it does not turn while
+ * they are typed: one mark's step lights for each. It moves when it opens, when it refuses and when Vault locks; nothing about it is random.
  * At rest nothing runs: every movement is a single transition or animation of transform and opacity, and with less motion, or where the page has no animations
  * (the headless tests), only the colours change.
  */
@@ -10,7 +11,7 @@ const RINGS = [[196, 72, 14], [244, 96, 18], [300, 120, 22]] as const;
 export const REST = [24, -52, 97] as const;
 const SVG = "http://www.w3.org/2000/svg";
 /** From the service's answer to the screen leaving; the fade it leaves with takes the rest of the 600 ms. */
-export const OPENING_MS = 500;
+export const OPENING_MS = 240;
 const KEYHOLE = "M50 16A20 20 0 0 1 60 53.32L65 84H35L40 53.32A20 20 0 0 1 50 16Z";
 
 /** Where the rings stand. It outlives a redraw of the screen, so a request that arrives does not move them. */
@@ -72,10 +73,6 @@ export function createDial(): Dial {
       art.classList.remove("wrong");
       if (next === length) return;
       length = next; light(next);
-      if (!moves || !next) return;
-      for (const animation of running.splice(0)) animation.cancel();
-      angles = angles.map(angle => angle + (Math.random() < 0.5 ? -1 : 1) * (12 + Math.random() * 28));
-      place();
     },
     refused() {
       art.classList.add("wrong");

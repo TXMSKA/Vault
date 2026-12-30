@@ -59,7 +59,7 @@ export function openPopover(anchor: HTMLElement, content: HTMLElement, options: 
     sizes?.disconnect();
     document.removeEventListener("pointerdown", outside, capture); document.removeEventListener("keydown", escape, capture); window.removeEventListener("blur", away); window.removeEventListener("resize", away);
     if (!at) { anchor.setAttribute("aria-expanded", "false"); anchor.classList.remove("open"); }
-    leave(root, 60, (copy, calm) => [copy.animate(calm ? [{ opacity: 0 }] : [{ transform: "scale(0.96)" }], { duration: 100, easing: calm ? "ease-out" : "ease-in", fill: "forwards" })]);
+    leave(root, 60, (copy, calm) => [copy.animate(calm ? [{ opacity: 0 }] : [{ opacity: 0, transform: "scale(0.96)" }], { duration: 140, easing: "ease-out", fill: "forwards" })]);
     root.remove();
     if (open?.popover === popover) open = undefined;
     options.onclose?.();

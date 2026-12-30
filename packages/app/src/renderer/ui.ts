@@ -38,8 +38,14 @@ export const view = {
   modal: (_dialog?: HTMLElement) => {},
   leave: (_cleanup: () => void) => {},
   /** Calls the listener with each state the main process sends, until the screen is replaced. */
-  watch: (_listener: (state: AppState) => void) => {},
+  watch: (_listener: (state: AppState) => void): (() => void) | void => {},
   state: undefined as unknown as () => AppState,
+  /** The back arrow of the title bar, while one column shows only an open entry, form or category; none takes it away. */
+  back: (_go?: () => void) => {},
+  /** What the keyboard shortcuts reach on the screen in view; the screen sets it and it is dropped with the screen. */
+  commands: {} as { search?(): void; add?(): void },
+  /** Runs `next` once a form with unsaved changes has been asked about; the screen that holds the form replaces it. */
+  guard: (next: () => void) => next(),
 };
 /**
  * Fades the top of a scrolling list while rows are hidden above and its bottom while rows follow below, by the classes fade-top and fade-bottom;

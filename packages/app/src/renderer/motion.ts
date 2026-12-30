@@ -20,10 +20,11 @@ export const DECELERATE = "cubic-bezier(0.23, 1, 0.32, 1)";
 /**
  * Plays `exit` on a still copy of `node`, at the place and size it has now, over the window at `layer`; the caller takes `node` away right after.
  * Nothing plays in the request window, which opens and closes as a window, or where the page has no animations (the headless tests).
+ * With `at`, the place the node had is given: it may be out of the page already, and it plays in the request window too (one card taking another's place there).
  */
-export function leave(node: Element | null | undefined, layer: number, exit: (copy: HTMLElement, calm: boolean) => Animation[]) {
-  if (!node || typeof (node as HTMLElement).animate !== "function" || typeof HTMLElement === "undefined" || !(node instanceof HTMLElement) || !node.isConnected || document.documentElement.hasAttribute("data-request")) return;
-  const box = node.getBoundingClientRect(); if (!box.width || !box.height) return;
+export function leave(node: Element | null | undefined, layer: number, exit: (copy: HTMLElement, calm: boolean) => Animation[], at?: DOMRect) {
+  if (!node || typeof (node as HTMLElement).animate !== "function" || typeof HTMLElement === "undefined" || !(node instanceof HTMLElement) || !at && (!node.isConnected || document.documentElement.hasAttribute("data-request"))) return;
+  const box = at ?? node.getBoundingClientRect(); if (!box.width || !box.height) return;
   const host = document.createElement("div");
   host.className = "leaving"; host.inert = true; host.setAttribute("aria-hidden", "true");
   Object.assign(host.style, { position: "fixed", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`, margin: "0", zIndex: String(layer), pointerEvents: "none" });
@@ -38,12 +39,12 @@ export function leave(node: Element | null | undefined, layer: number, exit: (co
   void Promise.all(exit(copy, calm()).map(run => run.finished)).then(gone, gone);
   setTimeout(gone, 1000);
 }
-/** A dialog leaving: its backdrop clears while the dialog shrinks a little, 0.15 s; with less motion the two fade together. */
+/** A dialog leaving: its backdrop clears while the dialog shrinks a little and fades out, 0.19 s (its entrance takes 0.24); with less motion the two fade together. */
 export function dialogExit(copy: HTMLElement, still: boolean): Animation[] {
-  const timing: KeyframeAnimationOptions = { duration: 150, easing: "ease-out", fill: "forwards" };
+  const timing: KeyframeAnimationOptions = { duration: 190, easing: "ease-out", fill: "forwards" };
   if (still) return [copy.animate([{ opacity: 0 }], timing)];
   const dialog = copy.querySelector(":scope > .dialog");
-  return [copy.animate([{ backgroundColor: "transparent" }], timing), ...dialog ? [dialog.animate([{ transform: "scale(0.96)" }], { ...timing, easing: DECELERATE })] : []];
+  return [copy.animate([{ backgroundColor: "transparent" }], timing), ...dialog ? [dialog.animate([{ opacity: 0, transform: "scale(0.96)" }], { ...timing, easing: DECELERATE })] : []];
 }
 /** What takes the place of something shown, or joins a list, comes in with the stylesheet's short fade (`.enter`); with less motion it only fades. */
 export function enter(...nodes: unknown[]): void {

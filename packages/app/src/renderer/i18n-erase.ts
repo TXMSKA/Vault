@@ -4,7 +4,7 @@ export const enErase = {
   eraseEntries: (n: number) => n === 1 ? "1 entry" : `${n} entries`,
   eraseAuthorized: (n: number) => n === 1 ? "1 authorized" : `${n} authorized`,
   eraseWarning: "This cannot be undone.", eraseFacts: "Settings are kept. Activity is erased too.",
-  eraseShared: "Erasing this shared folder affects other computers using it.",
+  eraseShared: "Erasing this shared folder affects other devices using it.",
   eraseRetainCopies: "Other devices keep their copies in Cosmic.",
   eraseLegacy: "On older Cosmic servers, only this device’s copies are removed.",
   eraseConfirm: "Confirm", eraseType: (word: string) => `Type ${word}`,

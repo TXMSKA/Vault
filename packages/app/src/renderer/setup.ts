@@ -1,38 +1,51 @@
 import { div, h } from "./dom.ts";
 import { appIcon, icon, mark } from "./icons.ts";
 import { busy, button, centred, checkbox, field, heading, lead, notice, reason } from "./parts.ts";
+import { house } from "./house-words.ts";
 import { backupPicker } from "./restore.ts";
 import { keyLines } from "./text.ts";
 import { eraseEnd } from "./erase-state.ts";
 import { session } from "./session.ts";
 import { openSettings } from "./settings.ts";
-import { cloudTag, cosmicMark } from "./sync.ts";
+import { cosmicMark } from "./sync.ts";
 import { bridge, flow, go, view } from "./ui.ts";
 import type { Context } from "./ui.ts";
 
 /** The first open on a computer with no vault. */
-export function welcome({ t }: Context): HTMLElement {
+export function welcome({ state, t }: Context): HTMLElement {
+  const words = house(state.language);
   const start = (first: "create" | "existing" | "cosmic") => () => go(() => { flow.eraseResult = undefined; flow.first = first; });
-  const createNew = button(t.createNew, { primary: true, block: true, large: true, onclick: start("create") });
-  const useExisting = button(t.useExisting, { block: true, large: true, onclick: start("existing") });
-  const useCosmic = h("button", { class: "wcosmic", type: "button", onclick: start("cosmic"), "aria-label": `${t.useCosmic} ${t.cloudTag}` },
-    cosmicMark(28), h("strong", { class: "strong" }, t.useCosmic), div("fill"), cloudTag(t), icon("chevronRight", 16));
+  const createNew = button(words.createVault, { primary: true, block: true, large: true, onclick: start("create") });
+  const useExisting = button(words.haveOne, { block: true, large: true, onclick: start("existing") });
+  const useCosmic = h("button", { class: "wcosmic v-cos", type: "button", onclick: start("cosmic") }, cosmicMark(20), h("strong", { class: "strong" }, words.withCosmic));
   const result = flow.eraseResult, remaining = result ? eraseEnd(t, result) : "";
-  const root = centred(400, div("intro", appIcon(56), div("heads", heading(t.welcomeTitle, 24), lead(t.welcomeBody))),
+  const root = centred(360, div("intro center", appIcon(64), div("heads center", heading("Vault", 24), lead(words.welcomeLead))),
     result && div("slot", notice("check", t.eraseDone, "primary"), remaining && h("p", { class: "hint" }, remaining)),
-    div("choices", createNew, useExisting), div("wline"), useCosmic);
+    div("choices", createNew, useExisting, useCosmic));
+  root.classList.add("v-welcome");
   queueMicrotask(() => createNew.focus());
   return root;
 }
 
 /** Two fields, 15 to 128 characters, typed twice. */
-export function create({ t }: Context): HTMLElement {
-  const password = field({ label: t.masterPassword, name: "password", mono: true, secret: true, reveal: true, hint: t.passwordRange, autocomplete: "new-password", t });
-  const repeat = field({ label: t.repeatIt, name: "repeat", mono: true, secret: true, autocomplete: "new-password", t });
+export function create({ state, t }: Context): HTMLElement {
+  const words = house(state.language);
+  const password = field({ label: words.passwordLabel, name: "password", mono: true, secret: true, reveal: true, autocomplete: "new-password", t });
+  const repeat = field({ label: words.repeatLabel, name: "repeat", mono: true, secret: true, autocomplete: "new-password", t });
+  // Both lines keep their height while they are empty, so nothing moves as the words appear.
+  const counted = h("p", { class: "v-count", "aria-live": "polite" }), matched = h("p", { class: "v-count good", "aria-live": "polite" });
+  const count = () => {
+    const length = password.input.value.length, enough = length >= 15;
+    counted.textContent = !length ? t.passwordRange : enough ? words.chars(length) : words.missing(15 - length);
+    counted.classList.toggle("good", enough);
+    matched.textContent = enough && repeat.input.value === password.input.value ? words.match : "";
+  };
+  count();
   const failure = div("slot");
   const submit = button(t.createButton, { primary: true, type: "submit" });
-  const root = centred(400, div("heads", heading(t.createTitle, 22), lead(t.createBody)), password.root, repeat.root, notice("info", t.createNotice), failure, div("actions",
-    button(t.back, { onclick: () => go(() => { flow.first = flow.createAccount ? "cosmic" : "welcome"; }) }), div("fill"), submit));
+  const root = centred(360, div("heads", heading(words.createHeading, 24), lead(words.createLead)), div("v-counted", password.root, counted), div("v-counted", repeat.root, matched), failure, div("actions gap v-createways",
+    button(t.back, { onclick: () => go(() => { flow.first = flow.createAccount ? "cosmic" : "welcome"; }) }), submit));
+  root.querySelector("form")!.addEventListener("input", count);
   root.querySelector("form")!.addEventListener("submit", async () => {
     if (submit.disabled) return;
     const first = password.input.value, second = repeat.input.value;
@@ -48,12 +61,13 @@ export function create({ t }: Context): HTMLElement {
   return root;
 }
 
-/** The key is shown once. Save writes the plain-text kit, Print the sheet; Open Vault waits for the checkbox, and unticking it blocks the button again. */
+/** The key is shown once. Saving the sheet, printing it or saying it was written down brings Open Vault; a save or a print that failed or was cancelled does not. */
 export function recoveryKey({ state, t }: Context): HTMLElement {
-  const setup = flow.setup!, status = div("slot");
+  const words = house(state.language), setup = flow.setup!, status = div("slot"), kept = div("v-kept");
   view.sheet(sheet({ state, t }, setup.recovery));
-  const open = button(t.openVault, { primary: true, disabled: true, onclick: async () => {
-    if (!saved.input.checked || setup.opening || flow.setup !== setup) return;
+  let saved = false, printed = false;
+  const open = button(t.openVault, { primary: true, block: true, large: true, disabled: true, onclick: async () => {
+    if (open.disabled || setup.opening || flow.setup !== setup) return;
     setup.opening = true;
     await busy(root, bridge.finishSetup);
     if (flow.setup !== setup) return;
@@ -64,22 +78,30 @@ export function recoveryKey({ state, t }: Context): HTMLElement {
     const result = await bridge.syncEnable().catch(() => ({ ok: false as const, code: "unavailable" }));
     if (result.ok || !view.state().unlocked) return;
     session.accountIssue = result.code;
-    openSettings();
+    openSettings("account");
     view.redraw();
   } });
-  const saved = checkbox(t.sheetChecked, false, checked => { open.disabled = !checked; });
-  const say = (tone: "soft" | "error", text: string) => status.replaceChildren(notice(tone === "error" ? "circleAlert" : "check", text, tone === "error" ? "error" : "primary"));
-  const save = button(t.saveSheet, { glyph: "download", onclick: async () => {
-    status.replaceChildren(); const result = await bridge.saveRecoverySheet();
-    if (result.ok) say("soft", t.sheetSaved); else if (result.code !== "cancelled") say("error", result.code === "exists" ? t.sheetExists : t.sheetSaveFailed);
-  } });
-  const print = button(t.printSheet, { glyph: "fileText", onclick: async () => {
+  let written = false;
+  const byHand = h("button", { class: "v-quiet v-byhand", type: "button", "aria-pressed": "false", onclick: () => { written = !written; byHand.setAttribute("aria-pressed", String(written)); ready(); } }, words.savedByHand);
+  const ready = () => { open.disabled = !saved && !printed && !written; open.classList.toggle("v-wait", open.disabled); };
+  ready();
+  const say = (text: string) => status.replaceChildren(notice("circleAlert", text, "error"));
+  const print = async () => {
     status.replaceChildren(); const result = await bridge.printRecoverySheet();
-    if (!result.ok && result.code !== "cancelled") say("error", t.sheetPrintFailed);
+    if (result.ok) { printed = true; ready(); } else if (result.code !== "cancelled") say(t.sheetPrintFailed);
+  };
+  const save = button(words.saveShort, { glyph: "download", primary: true, onclick: async () => {
+    status.replaceChildren(); const result = await bridge.saveRecoverySheet();
+    if (!result.ok) { if (result.code !== "cancelled") say(result.code === "exists" ? t.sheetExists : t.sheetSaveFailed); return; }
+    saved = true; ready();
+    const again = h("button", { class: "v-quiet", type: "button", onclick: print }, t.printSheet);
+    kept.replaceChildren(div("v-gi good", icon("check", 18)), div("v-fact", h("strong", {}, words.sheetRow), h("span", { title: result.name }, result.name)), again);
+    kept.setAttribute("role", "status"); actions.replaceChildren(kept); byHand.hidden = true; open.focus();
   } });
+  const actions = div("actions gap v-sheetways", button(t.printSheet, { glyph: "fileText", onclick: print }), save);
   const keys = div("keybox selectable", ...keyLines(setup.recovery).map(line => div("line", line)));
   keys.setAttribute("role", "group"); keys.setAttribute("aria-label", t.sheetKey);
-  const root = centred(460, div("heads", heading(t.recoveryTitle, 22), lead(t.recoveryBody)), !setup.restored && notice("circleAlert", t.notRestored, "error"), keys, div("actions gap", save, print), status, saved.root, div("actions", div("fill"), open));
+  const root = centred(360, div("heads", heading(t.recoveryTitle, 24), lead(words.recoveryLead)), !setup.restored && notice("circleAlert", t.notRestored, "error"), keys, actions, status, byHand, open);
   queueMicrotask(() => save.focus());
   return root;
 }

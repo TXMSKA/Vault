@@ -2,6 +2,7 @@ import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
 import { SHAPES, accepts } from "../dist/main/validate.js";
 import { en, es } from "../src/renderer/i18n.ts";
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 import { counts } from "./units.test.mjs";
 
 const check = Object.fromEntries(["equal", "ok"].map(name => [name, (...args) => { counts.checks++; return assert[name](...args); }]));

@@ -1,7 +1,8 @@
 import type { EntryInput, Family, FieldInput, JoinCredentials, VaultBridge } from "../shared/api.js";
 import type { EraseAction, Settings } from "vault-client";
 import { isIcon } from "vault-core";
-import { isSettings } from "./settings.ts";
+import { isConfirmMinutes, isSettings, isSettingsProof } from "./settings.ts";
+import type { SettingsProof, WindowSettings } from "./settings.ts";
 import { isListWidth } from "./list-width.ts";
 import { hasShortEnvironmentValue } from "./short-notice.ts";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -83,7 +84,18 @@ const askValues: Check<string[]> = (value): value is string[] => Array.isArray(v
 const askIndex: Check<number> = (value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < 32;
 /** The height of the request card the window reports, in whole pixels. */
 const requestHeight: Check<number> = (value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 4000;
-const settings: Check<Settings> = (value): value is Settings => isSettings(value);
+const settings: Check<WindowSettings & SettingsProof> = (value): value is WindowSettings & SettingsProof => isSettings(value);
+type ComputerSave = Parameters<VaultBridge["saveComputer"]>[0];
+const computer: Check<ComputerSave> = (value): value is ComputerSave => plain(value) && only(value, ["id", "approveMinutes"], ["password", "hello"]) && promptId(value.id) && isConfirmMinutes(value.approveMinutes) && isSettingsProof(value);
+/** A choice beyond "once" on an approval; the service checks its range and whether that request takes it. */
+const allow: Check<string> = (value): value is string => typeof value === "string" && /^(?:always|all:(?:restart|[1-9][0-9]{0,3}))$/.test(value);
+type Answer<C extends "approveRun" | "approveRunWithHello" | "allowImport" | "allowImportWithHello" | "keyApprove" | "keyApproveWithHello"> = Parameters<VaultBridge[C]>[0];
+/** An approval: the request's id, the password when it is the proof, and a choice only when one was made. */
+const answeredWith = (withPassword: boolean) => (value: unknown): value is unknown =>
+  plain(value) && only(value, withPassword ? ["id", "password"] : ["id"], ["allow"]) && promptId(value.id) && (!withPassword || text(1, 128)(value.password)) && (!Object.hasOwn(value, "allow") || allow(value.allow));
+const byPassword = <T>() => answeredWith(true) as Check as Check<T>, byHello = <T>() => answeredWith(false) as Check as Check<T>;
+/** "Everything" from the settings: its minutes, or null for until the device restarts. */
+const allowMinutes: Check<number | null> = (value): value is number | null => value === null || typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 1440;
 /** What each call may carry, key by key: exactly these keys and no others, each one passing its check. `null` is a call with nothing. */
 export const SHAPES = {
   create: { password: text(15, 128) },
@@ -94,27 +106,36 @@ export const SHAPES = {
   unlockWithHello,
   recover: { password: text(15, 128), recovery: text(1, 128) },
   lock: null,
+  stopHello: null,
+  unlockWithPhone: null,
+  stopPhoneUnlock: null,
   saveRecoverySheet: null,
   printRecoverySheet: null,
   finishSetup: null,
-  approveRun: { id: promptId, password: text(1, 128) },
-  approveRunWithHello: { id: promptId },
+  approveRun: byPassword<Answer<"approveRun">>(),
+  approveRunWithHello: byHello<Answer<"approveRunWithHello">>(),
+  allowAll: { minutes: allowMinutes, password: text(1, 128) },
+  allowAllWithHello: { minutes: allowMinutes },
+  stopAllowAll: null,
+  automaticApprovals: null,
+  approvalRules: null,
+  revokeApprovalRule: { id: promptId },
   approveHeld: { id: promptId },
   approveAll: { ids: reviewedIds, password: text(1, 128) },
   approveAllHeld: { ids: reviewedIds },
   approveAllWithHello: { ids: reviewedIds },
-  rejectAll: null,
+  rejectAll: { ids: reviewedIds },
   batchPrompts: null,
   pickApproveHeld: { id: promptId, entry: promptId, label: text(0, 500) },
-  allowImport: { id: promptId, password: text(1, 128) },
-  allowImportWithHello: { id: promptId },
+  allowImport: byPassword<Answer<"allowImport">>(),
+  allowImportWithHello: byHello<Answer<"allowImportWithHello">>(),
   dismissPrompt: { id: promptId },
   askAnswer: { id: promptId, action: askAction, values: askValues },
   askChoose: { id: promptId, index: askIndex },
   askRemove: { id: promptId, index: askIndex },
   askDropped: { id: promptId, index: askIndex, path: text(1, 4096) },
-  keyApprove: { id: promptId, password: text(1, 128) },
-  keyApproveWithHello: { id: promptId },
+  keyApprove: byPassword<Answer<"keyApprove">>(),
+  keyApproveWithHello: byHello<Answer<"keyApproveWithHello">>(),
   passkeyApprove: { id: promptId, choice: text(1, 400), password: text(1, 128) },
   passkeyApproveWithHello: { id: promptId, choice: text(1, 400) },
   passkeySettings: null,
@@ -140,6 +161,7 @@ export const SHAPES = {
   entryCopy: { id: promptId, part },
   entryCode: { id: promptId },
   entryCopyCode: { id: promptId },
+  entryCodeUri: { id: promptId },
   entryCopySelection: { text: text(1, 32000) },
   entryOpenSite: { id: promptId },
   sshHosts: { id: promptId },
@@ -188,6 +210,7 @@ export const SHAPES = {
   syncAcceptanceWait: null,
   syncAcceptanceOpen: null,
   saveSettings: settings,
+  saveComputer: computer,
   setListWidth: { width: isListWidth },
   enableHello: { password: text(1, 128) },
   changePassword: { current: text(1, 128), next: text(15, 128), confirm: text(1, 128) },

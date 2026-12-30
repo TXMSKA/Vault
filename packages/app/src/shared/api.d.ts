@@ -1,8 +1,8 @@
 // What the window may ask of the main process, and what the main process tells it. Types only: nothing here is emitted,
 // and no value in it is a secret except the ones a person types or reveals (passwords and recovery keys, and a field's value the
 // moment it is revealed). A list or an open entry carries the values of fields that are not secret and nothing else.
-import type { AccountView, AppView, EnvImportCount, EraseAction, EraseOperation, ErasePreview, EraseStart, ImportCount, LocalView, SyncConflict } from "vault-client";
-export type { AccountView, AppView, EnvImportCount, ImportCount, LocalView, SyncConflict };
+import type { AccountView, AppView, ApprovalRule, AutomaticApproval, EnvImportCount, EraseAction, EraseOperation, ErasePreview, EraseStart, ImportCount, LocalView, SyncConflict } from "vault-client";
+export type { AccountView, AppView, ApprovalRule, AutomaticApproval, EnvImportCount, ImportCount, LocalView, SyncConflict };
 export type Language = "en" | "es";
 export type Theme = "dark";
 /** A failure the window has words for. It carries a short code, never a message or a value. */
@@ -11,7 +11,7 @@ export type Result<T extends object = {}> = ({ ok: true } & T) | Failure;
 export type AskingApp = { id: string; name: string };
 /** What a prompt tells the person; a run's values are never part of it. */
 export type PromptView =
-  | { id: string; kind: "unlock"; app: AskingApp; reason: string | null; expiresAt: string }
+  | { id: string; kind: "unlock"; app: AskingApp; reason: string | null; /** The key a read that waits as an unlock asks for next. */ wants?: string; expiresAt: string }
   | { id: string; kind: "run"; app: AskingApp; project: string; cwd: string; commands: string[][]; short: string[] | null; problem: "missing" | "ambiguous" | null; expiresAt: string }
   | { id: string; kind: "permission"; app: AskingApp; permission: "import"; expiresAt: string }
   | { id: string; kind: "key" | "ssh"; app: AskingApp; entry: string; label: string; expiresAt: string }
@@ -30,7 +30,16 @@ export type PasskeyRow = { id: string; site: string; user: string; created: stri
 /** Duplicate labels carry a public detail or the stored kind for localization. */
 export type PickOption = import("vault-client").PickOption;
 /** The person's choices, as chosen: "system" is still "system" here (see `language` and `theme` of the state for what shows). */
-export type SettingsView = { idleMinutes: 1 | 5 | 15 | 30 | 60 | 240; lockWithLastApp: boolean; language: "system" | "en" | "es"; theme: "system" | "dark" | "light" };
+/** How long one confirmation lasts, in minutes: 0 is every time and null is never (until Vault locks). */
+export type ConfirmMinutes = number | null;
+/** How long a request waits for its answer, in minutes. */
+export type RequestMinutes = number;
+/** One computer of the synced vault; `own` is this one. */
+export type ComputerView = { id: string; name: string; approveMinutes: ConfirmMinutes; own: boolean };
+/** The four choices, and the times once the service answered. */
+export type SettingsView = { idleMinutes: number; lockWithLastApp: boolean; language: "system" | "en" | "es"; theme: "system" | "dark" | "light"; approveMinutes?: ConfirmMinutes; phoneMinutes?: "computer" | ConfirmMinutes; requestMinutes?: RequestMinutes; allowMinutes?: number; computers?: ComputerView[] };
+/** The proof a longer time asks for: the master password, or Windows Hello over this window. "Never" takes the password alone. */
+export type SettingsProof = { password?: string; hello?: true };
 /** Only import rows of the window carry a stored kind. */
 export type Kind = "login" | "card" | "doc" | "note" | "key" | "custom" | "env" | "apikey" | "ssh" | "signing";
 /** A Key is a login, a key or an API key. A Note is a note, a document or a custom entry. */
@@ -42,7 +51,7 @@ export type PhoneView = { id: string; name: string; pairedAt: string; lastSeen: 
 /** `code` is shown 4-4-4 and `link` is what the QR holds; both end at `expiresAt`. */
 export type PairingView = { id: string; link: string; code: string; computer: string; expiresAt: string };
 /** One line of the list. `detail` is a username, a website's host, a bank or a file type: never a secret. `search` is the text a search looks through. */
-export type EntrySummary = { id: string; kind: Family; title: string; favorite: boolean; version: number; updatedAt: string; detail: string; count: number; search: string; icon: string | null; passkey: boolean };
+export type EntrySummary = { id: string; kind: Family; title: string; favorite: boolean; version: number; updatedAt: string; detail: string; count: number; search: string; icon: string | null; passkey: boolean; /** The field id a copy from the list gives, when the entry has one. */ copy?: string };
 /** A pin already made elsewhere leaves the version read in both positions. */
 export type PinResult = { wrote: boolean; from: number; version: number };
 /** A field of an open entry. A secret field has no value here, only whether it holds one. */
@@ -90,6 +99,20 @@ export type AppState = {
   problem: "not_installed" | "unavailable" | null;
   created: boolean;
   unlocked: boolean;
+  /** "Everything" is being approved in advance until then; null is until the device restarts. Absent when it is not. */
+  approveAll?: { until: string | null };
+  /** Milliseconds the request on screen was given from its start. */
+  lifetime?: number;
+  /** Vault is closed to view and still answers requests: everything is being approved, or a request is. */
+  serving?: true;
+  /** Windows Hello is being waited for, from the locked screen or from a card; `held` counts the requests that wait behind the locked screen's own wait. */
+  helloWait?: { from: "screen" | "card"; held: number };
+  /** The locked screen should ask Windows Hello now: the person opened the window and last unlocked that way. */
+  askHello?: true;
+  /** A paired phone can unlock this vault. */
+  phoneUnlock?: true;
+  /** The app's own request to the phones is waiting for its answer. */
+  phoneWait?: true;
   /** Whether Windows Hello can be offered at unlock: it is set up for this vault. */
   hello: boolean;
   /** Whether Windows Hello can be set up here. */
@@ -143,12 +166,26 @@ export interface VaultBridge {
   unlockWithHello(input?: { id: string }): Promise<Result>;
   recover(input: { recovery: string; password: string }): Promise<Result<{ recovery: string }>>;
   lock(): Promise<Result>;
+  /** Leaves the wait for Windows Hello; the controls work again at once. */
+  stopHello(): Promise<Result>;
+  /** Asks the paired phones to unlock and waits for their answer: `phone_rejected`, `phone_expired`, `cancelled` or the service's reason. */
+  unlockWithPhone(): Promise<Result>;
+  stopPhoneUnlock(): Promise<Result>;
   saveRecoverySheet(): Promise<Result<{ name: string }>>;
   printRecoverySheet(): Promise<Result>;
   /** The person is done with the recovery key: the main process forgets it. */
   finishSetup(): Promise<Result>;
-  approveRun(input: { id: string; password: string }): Promise<Result>;
-  approveRunWithHello(input: { id: string }): Promise<Result>;
+  /** `allow` on an approval: "always", "all:<minutes>" or "all:restart". `kept: false`: approved, but the "Always" rule could not be saved. */
+  approveRun(input: { id: string; password: string; allow?: string }): Promise<Result<{ kept?: false }>>;
+  approveRunWithHello(input: { id: string; allow?: string }): Promise<Result<{ kept?: false }>>;
+  /** "Everything" from the settings, with a proof given now; null minutes is until the device restarts. Stopping asks no proof. */
+  allowAll(input: { minutes: number | null; password: string }): Promise<Result>;
+  allowAllWithHello(input: { minutes: number | null }): Promise<Result>;
+  stopAllowAll(): Promise<Result>;
+  /** The approvals Vault gave by itself since its service started, newest first. */
+  automaticApprovals(): Promise<Result<{ entries: AutomaticApproval[] }>>;
+  approvalRules(): Promise<Result<{ rules: ApprovalRule[] }>>;
+  revokeApprovalRule(input: { id: string }): Promise<Result>;
   /** Approves the request on screen with no proof: only while `proofValid` of the state says the person's proof of this sitting still stands. */
   approveHeld(input: { id: string }): Promise<Result>;
   /** "Approve all": every waiting request of the kind on screen (`batch` of the state counts them) with one proof; each answers on its own and `failed` counts those that did not. */
@@ -156,12 +193,12 @@ export interface VaultBridge {
   approveAllHeld(input: { ids: string[] }): Promise<Result<{ failed: number }>>;
   approveAllWithHello(input: { ids: string[] }): Promise<Result<{ failed: number }>>;
   /** Turns down every request of the kind on screen; no proof. */
-  rejectAll(): Promise<Result<{ failed: number }>>;
+  rejectAll(input: { ids: string[] }): Promise<Result<{ failed: number }>>;
   /** The requests that "Approve all" would answer, oldest first, each as its own card shows it: the window lists them for review before the proof. */
   batchPrompts(): Promise<Result<{ prompts: PromptView[] }>>;
   pickApproveHeld(input: { id: string; entry: string; label: string }): Promise<Result>;
-  allowImport(input: { id: string; password: string }): Promise<Result>;
-  allowImportWithHello(input: { id: string }): Promise<Result>;
+  allowImport(input: { id: string; password: string; allow?: string }): Promise<Result<{ kept?: false }>>;
+  allowImportWithHello(input: { id: string; allow?: string }): Promise<Result<{ kept?: false }>>;
   dismissPrompt(input: { id: string }): Promise<Result>;
   /** Answers a request for a typed secret: `once` hands the values to the asking app, `save` also keeps them as an entry. One value per label asked, in order. */
   askAnswer(input: { id: string; action: "once" | "save"; values: string[] }): Promise<Result>;
@@ -171,8 +208,8 @@ export interface VaultBridge {
   /** Takes the file of that label out again. */
   askRemove(input: { id: string; index: number }): Promise<Result>;
   /** Approves the API key read or SSH signature the prompt names, after the master password or Windows Hello. */
-  keyApprove(input: { id: string; password: string }): Promise<Result>;
-  keyApproveWithHello(input: { id: string }): Promise<Result>;
+  keyApprove(input: { id: string; password: string; allow?: string }): Promise<Result<{ kept?: false }>>;
+  keyApproveWithHello(input: { id: string; allow?: string }): Promise<Result<{ kept?: false }>>;
   /** `choice` is the login for a new passkey ("new" for a new one), or the passkey that signs in. */
   passkeyApprove(input: { id: string; choice: string; password: string }): Promise<Result>;
   /** Opens the page of Windows Settings where Vault is turned on as a passkey provider. */
@@ -210,6 +247,8 @@ export interface VaultBridge {
   /** The one-time code now, and the seconds until it changes. */
   entryCode(input: { id: string }): Promise<Result<{ code: string; remaining: number }>>;
   entryCopyCode(input: { id: string }): Promise<Result>;
+  /** The `otpauth://` address of the entry's one-time code key, to show it as a QR. It holds the key: it is shown and dropped, never kept. */
+  entryCodeUri(input: { id: string }): Promise<Result<{ uri: string }>>;
   /** Puts text on the clipboard the way a row copy does, outside the clipboard history and cleared after 30 seconds: the text the person selected inside a revealed field, or the password the generator made. */
   entryCopySelection(input: { text: string }): Promise<Result>;
   /** The servers of the person's SSH config, each with whether it uses this SSH entry's key. */
@@ -275,7 +314,10 @@ export interface VaultBridge {
   syncAcceptanceWait(): Promise<Result<{ account?: string; datasets?: number }>>;
   /** Opens the same account page again, without starting another acceptance. */
   syncAcceptanceOpen(): Promise<Result>;
-  saveSettings(input: SettingsView): Promise<Result>;
+  /** A longer confirmation or request time answers `proof_required` until it is sent again with a proof. */
+  saveSettings(input: SettingsView & SettingsProof): Promise<Result>;
+  /** The confirmation time of one computer of the sync; the same proof rule. */
+  saveComputer(input: { id: string; approveMinutes: ConfirmMinutes } & SettingsProof): Promise<Result>;
   setListWidth(input: { width: number }): Promise<Result>;
   enableHello(input: { password: string }): Promise<Result>;
   /** The master password, replaced by the current one and the new one typed twice; a wrong current one answers `wrong_password`. */

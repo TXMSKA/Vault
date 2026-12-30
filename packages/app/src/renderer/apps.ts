@@ -1,5 +1,6 @@
-import type { AppView } from "../shared/api.js";
+import type { AppView, ApprovalRule, AutomaticApproval } from "../shared/api.js";
 import { div, h } from "./dom.ts";
+import { house } from "./house-words.ts";
 import { icon } from "./icons.ts";
 import { familyOf } from "./kinds.ts";
 import { confirm } from "./overlays.ts";
@@ -9,22 +10,20 @@ import type { Context } from "./ui.ts";
 
 /** This window's own app: it is never offered for revoking, or Vault would lock itself out. */
 export const OWN_APP = "vault-app";
+/** The most approvals given by Vault itself that the category shows, newest first. */
+const HISTORY_ROWS = 20;
 /**
- * Apps, in Settings: a card with the count that opens and closes, closed at first since the list can be long. Inside, one row per app that registered with Vault (what `vault apps` lists): its name, its id, whether it is allowed,
- * pending or revoked, and the kinds of entry it may read. An app that waits, or was revoked, has Allow; an allowed one has Revoke, red text on the row that shows while the
- * pointer or the keyboard is on it, and it asks first. The card stays hidden until the service has answered.
+ * Apps, in Settings: the apps that registered with Vault (what `vault apps` lists), the ones that wait first with Allow, then those with access, then the revoked ones,
+ * each with its status and the kinds of entry it may read; an allowed one has Revoke, always in sight, and it asks first. Under an app, the requests it was allowed
+ * for always, each with its own Revoke; after the apps, what Vault approved by itself. The list stays hidden until the service has answered.
  */
-export function appsSection(context: Context, hooks: { failed(code: string): void }): HTMLElement {
-  const { t } = context;
-  let apps: AppView[] = [], active = true, working = false, open = false;
-  const title = h("span", { class: "phones-title" }, h("strong", { class: "strong" }, t.appsTitle));
-  const head = h("button", { class: "settings-row fold", type: "button", onclick: () => { open = !open; fold(); } }, h("span", { class: "scopy" }, title, h("span", { class: "line" }, t.appsBody)), icon("chevronDown", 16));
-  const rows = div("fold-rows"), list = div("fold-list", rows), root = div("settings-card settings-apps", head, list);
-  const fold = () => { head.setAttribute("aria-expanded", String(open)); list.classList.toggle("open", open); list.inert = !open; };
-  fold();
+export function appsSection(context: Context, hooks: { failed(code: string): void; listed?(granted: number): void }): HTMLElement {
+  const { t, state } = context, words = house(state.language);
+  let apps: AppView[] = [], rules: ApprovalRule[] = [], history: AutomaticApproval[] = [], active = true, working = false;
+  const root = div("settings-apps v-stack");
   root.hidden = true;
   const kindsOf = (app: AppView) => [...new Set(app.kinds.map(kind => t.kindName(familyOf(kind))))].join(", ");
-  async function change(app: AppView, work: () => ReturnType<typeof bridge.appAllow>) {
+  async function change(work: () => Promise<{ ok: true } | { ok: false; code: string }>) {
     if (working) return;
     working = true;
     try {
@@ -36,23 +35,43 @@ export function appsSection(context: Context, hooks: { failed(code: string): voi
   async function revoke(app: AppView) {
     const name = app.name || app.id;
     if (!await confirm(t, { title: t.appRevokeTitle, body: t.appRevokeBody(name), yes: t.appRevoke, danger: true, glyph: "layers", solid: true })) return;
-    await change(app, () => bridge.appRevoke({ id: app.id }));
+    await change(() => bridge.appRevoke({ id: app.id }));
   }
+  const ruleRow = (rule: ApprovalRule) => {
+    const detail = [rule.detail, rule.app.name].filter(Boolean).join(" · ");
+    return div("v-s sub rule-row", div("v-tx", h("strong", { title: rule.title }, rule.title), h("span", { title: detail }, detail)),
+      h("button", { class: "v-quiet danger", type: "button", "aria-label": `${t.appRevoke}: ${rule.title}`, onclick: () => { void change(() => bridge.revokeApprovalRule({ id: rule.id })); } }, t.appRevoke));
+  };
+  function card(app: AppView): HTMLElement {
+    const name = app.name || app.id || t.appUnnamed, line = [app.id, t.appStatus(app.status), kindsOf(app)].filter(Boolean).join(" · ");
+    const control = app.status === "granted"
+      ? h("button", { class: "v-quiet danger revoke", type: "button", "aria-label": t.appRevokeFrom(name), onclick: () => { void revoke(app); } }, t.appRevoke)
+      : button(t.appAllow, { label: t.appAllowFor(name), primary: app.status === "pending", onclick: () => { void change(() => bridge.appAllow({ id: app.id })); } });
+    const always = rules.filter(rule => rule.app.id === app.id);
+    return div("v-card app-row",
+      div("v-s", div("v-gi", icon(app.kind === "agent" ? "bot" : "layers", 18)), div("v-tx", h("strong", { title: name }, name), h("span", { "data-status": app.status, title: line }, line)), control),
+      ...always.length ? [h("p", { class: "v-cap inside" }, words.alwaysAllowed), ...always.map(ruleRow)] : []);
+  }
+  function group(title: string, list: HTMLElement[]) { return list.length ? [h("h3", { class: "v-cap" }, title), div("v-cards", ...list)] : []; }
+  const time = (iso: string) => { const at = Date.parse(iso); return Number.isNaN(at) ? "" : new Date(at).toLocaleString(state.language, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); };
   function paint() {
-    title.replaceChildren(h("strong", { class: "strong" }, t.appsTitle), ...apps.length ? [h("span", { class: "badge" }, String(apps.length))] : []);
-    rows.replaceChildren(...apps.map(app => {
-      const name = app.name || app.id || t.appUnnamed, kinds = kindsOf(app), line = [app.id, t.appStatus(app.status), kinds].filter(Boolean).join(" · ");
-      const control = app.id === OWN_APP ? null : app.status === "granted"
-        ? h("button", { class: "revoke", type: "button", "aria-label": t.appRevokeFrom(name), onclick: () => { void revoke(app); } }, t.appRevoke)
-        : button(t.appAllow, { label: t.appAllowFor(name), onclick: () => { void change(app, () => bridge.appAllow({ id: app.id })); } });
-      return div("settings-row app-row phone-row", div("appicon", icon(app.kind === "agent" ? "bot" : "layers", 18)),
-        div("sigtext", h("strong", { class: "strong", title: name }, name), h("span", { class: "line", "data-status": app.status, title: line }, line)), control);
-    }));
+    // Vault itself is no app with access: nothing can be done with it here.
+    const of = (status: string) => apps.filter(app => app.status === status && app.id !== OWN_APP).map(card);
+    const orphans = rules.filter(rule => !apps.some(app => app.id === rule.app.id));
+    root.replaceChildren(
+      ...group(words.appsAsking, of("pending")), ...group(words.appsAllowed, of("granted")), ...group(words.appsRevoked, apps.filter(app => app.status !== "pending" && app.status !== "granted").map(card)),
+      ...orphans.length ? [h("h3", { class: "v-cap" }, words.alwaysAllowed), div("v-card", ...orphans.map(ruleRow))] : [],
+      ...history.length ? [h("h3", { class: "v-cap" }, words.automaticTitle), div("v-card", ...history.slice(0, HISTORY_ROWS).map(entry => {
+        const what = [entry.app.name, entry.detail, time(entry.at), entry.outcome === "limit" ? words.automaticLimit : ""].filter(Boolean).join(" · ");
+        return div("v-s history-row", div("v-tx", h("strong", { title: entry.action }, entry.action), h("span", { title: what }, what)));
+      }))] : []);
+    hooks.listed?.(apps.filter(app => app.status === "granted" && app.id !== OWN_APP).length);
   }
   async function load() {
-    const result = await Promise.resolve().then(() => bridge.apps()).catch(() => undefined);
+    const ask = <T,>(call: () => Promise<T>) => Promise.resolve().then(call).catch(() => undefined);
+    const [result, held, given] = await Promise.all([ask(() => bridge.apps()), ask(() => bridge.approvalRules()), ask(() => bridge.automaticApprovals())]);
     if (!active || !result?.ok) return;
-    apps = result.apps; root.hidden = false; paint();
+    apps = result.apps; rules = held?.ok ? held.rules : []; history = given?.ok ? given.entries : []; root.hidden = false; paint();
   }
   // An app registers while the person is elsewhere: coming back to the window reads the list again.
   const back = () => { if (!working) void load(); };

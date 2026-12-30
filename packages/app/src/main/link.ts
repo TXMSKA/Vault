@@ -1,13 +1,22 @@
-import type { AppIdentity, AppView, Backup, BackupHeader, Client, EraseAction, EraseOperation, ErasePreview, EraseStart, ImportCount, PickOption, Prompt, RunSummary, Settings, Status } from "vault-client";
+import type { AppIdentity, AppView, Backup, BackupHeader, Client, ConfirmMinutes, EraseAction, EraseOperation, ErasePreview, EraseStart, ImportCount, PickOption, Prompt, RunSummary, Settings, Status } from "vault-client";
 import { stateInput, unlock as openBackup } from "vault-core";
 import type { EraseStatus, PromptView, Result } from "../shared/api.js";
 import { route, toView } from "./prompts.ts";
 import type { AskFiles } from "./ask-files.ts";
-import { DEFAULTS, toService } from "./settings.ts";
+import { DEFAULTS, toProof, toService } from "./settings.ts";
+import type { SettingsProof, WindowSettings } from "./settings.ts";
 /** How this app registers with the service: a Cosmic app that manages Vault, like the command line. */
 export const IDENTITY: AppIdentity = { id: "vault-app", name: "Vault", kind: "cosmic" };
 export const REFRESH_MS = 2000;
+/** How long a wait for Windows Hello goes on before the window takes its controls back. */
+export const HELLO_WAIT_MS = 60000;
+/** The service's client gives an unlock by Windows Hello about this long; a failure that came that late is silence, not a Hello that cannot be used. */
+const HELLO_SILENT_MS = 30000;
+/** How long an answer waits for the state to be read back before it is returned anyway: the service may be busy with something else. */
+const READBACK_MS = 3000;
 export { DEFAULTS };
+/** A choice goes along only when the window made one. */
+const chosen = (allow?: string): [] | [string] => allow ? [allow] : [];
 const CODE = /^[a-z][a-z_]{0,39}$/;
 /** The short code of a failure, for the window to find words for. Anything that is not a plain code is "unavailable". */
 export const codeOf = (error: unknown): string => { const code = (error as { code?: unknown } | null | undefined)?.code; return typeof code === "string" && CODE.test(code) ? code : "unavailable"; };
@@ -17,21 +26,34 @@ export type LinkOptions = {
   /** The handle of this app's window, as a decimal string, so that Windows Hello appears over it. */
   handle(): string;
   sleep?: (ms: number) => Promise<void>;
+  helloMs?: number;
+  /** An unlock that went through, and how: the locked screen remembers it. */
+  unlockedWith?: (how: "password" | "hello") => void;
 };
-export type Snapshot = { phase: "starting" | "ready" | "unavailable"; problem: "not_installed" | "unavailable" | null; created: boolean; unlocked: boolean; hello: boolean; helloAvailable: boolean; proof: boolean; settings: Settings; prompt: PromptView | null; pending: number; batch: number; batchKey?: string; erase?: EraseStatus };
+export type Snapshot = { /** Milliseconds the request on screen was given from its start. */ lifetime?: number; /** "Everything" is being approved in advance until then; null until the device restarts. */ approveAll?: { until: string | null }; phase: "starting" | "ready" | "unavailable"; problem: "not_installed" | "unavailable" | null; created: boolean; unlocked: boolean; serving: boolean; hello: boolean; helloAvailable: boolean; proof: boolean; settings: WindowSettings; prompt: PromptView | null; pending: number; batch: number; batchKey?: string; erase?: EraseStatus;
+  /** Windows Hello is being waited for, from the locked screen or from a card; `held` counts the requests that wait behind the locked screen's own wait. */
+  helloWait?: { from: "screen" | "card"; held: number };
+  /** A paired phone can unlock this vault; `phoneWait` while the app's own request to the phones waits. */
+  phoneUnlock?: true; phoneWait?: true };
 /**
  * The main process's whole conversation with the service: it connects (and keeps trying while the service is out of reach), polls the
  * status and the settings, long-polls the prompts that wait for this app, and runs the person's answers. Nothing here knows about windows.
  */
 export function createLink(options: LinkOptions) {
-  let client: Client | undefined, phase: Snapshot["phase"] = "starting", problem: Snapshot["problem"] = null, created = false, unlocked = false, hello = false, helloAvailable = false, proof = false, settings = DEFAULTS;
+  let client: Client | undefined, phase: Snapshot["phase"] = "starting", problem: Snapshot["problem"] = null, created = false, unlocked = false, serving = false, hello = false, helloAvailable = false, proof = false, settings: WindowSettings = DEFAULTS;
   let prompts: Prompt[] = [], held: string | undefined, secured = false, stopped = false, failures = 0, ticks = 0, last = "", started = false, backup: { path: string; value: Backup | BackupHeader } | undefined;
   const seen = new Set<string>(), gone = new Set<string>(), details = new Map<string, Pick<RunSummary, "short" | "problem">>(), picks = new Map<string, PickOption[]>();
   const changes = new Set<(snapshot: Snapshot) => void>(), arrivals = new Set<(ids: string[]) => void>(), drains = new Set<() => void>(), wakers = new Set<() => void>();
   const answering = new Set<string>();
   let checkDrain = false, draining = false;
-  let operation: EraseOperation | undefined, preview: ErasePreview | undefined;
+  let operation: EraseOperation | undefined, preview: ErasePreview | undefined, approveAll: Snapshot["approveAll"];
   let checkingErase = false, sendingErase = false, promptGeneration = 0;
+  /** The one wait for Windows Hello of the whole app: Windows shows one prompt at a time, and a second call would only wait behind the first. */
+  let hello1: { from: "screen" | "card"; stop(code: string): void } | undefined;
+  /** Counts the locks asked for here, so a read of the state that began before one never says the vault is open again. */
+  let locks = 0;
+  /** The app's own request to the phones, while it waits: its id once the service gave it, and whether the person gave it up. */
+  let phoneAsk: { id?: string; over: boolean } | undefined, phoneUnlock = false;
   const eraseActive = () => operation !== undefined && operation.state !== "cancelled" && operation.state !== "complete";
   const eraseHeld = () => checkingErase || eraseActive();
   function discardForErase() {
@@ -46,42 +68,51 @@ export function createLink(options: LinkOptions) {
     const finish = () => { clearTimeout(timer); wakers.delete(finish); promptWakers.delete(finish); done(); }, timer = setTimeout(finish, ms);
     wakers.add(finish); if (prompt) promptWakers.add(finish);
   });
-  const shown = () => eraseHeld() ? undefined : route(prompts, seen, { created, unlocked }).shown;
+  // While Windows Hello is waited for on the locked screen, what arrives waits behind it and takes no part of the screen.
+  const behind = () => hello1?.from === "screen" && !unlocked;
+  const shown = () => eraseHeld() || behind() ? undefined : route(prompts, seen, { created, unlocked }).shown;
   /**
-   * What "Approve all" answers with the one proof: the waiting requests of the kind on screen that a person can answer without choosing or typing anything. A run with a
-   * problem (its project is missing or named twice) and an SSH request that unlocks are left out, as are passkeys, picks, typed secrets and unlock cards.
+   * What "View all" lists and one proof answers: every waiting request a person can answer without choosing or typing anything, of any of those kinds together. A run
+   * with a problem (its project is missing or named twice) and an SSH request that unlocks are left out, as are passkeys, picks, typed secrets and unlock cards.
    */
-  const group = (prompt: Prompt): string | undefined => prompt.kind === "run" ? details.get(prompt.id)?.problem ? undefined : "run" : prompt.kind === "key" || prompt.kind === "permission" ? prompt.kind : prompt.kind === "ssh" ? prompt.summary.entry === "" ? undefined : "ssh" : prompt.kind === "sign" || prompt.kind === "signcreate" ? "sign" : undefined;
+  const together = (prompt: Prompt): boolean => prompt.kind === "run" ? !details.get(prompt.id)?.problem : prompt.kind === "ssh" ? prompt.summary.entry !== "" : prompt.kind === "key" || prompt.kind === "permission" || prompt.kind === "sign" || prompt.kind === "signcreate";
   const batchOf = (): Prompt[] => {
-    const prompt = shown(), kind = prompt && group(prompt);
-    return kind ? prompts.filter(other => group(other) === kind && Date.now() < Date.parse(other.expiresAt) && !answering.has(other.id)) : [];
+    const prompt = shown();
+    return prompt && together(prompt) ? prompts.filter(other => together(other) && Date.now() < Date.parse(other.expiresAt) && !answering.has(other.id)) : [];
   };
   function snapshot(): Snapshot {
-    const prompt = shown(), batch = batchOf(), together = batch.length;
+    const prompt = shown(), batch = batchOf(), count = batch.length;
     const view = operation?.state === "approval"
       ? { id: operation.id, state: operation.state, phase: operation.phase, irreversible: operation.irreversible, actions: operation.actions, expiresAt: operation.expiresAt, outcome: operation.outcome }
       : operation;
-    return { phase, problem, created, unlocked, hello, helloAvailable, proof, settings, prompt: prompt ? toView(prompt, details.get(prompt.id), picks.get(prompt.id)) : null,
-      pending: eraseHeld() ? 0 : prompts.length, batch: together > 1 ? together : 0, ...together > 1 ? { batchKey: batch.map(other => other.id).sort().join() } : {}, ...view || checkingErase ? { erase: { operation: view, checking: checkingErase } } : {} };
+    // What the ring of the card counts down: the time the request was given from its start, which is not the setting when that was changed since.
+    const lifetime = prompt ? Date.parse(prompt.expiresAt) - Date.parse(prompt.createdAt) : 0;
+    return { ...approveAll ? { approveAll } : {}, ...lifetime > 0 ? { lifetime } : {}, phase, problem, created, unlocked, serving, hello, helloAvailable, proof, settings, prompt: prompt ? toView(prompt, details.get(prompt.id), picks.get(prompt.id)) : null,
+      ...hello1 ? { helloWait: { from: hello1.from, held: behind() ? prompts.length : 0 } } : {}, ...phoneUnlock ? { phoneUnlock: true as const } : {}, ...phoneAsk ? { phoneWait: true as const } : {}, pending: eraseHeld() ? 0 : prompts.length, batch: count > 1 ? count : 0, ...count > 1 ? { batchKey: batch.map(other => other.id).sort().join() } : {}, ...view || checkingErase ? { erase: { operation: view, checking: checkingErase } } : {} };
   }
   function emit() {
     const view = snapshot(), key = JSON.stringify(view);
     if (key === last) return;
     last = key; for (const listener of [...changes]) listener(view);
   }
-  /** What only the run list knows about the run on screen: names too short to hide, and a project that is missing or not unique. */
+  /** What only the run list knows about the runs waiting: names too short to hide, and a project that is missing or not unique. */
   async function enrich(list = prompts) {
     const prompt = route(list, seen, { created, unlocked }).shown, current = client, generation = promptGeneration;
     if (!current || !prompt || eraseHeld()) return;
     // The keys a pick offers are read once for the card on screen; a failed read leaves the card blank and is tried again with the next list.
     if (prompt.kind === "pick") { if (!picks.has(prompt.id)) try { const { keys } = await current.keys.pickOptions(prompt.id); if (generation === promptGeneration) picks.set(prompt.id, keys); } catch {} return; }
-    if (prompt.kind !== "run") return;
-    try { const runs = await current.runs.list(); if (generation === promptGeneration) for (const run of runs) details.set(run.id, { short: run.short, problem: run.problem }); } catch {}
+    // Any run waiting counts: one with a problem must never enter the list another card offers.
+    const waiting = list.filter(other => other.kind === "run"), first = prompt.kind === "run" ? prompt : waiting[0];
+    if (!first) return;
+    const read = async () => { try { const runs = await current.runs.list(); if (generation === promptGeneration) for (const run of runs) details.set(run.id, { short: run.short, problem: run.problem }); } catch {} };
+    // Only a run seen for the first time waits for the run list: the service may be slow to answer it, and a card on screen must still leave.
+    if ((prompt.kind === "run" ? [prompt] : waiting).every(other => details.has(other.id))) void read().then(emit); else await read();
   }
   async function setPrompts(list: Prompt[]) {
     const generation = promptGeneration;
     for (const id of gone) if (!list.some(prompt => prompt.id === id)) gone.delete(id);
-    list = list.filter(prompt => !gone.has(prompt.id));
+    // The app's own request to the phones is not a request for the person at this window.
+    list = list.filter(prompt => !gone.has(prompt.id) && !(prompt.kind === "unlock" && prompt.app.id === IDENTITY.id));
     const { fresh } = route(list, seen, { created, unlocked });
     // The run list is asked before the prompt is shown, so a run never appears without what only that list knows.
     await enrich(list);
@@ -96,7 +127,7 @@ export function createLink(options: LinkOptions) {
   }
   async function readState() {
     const current = client; if (!current) throw new Error("unavailable");
-    const previous = operation;
+    const previous = operation, asked = locks;
     let status: Status | undefined, next = previous;
     // Status is enough for routine refreshes. At startup, after a command, or
     // when status finds the erase guard, the operation must be read first.
@@ -128,6 +159,8 @@ export function createLink(options: LinkOptions) {
       if (codeOf(error) === "erase_in_progress" || eraseActive()) { checkingErase = true; emit(); }
       throw error;
     });
+    // Read before a lock the person asked for since: the next read tells what is so.
+    if (asked !== locks) return;
     const was = unlocked;
     if (!next && previous && "irreversible" in previous) {
       if (previous.irreversible || !status.created) { checkingErase = true; emit(); return; }
@@ -136,12 +169,14 @@ export function createLink(options: LinkOptions) {
     if (next?.state === "complete" && status.created) next = undefined;
     if (next?.state === "complete" && previous?.state !== "complete") discardForErase();
     operation = next; checkingErase = false;
-    created = status.created; unlocked = status.unlocked;
+    created = status.created; unlocked = status.unlocked; serving = status.serving === true; approveAll = status.approveAll; phoneUnlock = status.phoneUnlock === true;
     // The service ends every unlock prompt when the vault opens; the next list will say so, but the screen need not wait for it.
     if (unlocked && prompts.some(prompt => prompt.kind === "unlock")) { prompts = prompts.filter(prompt => prompt.kind !== "unlock"); checkDrain = true; if (!prompts.length) wakePrompts(); }
     if (ticks++ % 5 === 0 || previous && "phase" in previous) { try { settings = await current.settings.get(); } catch {} }
     // Windows Hello is set up when the service holds its wrapped key, and can be set up when the helper says it is available.
-    hello = status.hello?.enabled === true; helloAvailable = status.hello?.available === true; proof = unlocked && status.proofValid === true;
+    hello = status.hello?.enabled === true; helloAvailable = status.hello?.available === true; proof = (unlocked || serving) && status.proofValid === true;
+    // Vault opened another way (the phone, a console): the locked screen's wait for Windows Hello is over.
+    if (!was && unlocked && hello1?.from === "screen") hello1.stop("opened");
     if (was !== unlocked) await enrich();
     phase = "ready"; problem = null; if (previous && "phase" in previous) wakePrompts(); emit();
   }
@@ -190,8 +225,53 @@ export function createLink(options: LinkOptions) {
   async function act<T extends object = {}>(work: (service: Client) => Promise<T | void>): Promise<Result<T>> {
     const service = client; if (!service) return { ok: false, code: "unavailable" };
     let value: T | void;
-    try { value = await work(service); } catch (error) { return failure(error); }
-    await refreshed(); return { ok: true, ...(value ?? {}) } as Result<T>;
+    try { value = await work(service); } catch (error) { emit(); return failure(error); }
+    await readBack(); return { ok: true, ...(value ?? {}) } as Result<T>;
+  }
+  /** The state read back after an answer, so the window shows the result; a service that is busy does not hold the answer. */
+  async function readBack() {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([refreshed(), new Promise<void>(done => { timer = setTimeout(done, READBACK_MS); })]); clearTimeout(timer);
+  }
+  /**
+   * Waits for Windows Hello, one wait for the whole app. It ends by the answer, by silence, by the person leaving it or by a lock, and every control works again.
+   * An unlock left takes its Windows window away through the signal; `late` hears an answer that had already been given, with why the wait was left.
+   */
+  function withHello<T>(from: "screen" | "card", work: (signal: AbortSignal) => Promise<T>, late?: (value: T, why: string) => void): Promise<T> {
+    if (hello1 || phoneAsk) return Promise.reject({ code: "unlock_wait" });
+    const abort = new AbortController(), began = Date.now();
+    return new Promise<T>((resolve, reject) => {
+      let left: string | undefined;
+      const wait = { from, stop(code: string) {
+        if (left !== undefined) return;
+        left = code; end();
+        // Opened another way: the wait went well and the call is no longer needed.
+        if (code === "opened") resolve(undefined as T); else reject({ code: code === "system" ? "locked" : code });
+        abort.abort(); emit();
+      } };
+      const end = () => { clearTimeout(timer); if (hello1 === wait) hello1 = undefined; };
+      const timer = setTimeout(() => wait.stop("no_answer"), options.helloMs ?? HELLO_WAIT_MS);
+      hello1 = wait; emit();
+      work(abort.signal).then(value => {
+        if (left !== undefined) { late?.(value, left); return; }
+        end(); resolve(value);
+      }, error => {
+        if (left !== undefined) return;
+        end(); reject(codeOf(error) === "unavailable" && Date.now() - began >= HELLO_SILENT_MS ? { code: "no_answer" } : error); emit();
+      });
+    });
+  }
+  /** Windows Hello on its own, from the locked screen. */
+  async function helloUnlock(): Promise<Result> {
+    let openedElsewhere = false;
+    // The service answers "locked" when Windows did not confirm the person. The screen says that, and stays silent only for a wait that a lock ended.
+    const refused = (error: unknown): never => { throw codeOf(error) === "locked" ? { code: "hello_refused" } : error; };
+    const result = await act(service => withHello("screen", signal => service.hello.unlock(options.handle(), undefined, signal).then(() => { if (!signal.aborted) options.unlockedWith?.("hello"); }, refused), (_value, why) => {
+      // The person left this wait and Windows had answered all the same: what they gave up does not open Vault.
+      if ((why === "cancelled" || why === "locked" || why === "system") && !openedElsewhere && !unlocked) void service.lock(why === "system" ? { system: true } : undefined).catch(() => undefined).then(() => refreshed());
+    }));
+    openedElsewhere = unlocked;
+    wakePrompts(); return result;
   }
   async function eraseChange(work: (service: Client) => Promise<EraseOperation>): Promise<Result> {
     const service = client;
@@ -218,14 +298,23 @@ export function createLink(options: LinkOptions) {
   /** An answered prompt leaves the screen at once, even while the next list from the service still carries it. */
   // A signing request is answered like a key: Windows Hello or the master password.
   const signs = (kind: Prompt["kind"] | undefined) => kind === "signcreate" || kind === "sign";
-  const answered = (id: string) => { gone.add(id); prompts = prompts.filter(prompt => prompt.id !== id); checkDrain = true; };
+  const answered = (id: string) => { gone.add(id); prompts = prompts.filter(prompt => prompt.id !== id); checkDrain = true; emit(); };
   function answer(id: string, kind: Prompt["kind"] | undefined, work: (service: Client, prompt: Prompt) => Promise<unknown>) {
     const prompt = shown();
     if (!prompt || prompt.id !== id || kind && prompt.kind !== kind) return Promise.resolve({ ok: false, code: "not_found" } as const);
     if (kind && Date.now() >= Date.parse(prompt.expiresAt)) return Promise.resolve({ ok: false, code: "expired" } as const);
+    // Its first answer is still on the way.
     if (answering.has(id)) return Promise.resolve({ ok: false, code: "not_pending" } as const);
     answering.add(id);
-    return act(async service => { await work(service, prompt); answered(id); }).finally(() => { answering.delete(id); if (!prompts.length) { checkDrain = true; wakePrompts(); } });
+    return act(async service => {
+      let done: unknown;
+      // A request the service says is over leaves the screen: no card stays after its request ended. A pick is read again instead (see pickAnswer).
+      try { done = await work(service, prompt); }
+      catch (error) { if (prompt.kind !== "pick" && ["not_pending", "not_found", "expired"].includes(codeOf(error))) answered(id); throw error; }
+      answered(id);
+      // Approved, and its "Always" rule could not be saved: the window says so.
+      if ((done as { kept?: boolean } | undefined)?.kept === false) return { kept: false };
+    }).finally(() => { answering.delete(id); if (!prompts.length) { checkDrain = true; wakePrompts(); } });
   }
   /** A pick the service refuses as no longer pending, or whose key is gone or emptied, may be a key that changed under the card: the options are read again, so the card shows what the service holds. */
   async function pickAnswer(id: string, work: (service: Client, prompt: Prompt) => Promise<unknown>) {
@@ -240,7 +329,7 @@ export function createLink(options: LinkOptions) {
     if (!ids.length || !ids.every(id => waiting.has(id))) return Promise.resolve({ ok: false, code: "review_changed" });
     for (const id of ids) answering.add(id);
     return act(async service => {
-      const { results } = await service.prompts.approveAll(ids, proof);
+      const { results } = proof && "hwnd" in proof ? await withHello("card", signal => service.prompts.approveAll(ids, proof, signal)) : await service.prompts.approveAll(ids, proof);
       for (const result of results) if (result.ok) answered(result.id);
       return { failed: results.filter(result => !result.ok).length };
     }).finally(() => { for (const id of ids) answering.delete(id); checkDrain = true; wakePrompts(); });
@@ -249,7 +338,9 @@ export function createLink(options: LinkOptions) {
     start() { void mainLoop(); },
     async stop() {
       stopped = true; wake(); const service = client; client = undefined;
+      hello1?.stop("cancelled");
       if (!service) return;
+      if (phoneAsk) { phoneAsk.over = true; if (phoneAsk.id) await Promise.race([service.prompts.dismiss(phoneAsk.id).catch(() => undefined), new Promise<void>(done => setTimeout(done, 1000).unref())]); }
       // Closing after the last request was answered leaves what arrived since for the next start; only a window the person closed by hand ends the ssh requests it held.
       const ssh = draining ? [] : prompts.filter(prompt => prompt.kind === "ssh" || prompt.kind === "unlock" && /^ssh-[a-f0-9]{32}$/.test(prompt.app.id));
       const close = async () => {
@@ -275,7 +366,8 @@ export function createLink(options: LinkOptions) {
     secure() { secured = true; },
     release() { held = undefined; secured = false; },
     /** The choices go to the service first; the window follows what the service answers. */
-    saveSettings: (next: Settings) => act(async service => { settings = await service.settings.set(toService(next)); }),
+    saveSettings: (next: WindowSettings & SettingsProof) => act(async service => { settings = await service.settings.set(toService(next), toProof(next, options.handle)); }),
+    saveComputer: (input: { id: string; approveMinutes: ConfirmMinutes } & SettingsProof) => act(async service => { settings = await service.settings.setComputer(input.id, input.approveMinutes, toProof(input, options.handle)); }),
     enableHello: (password: string) => act(service => service.hello.enable(password)),
     changePassword: (current: string, next: string, confirm: string) => act(service => service.password.change(current, next, confirm)),
     disableHello: () => act(service => service.hello.disable()),
@@ -300,13 +392,61 @@ export function createLink(options: LinkOptions) {
       return eraseChange(async service => { await service.present(); return service.erase.control(id, action); });
     },
     create: (password: string) => act(async service => { const { recovery } = await service.create(password); held = recovery; secured = false; return { recovery }; }),
-    unlock: (password: string) => act(service => service.unlock(password)),
-    unlockWithHello: () => act(service => service.hello.unlock(options.handle())),
-    unlockPrompt: (id: string, password: string) => answer(id, "unlock", service => service.unlock(password)),
-    unlockPromptWithHello: (id: string) => answer(id, "unlock", service => service.hello.unlock(options.handle())),
+    unlock: (password: string) => act(async service => { await service.unlock(password); options.unlockedWith?.("password"); }),
+    unlockWithHello: helloUnlock,
+    /** The person leaves the wait for Windows Hello. */
+    stopHello(): Result { hello1?.stop("cancelled"); return { ok: true }; },
+    unlockPrompt: (id: string, password: string) => answer(id, "unlock", async service => { await service.unlock(password, id); options.unlockedWith?.("password"); }),
+    unlockPromptWithHello: (id: string) => answer(id, "unlock", service => withHello("card", async signal => { await service.hello.unlock(options.handle(), id, signal); options.unlockedWith?.("hello"); })),
+    /**
+     * Asks the paired phones to unlock, as the app itself, and waits for the answer. One at a time; nothing secret passes here.
+     */
+    async unlockWithPhone(): Promise<Result> {
+      const service = client; if (!service) return { ok: false, code: "unavailable" };
+      if (hello1 || phoneAsk) return { ok: false, code: "busy" };
+      const ask: { id?: string; over: boolean } = phoneAsk = { over: false }; emit();
+      let result: Result;
+      try {
+        const { id } = await service.prompts.unlock(); ask.id = id;
+        let state = "pending";
+        while (state === "pending" && !ask.over && !stopped) state = (await service.prompts.wait(id)).state;
+        if (ask.over && state !== "done") { await service.prompts.dismiss(id).catch(() => undefined); result = { ok: false, code: "cancelled" }; }
+        else result = state === "done" ? { ok: true } : { ok: false, code: state === "expired" ? "phone_expired" : "phone_rejected" };
+      } catch (error) { result = ask.over ? { ok: false, code: "cancelled" } : failure(error); }
+      if (phoneAsk === ask) phoneAsk = undefined;
+      if (result.ok) await readBack(); else emit();
+      return result;
+    },
+    /** Takes the request back from the phones. */
+    stopPhone(): Result {
+      const ask = phoneAsk; if (!ask) return { ok: true };
+      ask.over = true; phoneAsk = undefined; emit();
+      if (ask.id) void client?.prompts.dismiss(ask.id).catch(() => undefined);
+      return { ok: true };
+    },
     recover: (recovery: string, password: string) => act(async service => { const result = await service.recover(recovery, password); held = result.recovery; secured = false; return { recovery: result.recovery }; }),
-    lock: () => act(service => service.lock()),
-    approveRun: (id: string, password: string) => answer(id, "run", service => service.runs.approve(id, password)),
+    /** The locked screen at once, whatever call is pending, and the lock itself behind it. */
+    async lock(system = false): Promise<Result> {
+      const service = client; if (!service) return { ok: false, code: "unavailable" };
+      hello1?.stop(system ? "system" : "locked");
+      if (phoneAsk) { phoneAsk.over = true; if (phoneAsk.id) void service.prompts.dismiss(phoneAsk.id).catch(() => undefined); phoneAsk = undefined; }
+      locks++; unlocked = false; serving = false; proof = false; approveAll = undefined; emit();
+      for (let left = 3; ; left--) {
+        try { if (system) await service.lock({ system: true }); else await service.lock(); break; }
+        catch (error) { if (left > 1 && ["busy", "rate_limited", "unavailable"].includes(codeOf(error))) { await new Promise(done => setTimeout(done, 300)); continue; } void refreshed(); return failure(error); }
+      }
+      // The read that follows may wait behind what holds the service; the screen does not.
+      locks++; void refreshed(); wakePrompts(); return { ok: true };
+    },
+    /** Windows locked or the device goes to sleep: while "everything" stands, Vault only closes to view. */
+    systemLock() { return this.lock(true); },
+    approveRun: (id: string, password: string, allow?: string) => answer(id, "run", service => service.runs.approve(id, password, ...chosen(allow))),
+    allowAll: (minutes: number | null, password: string) => act(async service => { await service.approvals.allowAll(minutes, { password }); }),
+    allowAllWithHello: (minutes: number | null) => act(async service => { await withHello("card", signal => service.approvals.allowAll(minutes, { hwnd: options.handle() }, signal)); }),
+    stopAllowAll: () => act(async service => { await service.approvals.stop(); }),
+    automaticApprovals: () => act(service => service.approvals.automatic()),
+    approvalRules: () => act(service => service.approvals.always()),
+    revokeApprovalRule: (id: string) => act(async service => { await service.approvals.revoke(id); }),
     /** Approves with the proof of this sitting that the service still holds (see `proof` of the snapshot); a lapsed proof comes back as `proof_required`. */
     approveHeld: (id: string) => {
       const kind = shown()?.kind;
@@ -322,10 +462,12 @@ export function createLink(options: LinkOptions) {
     approveAllWithHello: (ids: readonly string[]) => approveGroup(ids, { hwnd: options.handle() }),
     /** The requests "Approve all" would answer, as the window draws them, so the person can look at every one before the proof. */
     batchViews: (): PromptView[] => batchOf().sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0).map(prompt => toView(prompt, details.get(prompt.id))),
-    /** Turns down every request of the kind on screen; no proof is needed. */
-    rejectAll: (): Promise<Result<{ failed: number }>> => {
-      const list = batchOf(); if (list.length < 2 || answering.size) return Promise.resolve({ ok: false, code: "not_found" });
-      const ids = list.map(prompt => prompt.id); for (const id of ids) answering.add(id);
+    /** Turns down every request of that list; no proof is needed. */
+    rejectAll: (reviewed: readonly string[]): Promise<Result<{ failed: number }>> => {
+      if (answering.size) return Promise.resolve({ ok: false, code: "not_found" });
+      const waiting = new Set(batchOf().map(prompt => prompt.id)), ids = [...new Set(reviewed)];
+      if (ids.length < 2 || !ids.every(id => waiting.has(id))) return Promise.resolve({ ok: false, code: "review_changed" });
+      for (const id of ids) answering.add(id);
       return act(async service => {
         let failed = 0;
         for (const id of ids) { try { await service.prompts.dismiss(id); answered(id); } catch { failed++; } }
@@ -333,16 +475,16 @@ export function createLink(options: LinkOptions) {
       }).finally(() => { for (const id of ids) answering.delete(id); checkDrain = true; wakePrompts(); });
     },
     pickApproveHeld: (id: string, entry: string, label: string) => pickAnswer(id, service => service.keys.pickApproveHeld(id, entry, label)),
-    approveRunWithHello: (id: string) => answer(id, "run", service => service.runs.approveWithHello(id, options.handle())),
+    approveRunWithHello: (id: string, allow?: string) => answer(id, "run", service => withHello("card", signal => service.runs.approveWithHello(id, options.handle(), allow, signal))),
     /** The permission goes to the app that asked, as named by the prompt on hand, never by the window. */
-    allowImport: (id: string, password: string) => answer(id, "permission", (service, prompt) => service.permissions.importWithPassword(password, prompt.app.id, id)),
-    keyApprove: (id: string, password: string) => signs(shown()?.kind) ? answer(id, shown()!.kind, service => service.signing.approve(id, { password })) : shown()?.kind === "ssh" ? answer(id, "ssh", service => service.sshApprove(id, { password })) : answer(id, "key", service => service.keys.approve(id, password)),
-    keyApproveWithHello: (id: string) => signs(shown()?.kind) ? answer(id, shown()!.kind, service => service.signing.approve(id, { hwnd: options.handle() })) : shown()?.kind === "ssh" ? answer(id, "ssh", service => service.sshApprove(id, { hwnd: options.handle() })) : answer(id, "key", service => service.keys.approveWithHello(id, options.handle())),
+    allowImport: (id: string, password: string, allow?: string) => answer(id, "permission", (service, prompt) => service.permissions.importWithPassword(password, prompt.app.id, id, ...chosen(allow))),
+    keyApprove: (id: string, password: string, allow?: string) => signs(shown()?.kind) ? answer(id, shown()!.kind, service => service.signing.approve(id, { password, ...allow ? { allow } : {} })) : shown()?.kind === "ssh" ? answer(id, "ssh", service => service.sshApprove(id, { password, ...allow ? { allow } : {} })) : answer(id, "key", service => service.keys.approve(id, password, ...chosen(allow))),
+    keyApproveWithHello: (id: string, allow?: string) => signs(shown()?.kind) ? answer(id, shown()!.kind, service => withHello("card", signal => service.signing.approve(id, { hwnd: options.handle(), ...allow ? { allow } : {} }, signal))) : shown()?.kind === "ssh" ? answer(id, "ssh", service => withHello("card", signal => service.sshApprove(id, { hwnd: options.handle(), ...allow ? { allow } : {} }, signal))) : answer(id, "key", service => withHello("card", signal => service.keys.approveWithHello(id, options.handle(), allow, signal))),
     passkeyApprove: (id: string, choice: string, password: string) => { const kind = shown()?.kind; return kind === "passkeycreate" || kind === "passkeyget" ? answer(id, kind, service => service.passkeys.approve(id, choice, { password })) : Promise.resolve({ ok: false, code: "not_found" } as const); },
-    passkeyApproveWithHello: (id: string, choice: string) => { const kind = shown()?.kind; return kind === "passkeycreate" || kind === "passkeyget" ? answer(id, kind, service => service.passkeys.approve(id, choice, { hwnd: options.handle() })) : Promise.resolve({ ok: false, code: "not_found" } as const); },
+    passkeyApproveWithHello: (id: string, choice: string) => { const kind = shown()?.kind; return kind === "passkeycreate" || kind === "passkeyget" ? answer(id, kind, service => withHello("card", signal => service.passkeys.approve(id, choice, { hwnd: options.handle() }, signal))) : Promise.resolve({ ok: false, code: "not_found" } as const); },
     /** The key goes to the app the prompt names, as the prompt on hand says, never as the window says; the service checks the entry. */
     pickApprove: (id: string, entry: string, label: string, password: string) => pickAnswer(id, service => service.keys.pickApprove(id, entry, label, password)),
-    pickApproveWithHello: (id: string, entry: string, label: string) => pickAnswer(id, service => service.keys.pickApproveWithHello(id, entry, label, options.handle())),
+    pickApproveWithHello: (id: string, entry: string, label: string) => pickAnswer(id, service => withHello("card", signal => service.keys.pickApproveWithHello(id, entry, label, options.handle(), signal))),
     keyRevoke: (app: string, entry: string) => act(service => service.keys.revoke(app, entry)),
     keyUsage: () => act(async service => ({ usage: await service.keys.usage() })),
     remotePairStart: () => act(service => service.remote.pairStart()),
@@ -357,7 +499,7 @@ export function createLink(options: LinkOptions) {
     apps: () => act(async service => ({ apps: await service.apps.list() as AppView[] })),
     appAllow: (id: string) => act(async service => { await service.apps.allow(id); }),
     appRevoke: (id: string) => act(async service => { await service.apps.revoke(id); }),
-    allowImportWithHello: (id: string) => answer(id, "permission", (service, prompt) => service.permissions.importWithHello(options.handle(), prompt.app.id, id)),
+    allowImportWithHello: (id: string, allow?: string) => answer(id, "permission", (service, prompt) => withHello("card", signal => service.permissions.importWithHello(options.handle(), prompt.app.id, id, allow, signal))),
     /** The values go to the asking app as the prompt on hand names it; no proof is asked, the person's typing is the approval. A request with files takes them from `files`. */
     askAnswer: (id: string, action: "once" | "save", values: string[], files?: AskFiles) => answer(id, "entryask", (service, prompt) => {
       const count = prompt.kind === "entryask" ? prompt.summary.files?.length ?? 0 : 0;

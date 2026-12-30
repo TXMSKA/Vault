@@ -32,20 +32,6 @@ function meter(percent: number | null, label: string) {
   return h("span", { class: "account-meter", role: "meter", "aria-label": label, "aria-valuenow": percent, "aria-valuemin": 0, "aria-valuemax": 100 }, fill);
 }
 
-export function accountMenuContent(t: Dictionary, account?: AccountView, local?: LocalView, language: "en" | "es" = "en", failed = false): HTMLElement {
-  const trouble = Boolean(failed || currentLocalProblem(local) || account?.problem || account?.storageStale);
-  const label = account?.signedIn ? identity(account)
-    : div("account-identity", h("strong", { class: "account-name" }, "Cosmic"), h("span", { class: "account-email" }, account ? t.signedOut : failed ? t.accountUnavailable : t.loadingAccount));
-  const initial = Array.from(account?.displayName?.trim() || account?.email || "")[0];
-  const avatar = h("span", { class: `account-avatar${initial ? " signed" : ""}`, "aria-hidden": "true" },
-    initial ? initial.toLocaleUpperCase(language) : icon("userRound", 18));
-  const usage = account?.signedIn && account.storage ? accountUsage(account.storage, t, language) : null;
-  return div("account-menu-content",
-    div("account-menu-top", avatar, label, trouble && h("span", { class: "account-menu-warning", title: t.accountWarning, "aria-label": t.accountWarning }, icon("triangleAlert", 16)), icon("chevronRight", 16)),
-    usage && h("div", { class: "account-menu-storage", "data-tone": usage.tone }, meter(usage.percent, usage.full), div("account-menu-space",
-      h("span", {}, t.storage), h("span", {}, usage.free))));
-}
-
 type Action = { label: string; run(): void; disabled?: boolean };
 type AccountNotice = { code: string; text: string; actions?: Action[]; local?: boolean; progress?: boolean };
 
@@ -235,7 +221,7 @@ export function accountSection(context: Context): HTMLElement {
       mark(), signed ? identity(account!) : h("strong", { class: "account-heading", role: account || accountReadError ? undefined : "status" }, account || accountReadError ? t.connectCosmic : t.loadingAccount),
       stack, h("button", { class: `account-button${signed ? " outlined" : ""}`, type: "button", "data-account-control": "identity",
         disabled: running || !account && !accountReadError, onclick: bannerAction.run }, bannerAction.label)));
-    const changeFolder = link(change.label, change.run);
+    const changeFolder = link(change.label, change.run); changeFolder.className = "v-quiet";
     changeFolder.setAttribute("data-account-control", "local"); changeFolder.disabled = Boolean(working || local?.state === "moving" || local?.state === "checking");
     const path = local?.path;
     const localRow = div("account-row account-local", icon("folder", 18), h("strong", {}, t.local),

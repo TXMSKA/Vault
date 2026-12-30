@@ -1,7 +1,9 @@
 import type { EntryInput, EntryView, Family, FieldInput, FieldView, FileView, PasskeyRow, PinResult } from "../shared/api.js";
 import { div, h } from "./dom.ts";
 import { rebased } from "./filter.ts";
-import { generatorPanel } from "./generator-panel.ts";
+import { chosen as generatorChoice, generatorPanel, generatorTuner } from "./generator-panel.ts";
+import { generate } from "./generator.ts";
+import { house } from "./house-words.ts";
 import { icon } from "./icons.ts";
 import { iconPanel, readPicture, tile } from "./tile.ts";
 import { ALWAYS, CHIPS, KIND_GLYPH, KIND_TINT, MAX_FIELDS, MAX_FILES, knownFields, plan } from "./kinds.ts";
@@ -46,10 +48,11 @@ type Spec = { id: string; label: string; placeholder?: string; secret: boolean; 
  * What the person did not change stays as it is: a secret value the form never held is not sent back, and the main process puts it back from the entry it
  * fetches. `collect` gives the entry to save, or says what is wrong.
  */
-export function formPane({ t }: Context, options: { kind: Family; entry?: EntryView; hooks: FormHooks }): FormPane {
+export function formPane({ t, state }: Context, options: { kind: Family; entry?: EntryView; /** A password made before the form, which a new entry starts with. */ preset?: string; hooks: FormHooks }): FormPane {
   const { kind, entry, hooks } = options, env = kind === "env", ssh = kind === "ssh", signing = kind === "signing", known = new Map((entry?.fields ?? []).map(item => [item.id, item]));
   const undrawn = new Set(known.keys()), removed = new Set<ChipId>();
-  let dirty = false, disposed = false, confirming = false, attaching = false, saving: Promise<void> | undefined, base = { version: entry?.version ?? 0, favorite: entry?.favorite ?? false };
+  const words = house(state?.language ?? "en");
+  let dirty = !!options.preset, disposed = false, confirming = false, attaching = false, saving: Promise<void> | undefined, base = { version: entry?.version ?? 0, favorite: entry?.favorite ?? false };
   const status = div("slot"), group = div("ngroup"), chips = div("nchips"), parts: Part[] = [], chipButtons = new Map<ChipId, HTMLButtonElement>();
   const mark = () => { dirty = true; };
   const hold = (id: string) => { const text = t.fieldPlaceholder(id); return text === id ? undefined : text; };
@@ -104,6 +107,9 @@ export function formPane({ t }: Context, options: { kind: Family; entry?: EntryV
     if (shape && existing && !existing.secret && existing.value) input.value = spec.id === "expiry" ? expiryOf(existing.value) ?? existing.value : shape.typed ? shape.typed(existing.value) : existing.value;
     const label = nameInput ?? h("label", { class: "nlabel", for: inputId }, spec.label), controls = () => [input, ...nameInput ? [nameInput] : []];
     const shell = line(label, input, [], controls), trail: HTMLElement[] = [];
+    let under: HTMLElement[] = [];
+    /** True while the field holds a password made here that nobody has edited: what is pasted then takes its place, never a spot inside it. */
+    let offered = () => false;
     const paint = () => { if (input instanceof HTMLInputElement) input.type = hidden ? "password" : "text"; else input.classList.toggle("masked", hidden); eyes?.paint(hidden); };
     // Only a field of no shape can hold line breaks. A paste keeps them in the main secret and in a field of the person's own; a stored value keeps them in any.
     const long = !shape && (main || !!own);
@@ -115,6 +121,7 @@ export function formPane({ t }: Context, options: { kind: Family; entry?: EntryV
     }
     function wire(el: HTMLInputElement | HTMLTextAreaElement) {
       el.addEventListener("input", () => { if (shape?.typed) reformat(el, shape.typed); pasted(""); shell.error(); });
+      el.addEventListener("paste", () => { if (offered()) el.select(); }, true);
       if (long && el instanceof HTMLInputElement) el.addEventListener("paste", event => {
         const text = event.clipboardData?.getData("text") ?? ""; if (!/[\r\n]/.test(text)) return;
         event.preventDefault(); area(el.value.slice(0, el.selectionStart ?? 0) + text.replace(/\r\n?/g, "\n") + el.value.slice(el.selectionEnd ?? 0), true); pasted("");
@@ -133,7 +140,23 @@ export function formPane({ t }: Context, options: { kind: Family; entry?: EntryV
       hidden = !hidden; if (persist) { flag = hidden; mark(); } paint();
     }) : undefined;
     if (eyes) trail.push(eyes.eye);
-    if (main) {
+    // A new password entry starts with one already made, in sight; typing over it takes the line that says so away. It does not count as a change on its own.
+    if (main && !entry && kind === "key") {
+      const first = options.preset ?? generate(generatorChoice), text = h("span", {}, words.generatedNote(first.length)), tune = div("v-tune");
+      const adjust = h("button", { class: "v-quiet", type: "button", "aria-expanded": "false", onclick: () => {
+        const open = !tune.childElementCount;
+        tune.replaceChildren(...open ? [generatorTuner(t, password => use(password))] : []);
+        adjust.setAttribute("aria-expanded", String(open));
+      } }, words.adjust);
+      const made = div("v-generated", text, adjust);
+      const use = (password: string) => { set(password, false); hidden = false; touched = true; mark(); made.hidden = false; text.textContent = words.generatedNote(password.length); paint(); };
+      set(first, false); hidden = false; touched = true;
+      offered = () => !made.hidden;
+      input.addEventListener("input", () => { made.hidden = true; tune.replaceChildren(); });
+      // Under the box, not in it: the line says where the value came from and is no part of the field.
+      under = [made, tune];
+      trail.push(iconButton("refreshCw", t.makeAnother, () => use(generate(generatorChoice))));
+    } else if (main) {
       const wand = iconButton("wandSparkles", t.generate, () => {
         if (opened(wand)) { closePopovers(); return; }
         const popover = openPopover(wand, generatorPanel(t, password => { set(password, true); hidden = false; touched = true; mark(); paint(); popover.close(); wand.focus(); }), { width: 340, align: "right", label: t.generate });
@@ -141,7 +164,7 @@ export function formPane({ t }: Context, options: { kind: Family; entry?: EntryV
       wand.setAttribute("aria-haspopup", "dialog"); wand.setAttribute("aria-expanded", "false"); trail.push(wand);
     }
     const part: Part = {
-      root: shell.root, chip: spec.chip, fields: 1, id: fixed, focus: () => (nameInput && !nameInput.value ? nameInput : input).focus(), focusValue: () => input.focus(), name: () => nameInput?.value.trim() ?? "",
+      root: under.length ? div("v-genrow", shell.root, ...under) : shell.root, chip: spec.chip, fields: 1, id: fixed, focus: () => (nameInput && !nameInput.value ? nameInput : input).focus(), focusValue: () => input.focus(), name: () => nameInput?.value.trim() ?? "",
       collect(out) {
         shell.error();
         const typed = spec.id === "website" && !own ? input.value.trim() : input.value;
@@ -403,7 +426,7 @@ export function formPane({ t }: Context, options: { kind: Family; entry?: EntryV
   if (env) nameInput.classList.add("mono");
   const nameLine = line(undefined, nameInput, [], () => [nameInput]);
   nameLine.root.classList.add("title");
-  const tileOf = () => worn || nameInput.value.trim() ? tile({ title: nameInput.value, icon: worn }, 40) : div(`tile s40 kind ${KIND_TINT[kind]}`, icon(KIND_GLYPH[kind], 18));
+  const tileOf = () => worn || nameInput.value.trim() ? tile({ title: nameInput.value, icon: worn, kind, main: entry?.main }, 40) : div(`tile s40 kind ${KIND_TINT[kind]}`, icon(KIND_GLYPH[kind], 18));
   const anchor = h("button", { class: "pickicon", type: "button", "aria-label": t.iconLabel, title: t.iconLabel, "aria-haspopup": "dialog", "aria-expanded": "false" });
   const paintIcon = () => { anchor.replaceChildren(tileOf()); };
   const chooser = h("input", { type: "file", name: "icon-file", hidden: true, accept: "image/png,image/jpeg,image/webp,image/gif,image/bmp,image/x-icon", onchange: async () => {
@@ -418,7 +441,7 @@ export function formPane({ t }: Context, options: { kind: Family; entry?: EntryV
   });
   nameInput.addEventListener("input", () => { mark(); paintIcon(); nameLine.error(); }); paintIcon();
   nameLine.root.prepend(anchor); nameLine.root.append(chooser);
-  group.append(nameLine.root);
+  const head = div("v-formhead", nameLine.root);
   const source = ssh && !entry ? sshRows() : undefined;
   for (const slot of plan(kind, entry)) put(fromSlot(slot), false);
   // The passkeys go under the username, or last when there is none.
@@ -443,7 +466,7 @@ export function formPane({ t }: Context, options: { kind: Family; entry?: EntryV
   const erase = entry ? button(t.deleteEntry, { danger: true, glyph: "trash2", label: t.deleteEntry, onclick: () => hooks.remove({ ...entry, version: base.version }) }) : null;
   if (erase) { erase.classList.add("folds"); erase.title = t.deleteEntry; }
   const foot = div("actions gap", erase, div("fill"), button(t.cancel, { onclick: () => hooks.cancel() }), save);
-  const root = h("form", { class: "formpane", novalidate: true, "aria-label": entry ? entry.title : t.newTitle(kind) }, div("nscroll", group, chips), status, foot);
+  const root = h("form", { class: "formpane", novalidate: true, "aria-label": entry ? entry.title : t.newTitle(kind) }, head, div("nscroll", group, chips), status, foot);
 
   let recreate = false;
   const resetStatus = () => status.replaceChildren(...recreate ? [notice("circleAlert", t.entryRecreate, "error")] : []);

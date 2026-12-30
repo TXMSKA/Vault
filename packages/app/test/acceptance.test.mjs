@@ -1,6 +1,9 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
 import { en, es } from "../src/renderer/i18n.ts";
+import { house } from "../src/renderer/house-words.ts";
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 import { createSync } from "../src/main/sync.ts";
 
 class ClassList {
@@ -142,7 +145,7 @@ try {
     bridge.unlockWithHello = async input => { seen.push(["hello", input.id]); return { ok: true }; }; bridge.unlock = async input => { seen.push(["password", input.id]); return { ok: true }; };
     const card = request({ t: en, state: { hello: true, waiting: 1 } }, asked);
     try {
-      assert.equal(has(card.root, "password"), false); assert.equal(textOf(card.root).includes(en.helloUse), true);
+      assert.equal(has(card.root, "password"), false);
       await formOf(card.root).onsubmit({ preventDefault() {} }); assert.deepEqual(seen, [["hello", asked.id]]);
       click(card.root, en.usePassword); assert.equal(has(card.root, "password"), true); assert.equal(textOf(card.root).includes(en.useHello), true);
       field(card.root, "password").value = "synthetic"; await formOf(card.root).onsubmit({ preventDefault() {} }); assert.deepEqual(seen.at(-1), ["password", asked.id]);
@@ -160,7 +163,7 @@ try {
       const card = request({ t: en, state: { hello, proofValid: true, waiting: 1 } }, { ...prompt, commands: [["example"]] });
       try {
         // No password, no Windows Hello line and no way to change the answer: the card is the request and one primary answer.
-        assert.equal(has(card.root, "password"), false); assert.equal(textOf(card.root).includes(en.helloUse), false); assert.equal(textOf(card.root).includes(en.usePassword), false); assert.equal(textOf(card.root).includes(en.useHello), false);
+        assert.equal(has(card.root, "password"), false); assert.equal(textOf(card.root).includes(en.usePassword), false); assert.equal(textOf(card.root).includes(en.useHello), false);
         assert.equal(buttons(card.root, en.approve)[0].disabled, false);
         await formOf(card.root).onsubmit({ preventDefault() {} }); assert.deepEqual(sent.at(-1), ["held", prompt.id]);
       } finally { card.dispose(); }
@@ -183,6 +186,8 @@ try {
       assert.equal(textOf(lapsing.root).includes(en.proofLapsed), true); assert.equal(textOf(lapsing.root).includes(en.usePassword), true);
       await formOf(lapsing.root).onsubmit({ preventDefault() {} }); assert.deepEqual(sent.at(-1), ["hello", "lapsed"]);
     } finally { lapsing.dispose(); }
+    const connecting = request({ t: en, state: { hello: false, unlocked: false, waiting: 1 } }, { ...prompt, kind: "ssh", entry: "", label: "" });
+    try { assert.equal(connecting.root.querySelectorAll(".allowsel").length, 0); } finally { connecting.dispose(); }
     // The unlock card never takes the held answer: an unlock is the proof itself.
     const unlockCard = request({ t: en, state: { hello: false, proofValid: true, waiting: 1 } }, { ...prompt, kind: "unlock", reason: null });
     try { assert.equal(has(unlockCard.root, "password"), true); } finally { unlockCard.dispose(); }
@@ -192,53 +197,59 @@ try {
   {
     const sent = [], ids = [], again = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => { setTimeout(resolve, 0); }); };
     bridge.approveAll = async input => { sent.push(["password", input.password]); ids.push(input.ids); return { ok: true, failed: 0 }; }; bridge.approveAllWithHello = async input => { ids.push(input.ids); sent.push(["hello"]); return { ok: true, failed: 0 }; };
-    bridge.approveAllHeld = async input => { ids.push(input.ids); sent.push(["held"]); return { ok: true, failed: 0 }; }; bridge.rejectAll = async () => { sent.push(["reject"]); return { ok: true, failed: 0 }; };
+    bridge.approveAllHeld = async input => { ids.push(input.ids); sent.push(["held"]); return { ok: true, failed: 0 }; }; bridge.rejectAll = async input => { sent.push(["reject", input.ids]); return { ok: true, failed: 0 }; };
     const run = { ...prompt, id: "batch-run", commands: [["example"]], expiresAt: new Date(Date.now() + 60000).toISOString() };
-    const all = n => en.approveAll(n), out = n => en.rejectAll(n);
+    const all = () => en.viewAll;
+    const backOf = root => root.querySelectorAll("button").find(node => node.attrs["aria-label"] === en.back);
+    const boxes = root => root.querySelectorAll("input").filter(node => node.attrs.type === "checkbox");
     let batchSize = 3;
     const listed = n => [run, ...Array.from({ length: n - 1 }, (_, i) => ({ ...run, id: `batch-${i}`, app: { id: `app-${i}`, name: `Agent ${i}` }, kind: i % 2 ? "key" : "permission", entry: "e", label: `Key ${i}` }))];
     bridge.batchPrompts = async () => ({ ok: true, prompts: listed(batchSize) });
     const approving = async (card, n) => { batchSize = n; click(card.root, all(n)); await again(); };
     // Offered only from two requests that can be answered together, and beside the existing answers.
-    for (const batch of [0, 1]) { const one = request({ t: en, state: { hello: false, waiting: batch, batch } }, run); try { assert.equal(shownAll(one.root), 0); } finally { one.dispose(); } }
+    for (const batch of [0, 1]) { const one = request({ t: en, state: { hello: false, waiting: batch, batch } }, run); try { assert.equal(shownAll(one.root), 0); } finally { one.dispose(); await again(); } }
     // A request that arrives while the card is open brings the bar in, with the new count; one answered elsewhere takes it away again.
     { const live = request({ t: en, state: { hello: false, waiting: 1, batch: 0 } }, run);
-      try { assert.equal(shownAll(live.root), 0); live.updateWaiting(3, 3); assert.equal(shownAll(live.root), 1); assert.equal(buttons(live.root, all(3)).length, 1); live.updateWaiting(1, 0); assert.equal(shownAll(live.root), 0); } finally { live.dispose(); } }
+      try { assert.equal(shownAll(live.root), 0); live.updateWaiting(3, 3); assert.equal(shownAll(live.root), 1); assert.equal(buttons(live.root, all(3)).length, 1); live.updateWaiting(1, 0); assert.equal(shownAll(live.root), 0); } finally { live.dispose(); await again(); } }
     // The kinds that need a choice or typing never offer it, whatever the state says.
     for (const asked of [{ ...run, kind: "pick", options: [] }, { ...run, kind: "unlock", reason: null }, { ...run, kind: "passkeyget", site: "example.com", accounts: [{ id: "a", user: "u", title: "t" }] }, { ...run, kind: "entryask", secret: "env", name: "N", note: "", fields: ["A"], exists: false }]) {
       const card = request({ t: en, state: { hello: false, waiting: 3, batch: 3 } }, asked);
-      try { assert.equal(buttons(card.root, all(3)).length, 0); assert.equal(shownAll(card.root), 0); } finally { card.dispose(); }
+      try { assert.equal(buttons(card.root, all(3)).length, 0); assert.equal(shownAll(card.root), 0); } finally { card.dispose(); await again(); }
     }
     // The password the card asks for is the proof; without it nothing is sent.
     const typed = request({ t: en, state: { hello: false, waiting: 3, batch: 3 } }, run);
     try {
-      assert.equal(buttons(typed.root, all(3)).length, 1); assert.equal(buttons(typed.root, out(3)).length, 1);
-      // The link only opens the review: a whole head per request, nothing sent, the card's own answers replaced by Cancel and Approve 3.
+      assert.equal(buttons(typed.root, all(3)).length, 1);
+      // The link only opens the list: a row per request, all ticked, nothing sent, the card's own answers replaced by Reject all and Approve 3.
       await approving(typed, 3); assert.deepEqual(sent, []);
-      assert.equal(typed.root.querySelectorAll(".ritem").length, 3); assert.equal(textOf(typed.root).includes(en.reviewAsk(3)), true); assert.equal(buttons(typed.root, en.approveAll(3)).length, 0);
-      assert.equal(typed.root.querySelectorAll(".rrow").every(row => !row.classList.contains("one") && textOf(row).includes(" · ")), true);
+      assert.equal(typed.root.querySelectorAll(".ritem").length, 3); assert.equal(textOf(typed.root).includes(en.requestsTitle(3)), true); assert.equal(buttons(typed.root, en.viewAll).length, 0); assert.equal(buttons(typed.root, en.rejectEvery).length, 1);
+      assert.equal(boxes(typed.root).every(box => box.checked), true);
+      assert.equal(typed.root.querySelectorAll(".rrow").every(row => !row.classList.contains("one")), true);
       await formOf(typed.root).onsubmit({ preventDefault() {} }); await again(); assert.deepEqual(sent, []);
       field(typed.root, "password").value = "synthetic"; await formOf(typed.root).onsubmit({ preventDefault() {} }); await again(); assert.deepEqual(sent.at(-1), ["password", "synthetic"]); assert.deepEqual(ids.at(-1), listed(3).map(one => one.id));
-      // Cancel goes back to the card with its link; Reject all still works from there.
-      click(typed.root, en.cancel); assert.equal(typed.root.querySelectorAll(".ritem").length, 0); assert.equal(buttons(typed.root, all(3)).length, 1);
-      click(typed.root, out(3)); await again(); assert.deepEqual(sent.at(-1), ["reject"]);
-    } finally { typed.dispose(); }
+      // An unticked request is left out of the answer and stays waiting; the arrow goes back to the card; Reject all turns down the list, ticked or not.
+      const second = boxes(typed.root)[1]; second.checked = false; second.dispatch("change");
+      assert.equal(buttons(typed.root, en.approveCount(2)).length, 1);
+      field(typed.root, "password").value = "synthetic"; await formOf(typed.root).onsubmit({ preventDefault() {} }); await again(); assert.deepEqual(ids.at(-1), listed(3).map(one => one.id).filter((_, i) => i !== 1));
+      backOf(typed.root).dispatch("click"); assert.equal(typed.root.querySelectorAll(".ritem").length, 0); assert.equal(buttons(typed.root, all(3)).length, 1);
+      click(typed.root, all(3)); await again(); click(typed.root, en.rejectEvery); await again(); assert.deepEqual(sent.at(-1), ["reject", listed(3).map(one => one.id)]);
+    } finally { typed.dispose(); await again(); }
     const hello = request({ t: en, state: { hello: true, waiting: 2, batch: 2 } }, run);
-    try { await approving(hello, 2); await formOf(hello.root).onsubmit({ preventDefault() {} }); await again(); assert.deepEqual(sent.at(-1), ["hello"]); assert.deepEqual(ids.at(-1), listed(2).map(one => one.id)); } finally { hello.dispose(); }
+    try { await approving(hello, 2); await formOf(hello.root).onsubmit({ preventDefault() {} }); await again(); assert.deepEqual(sent.at(-1), ["hello"]); assert.deepEqual(ids.at(-1), listed(2).map(one => one.id)); } finally { hello.dispose(); await again(); }
     // While the proof of the sitting stands one click is enough; a lapsed proof puts the usual way back.
     const held = request({ t: en, state: { hello: true, proofValid: true, waiting: 2, batch: 2 } }, run);
-    try { await approving(held, 2); await formOf(held.root).onsubmit({ preventDefault() {} }); await again(); assert.deepEqual(sent.at(-1), ["held"]); assert.deepEqual(ids.at(-1), listed(2).map(one => one.id)); } finally { held.dispose(); }
+    try { await approving(held, 2); await formOf(held.root).onsubmit({ preventDefault() {} }); await again(); assert.deepEqual(sent.at(-1), ["held"]); assert.deepEqual(ids.at(-1), listed(2).map(one => one.id)); } finally { held.dispose(); await again(); }
     bridge.approveAllHeld = async () => ({ ok: false, code: "proof_required" });
     const lapsing = request({ t: en, state: { hello: true, proofValid: true, waiting: 2, batch: 2 } }, run);
-    try { await approving(lapsing, 2); await formOf(lapsing.root).onsubmit({ preventDefault() {} }); await again(); assert.equal(textOf(lapsing.root).includes(en.proofLapsed), true); assert.equal(textOf(lapsing.root).includes(en.usePassword), true); } finally { lapsing.dispose(); }
+    try { await approving(lapsing, 2); await formOf(lapsing.root).onsubmit({ preventDefault() {} }); await again(); assert.equal(textOf(lapsing.root).includes(en.proofLapsed), true); assert.equal(textOf(lapsing.root).includes(en.usePassword), true); } finally { lapsing.dispose(); await again(); }
     // A card of the batch that failed is said on the card that takes the place of the batch, once.
     bridge.approveAllWithHello = async () => ({ ok: true, failed: 2 });
     const failing = request({ t: en, state: { hello: true, waiting: 3, batch: 3 } }, run);
-    try { await approving(failing, 3); await formOf(failing.root).onsubmit({ preventDefault() {} }); await again(); } finally { failing.dispose(); }
+    try { await approving(failing, 3); await formOf(failing.root).onsubmit({ preventDefault() {} }); await again(); } finally { failing.dispose(); await again(); }
     const next = request({ t: en, state: { hello: true, waiting: 1 } }, { ...run, id: "batch-next" });
-    try { assert.equal(textOf(next.root).includes(en.batchFailed(2)), true); } finally { next.dispose(); }
+    try { assert.equal(textOf(next.root).includes(en.batchFailed(2)), true); } finally { next.dispose(); await again(); }
     const after = request({ t: en, state: { hello: true, waiting: 1 } }, { ...run, id: "batch-after" });
-    try { assert.equal(textOf(after.root).includes(en.batchFailed(2)), false); } finally { after.dispose(); }
+    try { assert.equal(textOf(after.root).includes(en.batchFailed(2)), false); } finally { after.dispose(); await again(); }
     // A run whose commands are folded on its card (four of them) is reviewed with every command shown, so the review answers where the single card first asks to expand.
     const four = { ...run, commands: [["a"], ["b"], ["c"], ["d"]] };
     const many = request({ t: en, state: { hello: false, waiting: 3, batch: 3 } }, four);
@@ -248,31 +259,36 @@ try {
       click(many.root, all(3)); await again();
       assert.equal(many.root.querySelectorAll(".command").length, 8); const before = sent.length;
       field(many.root, "password").value = "synthetic"; await formOf(many.root).onsubmit({ preventDefault() {} }); await again(); assert.equal(sent.length, before + 1);
-    } finally { many.dispose(); }
+    } finally { many.dispose(); await again(); }
     // The list that changed under the review is read again before anything is approved.
     bridge.batchPrompts = async () => ({ ok: true, prompts: listed(3) });
     const moving = request({ t: en, state: { hello: false, waiting: 3, batch: 3 } }, run);
     try {
       click(moving.root, all(3)); await again(); assert.equal(moving.root.querySelectorAll(".ritem").length, 3);
       bridge.batchPrompts = async () => ({ ok: true, prompts: listed(4) }); moving.updateWaiting(4, 4); await again();
-      assert.equal(moving.root.querySelectorAll(".ritem").length, 4); assert.equal(textOf(moving.root).includes(en.reviewGone), true); assert.equal(buttons(moving.root, en.approveCount(4)).length, 1);
+      // What arrived is at the end and unticked, so the answer is still the three the person had ticked.
+      assert.equal(moving.root.querySelectorAll(".ritem").length, 4); assert.deepEqual(boxes(moving.root).map(box => box.checked), [true, true, true, false]); assert.equal(buttons(moving.root, en.approveCount(3)).length, 1);
       bridge.batchPrompts = async () => ({ ok: true, prompts: listed(1) }); moving.updateWaiting(1, 0); await again();
       assert.equal(moving.root.querySelectorAll(".ritem").length, 0); assert.equal(shownAll(moving.root), 0);
-    } finally { moving.dispose(); }
+    } finally { moving.dispose(); await again(); }
     // Another request in the place of one reviewed, with the count unchanged, is read again; a refused answer is too.
     bridge.batchPrompts = async () => ({ ok: true, prompts: listed(3) });
     const swapped = request({ t: en, state: { hello: false, waiting: 3, batch: 3, batchKey: "a" } }, run);
     try {
       click(swapped.root, all(3)); await again(); assert.equal(textOf(swapped.root).includes(en.reviewGone), false);
-      bridge.batchPrompts = async () => ({ ok: true, prompts: [...listed(2), { ...run, id: "batch-new" }] }); swapped.updateWaiting(3, 3, "b"); await again();
-      assert.equal(textOf(swapped.root).includes(en.reviewGone), true);
-    } finally { swapped.dispose(); }
+      const replies = [];
+      bridge.batchPrompts = () => new Promise(resolve => replies.push(resolve));
+      swapped.updateWaiting(3, 3, "b"); swapped.updateWaiting(3, 3, "c");
+      replies[0]({ ok: true, prompts: listed(3) }); await again();
+      replies[1]({ ok: true, prompts: [...listed(2), { ...run, id: "batch-new" }] }); await again();
+      assert.deepEqual(boxes(swapped.root).map(box => [box.attrs.value, box.checked]), [["batch-run", true], ["batch-0", true], ["batch-new", false]]);
+    } finally { swapped.dispose(); await again(); }
     bridge.batchPrompts = async () => ({ ok: true, prompts: listed(3) }); const answered = bridge.approveAll; bridge.approveAll = async () => ({ ok: false, code: "review_changed" });
     const refused = request({ t: en, state: { hello: false, waiting: 3, batch: 3 } }, run);
     try {
       click(refused.root, all(3)); await again(); field(refused.root, "password").value = "synthetic"; await formOf(refused.root).onsubmit({ preventDefault() {} }); await again();
       assert.equal(textOf(refused.root).includes(en.reviewGone), true); assert.equal(refused.root.querySelectorAll(".ritem").length, 3);
-    } finally { refused.dispose(); bridge.approveAll = answered; }
+    } finally { refused.dispose(); await again(); bridge.approveAll = answered; }
     // The review shows what the single card shows, and a list that does not fit is approved only once scrolled to its end.
     const full = { ...run, commands: [["example", "--with", "a-long-argument"], ["second"]], cwd: "C:\\synthetic\\project", project: "synthetic", problem: "missing" }, digest = "ab".repeat(32);
     bridge.batchPrompts = async () => ({ ok: true, prompts: [full, { ...run, id: "batch-sign", kind: "sign", name: "Release key", label: "synthetic.exe", digest }] });
@@ -286,17 +302,17 @@ try {
       field(long.root, "password").value = "synthetic"; assert.equal(approve().disabled, true); await formOf(long.root).onsubmit({ preventDefault() {} }); await again(); assert.equal(sent.length, before);
       sizes.scrollTop = 400; long.root.querySelectorAll(".rreview")[0].dispatch("scroll"); assert.equal(approve().disabled, false);
       await formOf(long.root).onsubmit({ preventDefault() {} }); await again(); assert.equal(sent.length, before + 1);
-    } finally { long.dispose(); for (const name of Object.keys(sizes)) delete proto[name]; }
+    } finally { long.dispose(); await again(); for (const name of Object.keys(sizes)) delete proto[name]; }
     // An expired card, or a review that has too few left, does not start.
     const late = request({ t: en, state: { hello: false, waiting: 3, batch: 3 } }, { ...run, expiresAt: new Date(Date.now() - 1000).toISOString() });
-    try { field(late.root, "password").value = "synthetic"; const before = sent.length; click(late.root, all(3)); await again(); assert.equal(sent.length, before); assert.equal(late.root.querySelectorAll(".ritem").length, 0); } finally { late.dispose(); }
+    try { field(late.root, "password").value = "synthetic"; const before = sent.length; click(late.root, all(3)); await again(); assert.equal(sent.length, before); assert.equal(late.root.querySelectorAll(".ritem").length, 0); } finally { late.dispose(); await again(); }
     bridge.batchPrompts = async () => ({ ok: true, prompts: listed(1) });
     const lone = request({ t: en, state: { hello: false, waiting: 3, batch: 3 } }, run);
-    try { click(lone.root, all(3)); await again(); assert.equal(lone.root.querySelectorAll(".ritem").length, 0); assert.equal(textOf(lone.root).includes(en.reviewGone), true); } finally { lone.dispose(); }
+    try { click(lone.root, all(3)); await again(); assert.equal(lone.root.querySelectorAll(".ritem").length, 0); assert.equal(textOf(lone.root).includes(en.reviewGone), true); } finally { lone.dispose(); await again(); }
     bridge.batchPrompts = async () => ({ ok: true, prompts: listed(3) });
     // Spanish names it too.
     const spanish = request({ t: es, state: { hello: false, waiting: 3, batch: 3 } }, run);
-    try { assert.equal(buttons(spanish.root, es.approveAll(3)).length, 1); assert.equal(buttons(spanish.root, es.rejectAll(3)).length, 1); click(spanish.root, es.approveAll(3)); await again(); assert.equal(buttons(spanish.root, es.approveCount(3)).length, 1); assert.equal(textOf(spanish.root).includes(es.reviewAsk(3)), true); } finally { spanish.dispose(); }
+    try { assert.equal(buttons(spanish.root, es.viewAll).length, 1); click(spanish.root, es.viewAll); await again(); assert.equal(buttons(spanish.root, es.approveCount(3)).length, 1); assert.equal(buttons(spanish.root, es.rejectEvery).length, 1); assert.equal(textOf(spanish.root).includes(es.requestsTitle(3)), true); } finally { spanish.dispose(); await again(); }
   }
 
   stage = "cancelling the short value dialog discards the checked preference";
@@ -528,22 +544,23 @@ try {
     const turn = () => new Promise(resolve => { setTimeout(resolve, 0); });
     const passwordInput = 'input[name="password"]';
     const sample = "Synthetic master password";
+    const words = house(t === es ? "es" : "en");
     const signIn = () => first.querySelector(".wcosmic").dispatch("click");
     const showFirst = text => until(text, () => textOf(first).includes(text));
     const send = (name, value) => { field(first, name).value = value; formOf(first).dispatch("submit"); };
 
     stage = "first-screen routes, focus and erase notice";
     for (const [route, action, expected] of [
-      ["create", () => click(first, t.createNew), t.createTitle],
-      ["existing", () => click(first, t.useExisting), t.vaultLocation],
+      ["create", () => click(first, words.createVault), words.createHeading],
+      ["existing", () => click(first, words.haveOne), t.vaultLocation],
       ["cosmic", signIn, t.joinEmpty],
     ]) {
       datasets = 0;
       flow.eraseResult = { folder: "left_untouched", cosmic: "not_requested" };
       const welcomeRoot = startAt("welcome");
       await turn();
-      assert.equal(document.activeElement, buttons(welcomeRoot, t.createNew)[0]);
-      assert.deepEqual(welcomeRoot.querySelectorAll("button").map(node => node.attrs["aria-label"] ?? textOf(node)), [t.createNew, t.useExisting, t.useCosmic + " " + t.cloudTag]);
+      assert.equal(document.activeElement, buttons(welcomeRoot, words.createVault)[0]);
+      assert.deepEqual(welcomeRoot.querySelectorAll("button").map(node => node.attrs["aria-label"] ?? textOf(node)), [words.createVault, words.haveOne, words.withCosmic]);
       assert.equal(welcomeRoot.querySelectorAll("input").length, 0);
       assert.ok(textOf(welcomeRoot).includes(t.eraseDone));
       assert.ok(textOf(welcomeRoot).includes(t.eraseFolderKept));
@@ -553,9 +570,9 @@ try {
       await showFirst(expected);
       assert.equal(textOf(first).includes(t.eraseDone), false);
       click(first, t.back);
-      await showFirst(t.welcomeTitle);
+      await showFirst(words.welcomeLead);
     }
-    click(first, t.useExisting);
+    click(first, words.haveOne);
     click(first, t.backupChoice);
     assert.equal(flow.first, "restore");
     await showFirst(t.restoreTitle);
@@ -564,7 +581,7 @@ try {
     click(first, t.back);
     await showFirst(t.vaultLocation);
     click(first, t.back);
-    await showFirst(t.welcomeTitle);
+    await showFirst(words.welcomeLead);
 
     stage = "Cloud join waits for acceptance, then returns to cleared credentials";
     datasets = 1; calls.length = 0;
@@ -641,7 +658,7 @@ try {
     assert.ok(calls.includes("clear"));
     assert.equal(flow.first, "existing");
     click(first, t.back);
-    await showFirst(t.welcomeTitle);
+    await showFirst(words.welcomeLead);
 
     stage = "credential retry for each source and credential";
     for (const [route, method] of [["existing", "localJoin"], ["cosmic", "syncJoin"]]) {
@@ -697,10 +714,10 @@ try {
     await until("reopened", () => calls.includes("reopen"));
     assert.equal(signIns, 1);
     click(first, t.cancel);
-    await showFirst(t.welcomeTitle);
+    await showFirst(words.welcomeLead);
     waitSignIn.resolve({ ok: true, account: person.email, datasets: 1 });
     await turn();
-    assert.ok(textOf(first).includes(t.welcomeTitle));
+    assert.ok(textOf(first).includes(words.welcomeLead));
     signIn();
     await turn();
     waitSignIn.resolve({ ok: false, code: "sync_signin_failed" });
@@ -762,7 +779,7 @@ try {
         assert.deepEqual(calls.at(-1), { removeCopies: false, signOut: true });
         assert.ok(first.querySelectorAll("button").every(control => control.disabled));
         disconnect.resolve(failed ? { ok: false, code: "unavailable" } : { ok: true, account: signedOut });
-        await showFirst(t.welcomeTitle);
+        await showFirst(words.welcomeLead);
       }
     }
 
@@ -792,12 +809,12 @@ try {
       assert.ok(buttons(first, t.openVault)[0].disabled);
       click(first, t.openVault);
       assert.deepEqual(sequence, ["create", "state read"]);
-      const saved = first.querySelector('input[type="checkbox"]');
-      saved.checked = true; saved.dispatch("change");
-      saved.checked = false; saved.dispatch("change");
+      const saved = first.querySelector(".v-byhand");
+      // "I wrote it down" is a button that stays pressed; pressing it again takes it back.
+      saved.dispatch("click"); saved.dispatch("click");
       click(first, t.openVault);
       assert.deepEqual(sequence, ["create", "state read"]);
-      saved.checked = true; saved.dispatch("change");
+      saved.dispatch("click");
       click(first, t.openVault);
       click(first, t.openVault);
       assert.deepEqual(sequence, ["create", "state read", "finish"]);
@@ -845,7 +862,7 @@ try {
       pending.resolve({ ok: true, name: longFolder, account: longAccount, datasets: 1 });
       await turn();
       assert.equal(textOf(left), before);
-      assert.ok(textOf(first).includes(t.welcomeTitle));
+      assert.ok(textOf(first).includes(words.welcomeLead));
       assert.ok(calls.includes(waitAt === "dialog" || waitAt === "credentials" ? "clear" : "cancel"), waitAt);
     }
 
@@ -988,6 +1005,7 @@ try {
   }
 } catch (error) {
   console.error(`Vault app acceptance failed at ${stage}: assertion.`);
+  if (process.env.VAULT_TEST_WHY) console.error(error?.message?.slice(0, 600));
   if (error?.stack) console.error(error.stack.split("\n").filter(line => /^\s+at .*acceptance\.test\.mjs:\d+:\d+/.test(line)).join("\n"));
   throw new Error("app acceptance check failed");
 }

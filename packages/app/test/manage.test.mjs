@@ -1,6 +1,9 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
 import { en, es } from "../src/renderer/i18n.ts";
+import { house } from "../src/renderer/house-words.ts";
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 import { SHAPES, accepts } from "../src/main/validate.ts";
 
 // Conflicts, apps, restoring a backup into the open vault, the phone address and the motion of phone rows, in both languages, over a headless DOM and a stubbed bridge.
@@ -156,36 +159,34 @@ try {
       for (const leave of cleanups.splice(0)) leave();
       bridge.apps = async () => ({ ok: true, apps });
       const card = appsSection(context, { failed: code => failures.push(code) }); body.replaceChildren(card); await settle();
-      check.equal(card.hidden, false); check.ok(card.classList.contains("settings-card"));
-      check.equal(withClass(card, "strong").textContent, t.appsTitle); check.equal(withClass(card, "badge").textContent, "4");
-      // Closed at first; its head opens and closes it, and what is inside is out of reach while closed.
-      const head = withClass(card, "fold"), folded = () => [head.getAttribute("aria-expanded"), withClass(card, "fold-list").classList.contains("open"), withClass(card, "fold-list").inert];
-      check.deepEqual(folded(), ["false", false, true]); click(head); check.deepEqual(folded(), ["true", true, false]); click(head); check.deepEqual(folded(), ["false", false, true]); click(head);
+      const words = house(language), line = row => byTag(row, "span").find(node => node.getAttribute("data-status")).textContent;
+      check.equal(card.hidden, false);
+      // Every app is in sight at once: the ones that wait first, then those with access, then the revoked ones, each under its title.
+      check.deepEqual(byTag(card, "h3").map(node => node.textContent), [words.appsAsking, words.appsAllowed, words.appsRevoked]);
       rows = allWithClass(card, "app-row");
-      check.equal(rows.length, 4);
-      check.equal(byTag(rows[0], "button").length, 0);
-      check.ok(withClass(rows[0], "line").textContent.startsWith("vault-app · " + t.appStatus("granted")));
-      check.ok(withClass(rows[1], "line").textContent.includes(t.appStatus("pending"))); check.ok(withClass(rows[1], "line").textContent.includes("horizon"));
-      check.equal(buttonWith(rows[1], t.appAllow).getAttribute("aria-label"), t.appAllowFor("Horizon")); check.equal(allWithClass(rows[1], "revoke").length, 0);
-      check.equal(withClass(rows[2], "revoke").textContent, t.appRevoke); check.equal(withClass(rows[2], "revoke").getAttribute("aria-label"), t.appRevokeFrom("Build agent")); check.equal(byTag(rows[2], "button").length, 1);
-      check.ok(withClass(rows[3], "line").textContent.includes(t.appStatus("revoked"))); check.ok(buttonWith(rows[3], t.appAllow));
+      check.deepEqual(rows.map(row => byTag(row, "strong")[0].textContent), ["Horizon", "Build agent", "Old tool"]);
+      check.ok(line(rows[0]).includes(t.appStatus("pending"))); check.ok(line(rows[0]).includes("horizon"));
+      check.equal(buttonWith(rows[0], t.appAllow).getAttribute("aria-label"), t.appAllowFor("Horizon")); check.equal(allWithClass(rows[0], "revoke").length, 0);
+      check.equal(withClass(rows[1], "revoke").textContent, t.appRevoke); check.equal(withClass(rows[1], "revoke").getAttribute("aria-label"), t.appRevokeFrom("Build agent")); check.equal(byTag(rows[1], "button").length, 1);
+      check.ok(line(rows[2]).includes(t.appStatus("revoked"))); check.ok(buttonWith(rows[2], t.appAllow));
       check.deepEqual(["granted", "pending", "revoked"].map(en.appStatus), ["allowed", "pending", "revoked"]);
       check.deepEqual(["granted", "pending", "revoked"].map(es.appStatus), ["autorizada", "pendiente", "revocada"]);
 
-      click(buttonWith(rows[1], t.appAllow)); await settle(); await settle();
-      check.deepEqual(allowed, ["horizon"]); check.deepEqual(folded(), ["true", true, false]);
-      rows = allWithClass(card, "app-row"); check.equal(withClass(rows[1], "revoke").textContent, t.appRevoke);
+      click(buttonWith(rows[0], t.appAllow)); await settle(); await settle();
+      check.deepEqual(allowed, ["horizon"]);
+      // Allowed, it moves under "with access", in the order the service lists the apps.
+      rows = allWithClass(card, "app-row"); check.deepEqual(rows.map(row => byTag(row, "strong")[0].textContent), ["Horizon", "Build agent", "Old tool"]); check.equal(withClass(rows[0], "revoke").textContent, t.appRevoke);
 
       stage = `${language} apps: revoking asks first, in the danger dialog`;
-      click(withClass(rows[2], "revoke")); await settle(); dialog = lastModal();
+      click(withClass(rows[1], "revoke")); await settle(); dialog = lastModal();
       check.equal(revoked.length, 0);
       check.equal(withClass(dialog, "h").textContent, t.appRevokeTitle); check.ok(dialog.textContent.includes(t.appRevokeBody("Build agent")));
       check.ok(withClass(dialog, "rtile").classList.contains("danger"));
       const yes = buttonWith(dialog, t.appRevoke); check.ok(["btn", "danger", "solid", "action"].every(name => yes.classList.contains(name)));
       click(buttonWith(dialog, t.cancel)); await settle(); check.equal(revoked.length, 0); check.equal(lastModal(), undefined);
-      click(withClass(allWithClass(card, "app-row")[2], "revoke")); await settle(); submit(lastModal()); await settle(); await settle();
-      check.deepEqual(revoked, ["build-agent"]); check.equal(allWithClass(card, "revoke").length, 1);
       click(withClass(allWithClass(card, "app-row")[1], "revoke")); await settle(); submit(lastModal()); await settle(); await settle();
+      check.deepEqual(revoked, ["build-agent"]); check.equal(allWithClass(card, "revoke").length, 1);
+      click(withClass(allWithClass(card, "app-row")[0], "revoke")); await settle(); submit(lastModal()); await settle(); await settle();
       check.deepEqual(revoked, ["build-agent", "horizon"]); check.deepEqual(failures, ["unavailable"]);
 
       stage = `${language} restore into the open vault`;
@@ -217,8 +218,8 @@ try {
       bridge.remotePairCancel = async () => ({ ok: true });
       openPairing(context, { interval: 5 }); await settle(20); dialog = lastModal();
       const addr = withClass(dialog, "addr");
-      check.equal(addr.textContent, "https://192-168-1-4.example:8443/"); check.equal(addr.getAttribute("title"), addr.textContent); check.ok(addr.classList.contains("mono"));
-      check.doesNotMatch(dialog.textContent, /secretpart|#p=/); check.ok(dialog.textContent.includes(t.pairAddress));
+      check.equal(addr.textContent, "192-168-1-4.example:8443"); check.equal(addr.getAttribute("title"), "https://192-168-1-4.example:8443/");
+      check.doesNotMatch(dialog.textContent, /secretpart|#p=/); { const words = house(language); check.ok(dialog.textContent.includes(words.pairStep1Before + addr.textContent + words.pairStep1After)); }
       const pairBody = withClass(dialog, "pairbody");
       check.ok(pairBody.children.length > 3 && pairBody.children.every(node => node.classList.contains("enter")));
       paired = true; await settle(30);
@@ -233,12 +234,12 @@ try {
       paired = false;
       const section = phonesSection(context, { failed() {} }); body.replaceChildren(section); await settle();
       check.equal(allWithClass(section, "phone-row").length, 2); check.equal(allWithClass(section, "enter").length, 0);
-      click(buttonWith(section, t.phonesPair)); await settle(); phonesNow = [phone(1), phone(2), phone(3)]; paired = true; await settle(1100);
+      click(buttonWith(section, house(language).linkOther)); await settle(); phonesNow = [phone(1), phone(2), phone(3)]; paired = true; await settle(1100);
       const painted = allWithClass(section, "phone-row");
       check.equal(painted.length, 3); check.deepEqual(painted.map(node => node.classList.contains("enter")), [false, false, true]);
       click(buttonWith(lastModal(), t.close)); await settle();
       phonesNow = [phone(1), phone(3)];
-      click(find(section, "aria-label", t.phoneUnpairFrom("Phone 2"))); await settle(); submit(lastModal()); await settle(); await settle();
+      click(find(section, "aria-label", house(language).optionsOf("Phone 2"))); await settle(); click(allWithClass(body, "menu-item").find(node => node.textContent === t.phoneUnpair)); await settle(); submit(lastModal()); await settle(); await settle();
       check.deepEqual(allWithClass(section, "phone-row").map(node => node.classList.contains("enter")), [false, false]);
     }
 
@@ -251,12 +252,11 @@ try {
     check.equal(en.importEnvTitle("web"), "Saved in web"); check.equal(es.importEnvTitle("web"), "Guardado en web");
     check.deepEqual([en.importEnvAdded(3), en.importEnvReplaced(2), en.importEnvUnchanged(1), en.importEnvKept(4), en.importEnvSkipped(5)], ["3 new", "2 changed", "1 the same", "4 kept from before", "5 lines skipped"]);
     check.deepEqual([es.importEnvAdded(3), es.importEnvReplaced(2), es.importEnvUnchanged(1), es.importEnvKept(4), es.importEnvSkipped(5)], ["3 nuevas", "2 cambiadas", "1 iguales", "4 que ya estaban", "5 líneas omitidas"]);
-    check.equal(en.importSourceName("dotenv"), ".env file"); check.equal(es.importSourceName("dotenv"), "Archivo .env"); check.ok(en.importSourceLine("dotenv").length > 10); check.ok(es.importSourceLine("dotenv").length > 10);
+    check.equal(en.importSourceName("dotenv"), ".env file"); check.equal(es.importSourceName("dotenv"), "Archivo .env");
     for (const [name, dictionary] of [["en", enManage], ["es", esManage]]) for (const [key, value] of Object.entries(dictionary)) {
       const text = typeof value === "function" ? value("x", "y") : value;
       check.ok(typeof text === "string" && text.length > 0, `${name}.${key}`); check.doesNotMatch(text, /—/, `${name}.${key}`);
     }
-    for (const key of ["idleDetail", "lastAppDetail", "helloDetail"]) { check.ok(en[key].length > 10 && es[key].length > 10 && en[key] !== es[key], key); }
 
     stage = "bridge validation";
     for (const name of ["syncConflicts", "apps"]) { check.equal(SHAPES[name], null); check.equal(accepts(name, undefined), true); check.equal(accepts(name, {}), false); }

@@ -18,6 +18,8 @@ import { counts } from "./units.test.mjs";
 const check = Object.fromEntries(["equal", "notEqual", "deepEqual", "match", "ok", "rejects"].map(name => [name, (...args) => { counts.checks++; return assert[name](...args); }]));
 const scratch = await mkdtemp(join(resolve(tmpdir()), "service-app-")), services = [], clients = [], links = [];
 const password = randomBytes(30).toString("base64"), wrong = randomBytes(30).toString("base64"), changed = randomBytes(30).toString("base64"), canary = randomBytes(30).toString("base64");
+// The four choices of a settings answer, which also carries the times and the computers.
+const four = ({ idleMinutes, lockWithLastApp, language, theme }) => ({ idleMinutes, lockWithLastApp, language, theme });
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const until = async (predicate, label, ms = 10000) => {
   const end = Date.now() + ms;
@@ -34,6 +36,14 @@ const open = (home, options = {}) => {
 const key = /^[A-HJ-NP-Z2-9]{4}( - [A-HJ-NP-Z2-9]{4}){5}$/;
 process.setMaxListeners(60);
 try {
+  // ---- the presence repeats on a timer, also while the app closes: a window that is gone by then never throws out of the timer ----
+  {
+    const { home } = await begin("presence-after-window"); let asked = 0, gone = false;
+    clients.push(await connect({ home, app: IDENTITY, tokens: tokens(), heartbeatMs: 20, requestOnly: () => { asked++; if (gone) throw new TypeError("Object has been destroyed"); return true; } }));
+    let escaped; const caught = error => { escaped = error; }; process.on("uncaughtException", caught);
+    gone = true; const before = asked; await until(() => asked > before + 2, "the presence repeats"); process.off("uncaughtException", caught);
+    check.equal(escaped, undefined);
+  }
   // ---- an unlock given from the request window outlives the window: Vault quits after the last answer, and the asking app still has its open vault ----
   {
     const { home } = await begin("quit"), manager = await as(home, "vault-cli"); await manager.create(password);
@@ -52,7 +62,7 @@ try {
     await until(() => link.snapshot().phase === "ready", "ready");
     // Whether Windows Hello can be used is what the machine's helper says, so only its type is known here.
     check.equal(typeof link.snapshot().helloAvailable, "boolean");
-    check.deepEqual({ ...link.snapshot(), helloAvailable: false, prompt: null }, { phase: "ready", problem: null, created: false, unlocked: false, hello: false, helloAvailable: false, proof: false, settings: DEFAULTS, prompt: null, pending: 0, batch: 0 });
+    check.deepEqual({ ...link.snapshot(), settings: four(link.snapshot().settings), helloAvailable: false, prompt: null }, { phase: "ready", problem: null, created: false, unlocked: false, serving: false, hello: false, helloAvailable: false, proof: false, settings: DEFAULTS, prompt: null, pending: 0, batch: 0 });
     // The app's own folder is inside the home and is not one the service made.
     const names = await readdir(home);
     check.equal(names.includes("app"), false); check.equal(names.filter(name => !name.includes(".")).every(name => SERVICE_FOLDERS.includes(name)), true); check.equal(SERVICE_FOLDERS.includes("app"), false); check.equal(dataFolder(home), join(home, "app"));
@@ -149,10 +159,10 @@ try {
     await link.refresh(true); check.equal(link.snapshot().settings.theme, "light"); check.equal(link.snapshot().settings.language, "es");
     // A choice made in the window is saved by the service first and then shown; the settings of the service are the ones that count.
     const chosen = { idleMinutes: 15, lockWithLastApp: false, language: "en", theme: "dark" };
-    check.deepEqual(await link.saveSettings({ ...chosen, extra: "x" }), { ok: true }); check.deepEqual(link.snapshot().settings, chosen); check.deepEqual(await manager.settings.get(), chosen);
+    check.deepEqual(await link.saveSettings({ ...chosen, extra: "x" }), { ok: true }); check.deepEqual(four(link.snapshot().settings), chosen); check.deepEqual(four(await manager.settings.get()), chosen);
     check.equal(service.vault.memory.idle, 15 * 60000); check.equal(service.lifecycle.lockWithLastApp, false);
-    check.deepEqual(await link.saveSettings({ ...chosen, idleMinutes: 3 }), { ok: false, code: "invalid" }); check.deepEqual(link.snapshot().settings, chosen);
-    check.deepEqual(await manager.settings.set(DEFAULTS), DEFAULTS); await link.refresh(true); check.deepEqual(link.snapshot().settings, DEFAULTS);
+    check.deepEqual(await link.saveSettings({ ...chosen, idleMinutes: 1441 }), { ok: false, code: "invalid" }); check.deepEqual(four(link.snapshot().settings), chosen);
+    check.deepEqual(four(await manager.settings.set(DEFAULTS)), DEFAULTS); await link.refresh(true); check.deepEqual(four(link.snapshot().settings), DEFAULTS);
     await link.stop(); check.equal((await service.apps.list()).length >= 5, true);
   }
 
@@ -215,7 +225,7 @@ try {
     const second = { ...prompt, id: gone, createdAt: "2026-12-10T12:00:01.000Z" }; listed = [second];
     await until(() => link.snapshot().prompt?.id === gone, "second pick prompt"); await until(() => link.snapshot().prompt.options !== null, "its keys");
     check.deepEqual(await link.keyApprove(gone, "pw"), { ok: false, code: "not_found" });
-    check.deepEqual(await link.pickApproveWithHello(gone, entry, "Synthetic key"), { ok: true }); check.deepEqual(calls.find(call => call[0] === "pickApproveWithHello"), ["pickApproveWithHello", gone, entry, "Synthetic key", "1"]);
+    check.deepEqual(await link.pickApproveWithHello(gone, entry, "Synthetic key"), { ok: true }); check.deepEqual(calls.find(call => call[0] === "pickApproveWithHello").slice(0, 5), ["pickApproveWithHello", gone, entry, "Synthetic key", "1"]);
     // Deny and Close are the dismissal every prompt has.
     listed = [{ ...prompt, id: "00000000-0000-4000-8000-000000000024", createdAt: "2026-12-10T12:00:02.000Z" }];
     await until(() => link.snapshot().prompt?.id === "00000000-0000-4000-8000-000000000024", "third pick prompt"); check.deepEqual(await link.dismiss("00000000-0000-4000-8000-000000000024"), { ok: true });
@@ -430,7 +440,8 @@ try {
     keys = fresh(); queue = [pick, ...keys]; link.refresh(); await until(() => link.snapshot().prompt?.kind === "pick", "the pick first"); check.equal(link.snapshot().batch, 0);
     // Reject all turns each one down with no proof.
     keys = fresh(); queue = [...keys]; link.refresh(); await until(() => link.snapshot().batch === 3, "offered for rejecting"); const before = calls.filter(call => call[0] === "dismiss").length;
-    const rejected = await link.rejectAll(); check.equal(rejected.ok, true); check.equal(rejected.failed, 0); check.deepEqual(calls.filter(call => call[0] === "dismiss").slice(before).map(call => call[1]), keys.map(item => item.id));
+    check.deepEqual(await link.rejectAll([keys[0].id, swapped.id]), { ok: false, code: "review_changed" });
+    const rejected = await link.rejectAll(keys.map(item => item.id)); check.equal(rejected.ok, true); check.equal(rejected.failed, 0); check.deepEqual(calls.filter(call => call[0] === "dismiss").slice(before).map(call => call[1]), keys.map(item => item.id));
     await link.stop();
   }
   {
@@ -480,7 +491,7 @@ try {
     check.deepEqual(await link.allowImport(id, "pw"), { ok: true }); check.deepEqual(calls.find(call => call[0] === "importWithPassword"), ["importWithPassword", "pw", "field-notes", id]);
     // An answered prompt leaves the screen at once, even while the service still lists it; the next one shows.
     check.equal(link.snapshot().prompt?.id, second); await wait(60); check.equal(link.snapshot().prompt?.id, second);
-    check.deepEqual(await link.allowImportWithHello(second), { ok: true }); check.deepEqual(calls.find(call => call[0] === "importWithHello"), ["importWithHello", "1", "field-notes", second]); check.equal(link.snapshot().prompt, null);
+    check.deepEqual(await link.allowImportWithHello(second), { ok: true }); check.deepEqual(calls.find(call => call[0] === "importWithHello").slice(0, 4), ["importWithHello", "1", "field-notes", second]); check.equal(link.snapshot().prompt, null);
     await link.stop();
   }
   {

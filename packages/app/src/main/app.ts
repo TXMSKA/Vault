@@ -30,6 +30,7 @@ import { createReopen, quitWhenIdle, showsUnreached, UNREACHED_MS } from "./quit
 import { BACKGROUND, resolveLanguage, THEME } from "./theme.ts";
 import { createShortNotice, hasShortEnvironmentValue } from "./short-notice.ts";
 import { createSshHosts } from "./ssh-hosts.ts";
+import { createUnlockMemory } from "./unlock-memory.ts";
 import { createTour } from "./tour.ts";
 import { createUpdates } from "./update.ts";
 import { createPasskeyProvider } from "./passkeys.ts";
@@ -161,8 +162,11 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   const window = createWindow({ preload: join(here, "..", "preload", "preload.cjs"), partition: PARTITION, background: BACKGROUND.surface, size: fittedSize(), ...existsSync(icon) ? { icon } : {} });
   const handle = () => { const bytes = window.getNativeWindowHandle(); return (bytes.length >= 8 ? bytes.readBigUInt64LE(0) : BigInt(bytes.readUInt32LE(0))).toString(); };
   // A start only for requests whose window nobody opened is a request-only presence: when it leaves, the vault does not lock.
-  const requestOnly = () => promptsOnly && !openedByHand && (requestWindow || !window.isVisible());
-  const link = createLink({ connect: () => connect({ app: IDENTITY, home, requestOnly }), handle });
+  const requestOnly = () => promptsOnly && !openedByHand && (requestWindow || window.isDestroyed() || !window.isVisible());
+  const unlockMemory = createUnlockMemory(app.getPath("userData")); await unlockMemory.load();
+  const link = createLink({ connect: () => connect({ app: IDENTITY, home, requestOnly }), handle, unlockedWith: how => unlockMemory.set(how) });
+  // A window the person opened asks Windows at once when that is how they last unlocked; one that opened by itself, or after a lock, never does.
+  let helloDue = !promptsOnly;
   const tour = createTour(app.getPath("userData")); await tour.load();
   const shortNotice = createShortNotice(app.getPath("userData")); await shortNotice.load();
   const listWidth = await loadListWidth(app.getPath("userData")), versionText = await readVersion(join(here, "..", "..", "package.json"));
@@ -233,7 +237,9 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     const snapshot = link.snapshot();
     return {
       phase: snapshot.phase, problem: snapshot.problem, created: snapshot.created, unlocked: snapshot.unlocked, hello: snapshot.hello, helloAvailable: snapshot.helloAvailable, proofValid: snapshot.proof, settings: snapshot.settings,
-      ...(snapshot.erase ? { erase: snapshot.erase } : {}),
+      ...(snapshot.erase ? { erase: snapshot.erase } : {}), ...snapshot.approveAll ? { approveAll: snapshot.approveAll } : {}, ...snapshot.lifetime ? { lifetime: snapshot.lifetime } : {}, ...snapshot.serving ? { serving: true as const } : {},
+      ...snapshot.helloWait ? { helloWait: snapshot.helloWait } : {}, ...snapshot.phoneUnlock ? { phoneUnlock: true as const } : {}, ...snapshot.phoneWait ? { phoneWait: true as const } : {},
+      ...helloDue && !requestWindow && snapshot.phase === "ready" && snapshot.created && !snapshot.unlocked && snapshot.hello && !snapshot.prompt && unlockMemory.last() === "hello" ? { askHello: true as const } : {},
       tour: tour.pending(), listWidth: listWidth.get(), closing, prompt: snapshot.prompt, waiting: snapshot.pending, batch: snapshot.batch, ...snapshot.batchKey ? { batchKey: snapshot.batchKey } : {}, requestWindow, shortNotice: shortNotice.shows(), sshBusy, sshOwn,
       language: resolveLanguage(snapshot.settings.language, app.getLocale()), theme: THEME, computer: hostname(), version: versionText, maximized: window.isMaximized(), update: updates.label(), passkeys: passkeyProvider.state(),
     };
@@ -281,6 +287,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   };
   let erased = "", browserApproval = "";
   link.onChange(snapshot => {
+    if (snapshot.unlocked || snapshot.helloWait || snapshot.prompt || snapshot.phoneWait) helloDue = false;
     askFiles.follow(snapshot.unlocked ? snapshot.prompt?.id : undefined);
     const operation = snapshot.erase?.operation;
     const eraseStage = operation && operation.state !== "cancelled" ? `${operation.id}|${operation.state === "complete"}` : undefined;
@@ -335,7 +342,8 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   app.on("second-instance", (_event, argv) => {
     if (parseArgs(argv).quit) { quit(); return; } if (parseArgs(argv).prompts) return;
     if (going()) { reopen.press(); return; }
-    openedByHand = true; idle?.interact(); leaveRequest(); reveal();
+    if (!window.isVisible() || window.isMinimized()) helloDue = true;
+    openedByHand = true; idle?.interact(); leaveRequest(); reveal(); push();
   });
   // Closing while the recovery key is on screen and was neither saved nor printed asks first; the window shows the question and answers it.
   // A close the person confirmed passes once. A close that passes takes the window away at once: left to the page, it takes a moment more, and an icon pressed in it would bring forward a window that then closes.
@@ -359,7 +367,16 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     unlock: ({ password, id }) => id ? link.unlockPrompt(id, password) : requestWindow ? { ok: false, code: "not_found" } : link.unlock(password),
     unlockWithHello: input => input ? link.unlockPromptWithHello(input.id) : requestWindow ? { ok: false, code: "not_found" } : link.unlockWithHello(),
     recover: ({ recovery, password }) => link.recover(recovery, password),
-    lock: () => link.lock(),
+    lock: () => { helloDue = false; return link.lock(); },
+    stopHello: () => link.stopHello(),
+    unlockWithPhone: () => requestWindow ? { ok: false, code: "not_found" } : link.unlockWithPhone(),
+    stopPhoneUnlock: () => link.stopPhone(),
+    allowAll: ({ minutes, password }) => requestWindow ? { ok: false, code: "not_found" } : link.allowAll(minutes, password),
+    allowAllWithHello: ({ minutes }) => requestWindow ? { ok: false, code: "not_found" } : link.allowAllWithHello(minutes),
+    stopAllowAll: () => link.stopAllowAll(),
+    automaticApprovals: () => read(link.automaticApprovals()),
+    approvalRules: () => read(link.approvalRules()),
+    revokeApprovalRule: ({ id }) => read(link.revokeApprovalRule(id)),
     saveRecoverySheet: async (): Promise<Result<{ name: string }>> => {
       const recovery = link.recovery(); if (!recovery) return { ok: false, code: "no_recovery" };
       const file = await platform.saveFile(window); if (!file) return { ok: false, code: "cancelled" };
@@ -372,17 +389,17 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
       const result = await platform.print(window.webContents); if (result.ok) link.secure(); return result;
     },
     finishSetup: () => { link.release(); closing = false; quitAsked = false; push(); return { ok: true }; },
-    approveRun: ({ id, password }) => link.approveRun(id, password),
-    approveRunWithHello: ({ id }) => link.approveRunWithHello(id),
+    approveRun: ({ id, password, allow }) => link.approveRun(id, password, allow),
+    approveRunWithHello: ({ id, allow }) => link.approveRunWithHello(id, allow),
     approveHeld: ({ id }) => link.approveHeld(id),
     approveAll: ({ ids, password }) => link.approveAll(ids, { password }),
     approveAllHeld: ({ ids }) => link.approveAll(ids),
     approveAllWithHello: ({ ids }) => link.approveAllWithHello(ids),
-    rejectAll: () => link.rejectAll(),
+    rejectAll: ({ ids }) => link.rejectAll(ids),
     batchPrompts: async () => ({ ok: true, prompts: link.batchViews() }),
     pickApproveHeld: ({ id, entry, label }) => link.pickApproveHeld(id, entry, label),
-    allowImport: ({ id, password }) => link.allowImport(id, password),
-    allowImportWithHello: ({ id }) => link.allowImportWithHello(id),
+    allowImport: ({ id, password, allow }) => link.allowImport(id, password, allow),
+    allowImportWithHello: ({ id, allow }) => link.allowImportWithHello(id, allow),
     dismissPrompt: ({ id }) => link.dismiss(id),
     askAnswer: ({ id, action, values }) => link.askAnswer(id, action, values, askFiles),
     askChoose: async ({ id, index }) => {
@@ -391,8 +408,8 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     },
     askDropped: ({ id, index, path }) => askTake(id, index, path),
     askRemove: ({ id, index }) => { if (!askedFile(id, index)) return { ok: false, code: "not_found" }; return askFiles.remove(id, index) ? { ok: true } : { ok: false, code: "busy" }; },
-    keyApprove: ({ id, password }) => link.keyApprove(id, password),
-    keyApproveWithHello: ({ id }) => link.keyApproveWithHello(id),
+    keyApprove: ({ id, password, allow }) => link.keyApprove(id, password, allow),
+    keyApproveWithHello: ({ id, allow }) => link.keyApproveWithHello(id, allow),
     passkeyApprove: ({ id, choice, password }) => link.passkeyApprove(id, choice, password),
     passkeyApproveWithHello: ({ id, choice }) => link.passkeyApproveWithHello(id, choice),
     pickApprove: ({ id, entry, label, password }) => link.pickApprove(id, entry, label, password),
@@ -417,6 +434,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     entryCopy: ({ id, part }) => read(entries.copy(id, part)),
     entryCode: ({ id }) => read(entries.code(id)),
     entryCopyCode: ({ id }) => read(entries.copyCode(id)),
+    entryCodeUri: ({ id }) => read(entries.codeUri(id)),
     entryCopySelection: ({ text }) => link.snapshot().unlocked ? read(entries.copySelection(text)) : { ok: false, code: "locked" },
     entryOpenSite: ({ id }) => read(entries.openSite(id)),
     sshHosts: ({ id }) => hostCall(() => sshHosts.list(id)),
@@ -484,6 +502,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     syncAcceptanceWait: () => read(sync.acceptanceWait()),
     syncAcceptanceOpen: () => read(sync.openAcceptance()),
     saveSettings: next => link.saveSettings(next),
+    saveComputer: input => link.saveComputer(input),
     setListWidth: async ({ width }) => { const saved = listWidth.save(width); push(); await saved; return { ok: true }; },
     enableHello: ({ password }) => link.enableHello(password),
     changePassword: ({ current, next, confirm }) => link.changePassword(current, next, confirm),
@@ -509,8 +528,8 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   let stopping: Promise<void> | undefined;
   // A resize still waiting for its delay is kept too: a quit inside it would otherwise leave the size before it. With none pending nothing is written.
   // When Windows locks or the computer sleeps, an open vault locks with it.
-  const unwatchLocks = platform.systemLocks(() => { if (link.snapshot().unlocked) void link.lock(); });
-  const stop = () => stopping ??= (async () => { unwatchLocks(); idle?.interact(); updates.stop(); exporter.cancel(); unregister(); if (sizeTimer) { clearTimeout(sizeTimer); saveSize(); } await Promise.all([copied.close(), listWidth.flush(), shortNotice.flush(), windowSize.flush()]); entries.forget(); imports.forget(); askFiles.wipe(); await link.stop(); })();
+  const unwatchLocks = platform.systemLocks(() => { void link.systemLock(); });
+  const stop = () => stopping ??= (async () => { unwatchLocks(); idle?.interact(); updates.stop(); exporter.cancel(); unregister(); if (sizeTimer) { clearTimeout(sizeTimer); saveSize(); } await Promise.all([copied.close(), listWidth.flush(), shortNotice.flush(), windowSize.flush(), unlockMemory.flush()]); entries.forget(); imports.forget(); askFiles.wipe(); await link.stop(); })();
   // Quitting leaves the service first, so Vault locks as its settings say when this was the last app.
   app.on("before-quit", event => { event.preventDefault(); void stop().finally(() => { reopen.ended(); app.exit(0); }); });
   window.on("closed", () => { if (quitAsked) platform.stopAgent(); if (drainClose) link.closeDrained(); app.quit(); }); app.on("window-all-closed", () => app.quit());

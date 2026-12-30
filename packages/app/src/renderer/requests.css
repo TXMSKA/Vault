@@ -1,0 +1,248 @@
+/* The locked screen and the request cards. */
+.asking { display: flex; flex-direction: column; gap: 8px; }
+.asking .reason { font: 400 13px/18px var(--sans); color: var(--soft); padding-left: 24px; overflow-wrap: anywhere; }
+/* The locked screen and the Windows Hello wait: the dial of a safe behind, cut by the screen's edges, and what is asked in its middle. */
+.view.dialview { display: block; position: relative; height: 100%; min-height: 0; padding: 0; overflow: hidden; container-type: size; }
+.dial, .pointer, .beam { position: absolute; left: 50%; pointer-events: none; }
+.dial { top: 50%; width: clamp(720px, calc(100cqh * 720 / 604), 1008px); height: auto; aspect-ratio: 1; transform: translate(-50%, -50%); }
+.disc-in { stop-color: var(--surface-2); }
+.disc-out { stop-color: var(--surface); }
+.dial .rim { fill: none; stroke: var(--line); }
+.ring { transform-origin: 0 0; transition: transform 180ms var(--decelerate); }
+.tick { stroke: var(--line-strong); stroke-width: 1.5; stroke-linecap: round; }
+.tick.long { stroke: var(--field-line); stroke-width: 2; }
+.tick.lit, .tick.gold { stroke: var(--primary); }
+.tick.gold { stroke-width: 4; }
+.dial.wrong .tick.gold, .dial.wrong .ring:last-of-type .tick { stroke: var(--error); }
+.dial .inner { fill: none; stroke: var(--primary); stroke-width: 3; opacity: 0; }
+.pointer { top: 6px; margin-left: -9px; fill: var(--primary); }
+.beam { top: 0; width: 4px; height: calc(50cqh - clamp(176px, calc(100cqh * 176 / 604), 246.4px)); margin-left: -2px; background: var(--primary); opacity: 0; }
+/* The field keeps its place, 92px above the middle; a long request takes the room above it first and then scrolls. */
+.dialscroll { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; padding: 16px; overflow: hidden auto; scrollbar-gutter: stable both-edges; }
+.dialscroll::before { content: ""; flex: 0 1 calc(50% - 92px); }
+.dialcard { display: flex; flex: none; flex-direction: column; gap: 16px; width: 264px; max-width: 100%; margin: 0; }
+.keyhole { flex: none; align-self: center; fill: var(--primary); }
+.dialcard h1:not(.sr) { font: 600 14px/20px var(--sans); text-align: center; color: var(--title); }
+/* The locked screen: a field and the ways in under it. */
+.dialcard .input { height: 48px; padding: 0 4px 0 16px; border-radius: 12px; background: color-mix(in srgb, var(--chrome) 80%, transparent); }
+.dialgo { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 8px; background: var(--primary); color: var(--on-primary); }
+.dialgo:hover:not(:disabled) { background: var(--primary-hover); }
+.dialgo:disabled { opacity: 0.45; }
+.input .dialgo .icon { color: var(--on-primary); }
+.dialcard .notice { justify-content: center; text-align: center; color: var(--error); }
+.dialcard .notice .icon { display: none; }
+.dialnote, .dialcard .asking p { font: 400 13px/18px var(--sans); color: var(--soft); text-align: center; overflow-wrap: anywhere; }
+.dialcard .asking { gap: 0; }
+.dialcard .asking .reason { padding-left: 0; }
+.dialcard .btn.quiet { align-self: center; border-color: transparent; }
+/* The line under the field keeps its height, so an error moves nothing. */
+.dialcard .fg { gap: 8px; }
+.dialcard .slot.lerr { min-height: 18px; }
+/* In the lowest window a warning of two lines runs into the gap under it instead of pushing the field up. */
+@media (height < 400px) { .dialcard .slot.lerr { height: 18px; } .dialcard .slot.lerr .notice { line-height: 16px; } }
+.lkb { display: flex; gap: 8px; }
+.dialcard { width: 296px; }
+.lkb[hidden] { display: none; }
+.lkb > .btn { flex: 1; min-width: 0; height: 40px; justify-content: center; border: 0; border-radius: 12px; background: var(--card-2); font-size: 13px; }
+.lkb > .btn { padding: 0 12px; }
+.lkb .icon { flex: none; }
+/* With a program waiting the whole group stands centred, inside the dial's inner ring. */
+.dialscroll:has(.asking)::before, .dialscroll:has(.asking)::after { content: ""; flex: 1 1 0; }
+.asklast { display: flex; justify-content: center; }
+.asklast[hidden], .recover[hidden] { display: none; }
+.dialcard .asking > p:first-child { font: 600 14px/20px var(--sans); color: var(--title); }
+.lkb > .tel { display: flex; flex: 1; align-items: center; justify-content: center; gap: 8px; min-width: 0; font: 500 13px/18px var(--sans); color: var(--title); }
+.recover { align-self: center; padding: 4px 8px; font: 500 12px/17px var(--sans); color: var(--soft); }
+.recover:hover { color: var(--title); }
+.recover.gold, .recover.gold:hover { color: var(--primary); }
+.dialcard .asking .also { margin-top: 8px; color: var(--dim); }
+.behind:empty { display: none; }
+/* Opening: the field goes, the rings line their gold marks up under the pointer, and the line and the circle light. */
+.opening .dialcard > :not(.keyhole) { opacity: 0; transition: opacity 100ms ease-out; }
+.opening .keyhole { transform: translateY(60px) scale(2); transition: transform 240ms var(--decelerate); }
+.opening .ring { transition: transform 240ms var(--decelerate); }
+.opening .inner, .opening .beam { opacity: 1; transition: opacity 80ms linear 160ms; }
+@media (prefers-reduced-motion: reduce) { .ring, .opening .ring { transition: none; } .opening .keyhole { transform: none; transition: none; } }
+
+.rtext { font: 400 13px/18px var(--sans); color: var(--text); }
+.more { align-self: flex-start; font: 500 12px/16px var(--sans); color: var(--soft); }
+.more:hover { color: var(--title); }
+/* The pick card is as tall as its content, and so is the request window. The list shows five rows at most (5 x 38 px and 4 gaps of 4 px = 206 px); from six keys on it scrolls inside that height. */
+/* Positioned, so the rows' hidden radio inputs are placed and clipped inside the list instead of stretching the card below it. */
+.pickrows { position: relative; display: flex; flex: none; flex-direction: column; gap: 4px; max-height: 206px; overflow-y: scroll; --bar: 10px; margin-right: calc(-1 * var(--bar)); scroll-padding: 24px 0; }
+/* With the search in the card the list area keeps its height while typing, so a search that leaves one row or none does not shrink the card or the window. */
+.pickrows.searching { min-height: 206px; }
+.pickrows .none { margin: auto; text-align: center; }
+/* The scrollbar (the app's own, 10px) always takes its place, outside the rows and over the card's padding, so the rows are as wide as the search with any number of keys. */
+.pickrows.empty { box-sizing: border-box; display: grid; place-items: center; margin: 0; padding: 24px; text-align: center; overflow: hidden; border: 1px dashed var(--line); border-radius: 8px; }
+.pickrows.empty p { color: var(--soft); font: 400 13px/18px var(--sans); }
+.pickrows.empty strong { display: block; margin-bottom: 8px; color: var(--title); font: 500 14px/20px var(--sans); }
+.pickrows .choice { flex: none; align-items: center; gap: 8px; min-height: 36px; padding: 8px 12px; border-radius: 8px; }
+.pickrows .choice .ring { width: 16px; height: 16px; }
+.pickrows .choice .rt { display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; min-height: 0; }
+.pickrows .choice .rsub { flex: 1 1 0; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pickrows .choice .strong { font-size: 13px; font-weight: 500; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pickrows .warn { display: grid; place-items: center; margin-left: auto; color: var(--warn); }
+/* The request for a typed secret: one panel holding a field per label asked; from five fields on the list scrolls inside four, fading where more are hidden. */
+.askform { padding: calc(16px - 1px); border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-2); }
+.askfields { display: flex; flex-direction: column; gap: 12px; }
+.askform .input { background: var(--surface); }
+.askform .label { display: block; color: var(--title); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.askfields .fg .label.mono { font-family: var(--mono); font-size: 12px; }
+/* A file row is as tall as a text row and never looks like one: a compact drop area with its own button, and once chosen a filled box with its actions. */
+.askdrop { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 4px 0 12px; border: 1px dashed var(--field-line); border-radius: 8px; color: var(--text); cursor: pointer; }
+.askdrop > .icon { flex: none; color: var(--soft); }
+.askdrop:hover:not(.chosen, .expired) { border-color: var(--soft); background: var(--surface); }
+.askdrop:has(.askbtn:focus-visible) { border-color: var(--primary); }
+.askdrop.chosen { border-style: solid; border-color: var(--line-strong); background: var(--surface-3); cursor: default; }
+.askdrop.refused { border-color: var(--error); }
+.askdrop.over { border-style: dashed; border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); background: var(--surface); }
+.askdrop.expired { border-color: var(--line-strong); color: var(--dim); cursor: default; }
+.askdrop.expired .askname, .askdrop.expired .asksize { color: var(--dim); }
+.askdrop .ib:disabled { opacity: 0.45; }
+.asktext { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 400 13px/16px var(--sans); }
+.askbtn { flex: none; height: 32px; padding: 0 12px; background: var(--surface-3); }
+.askbtn:hover:not(:disabled) { background: var(--line-strong); }
+.askerror:empty { display: none; }
+.askname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--title); font: 400 14px/20px var(--sans); }
+.asksize { flex: none; color: var(--soft); font: 400 12px/17px var(--sans); }
+.askfields.scroll { max-height: 316px; overflow-y: scroll; --bar: 10px; margin-right: calc(-1 * var(--bar)); }
+.rwho.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+/* Allow with nothing chosen: neutral and off, not dimmed gold. */
+.dialog.request.pick .btn.primary:disabled { opacity: 1; background: var(--surface-3); color: var(--soft); border-color: var(--line); }
+/* The request window: the card is the whole window under the title bar, with no shade and no edge of its own. */
+[data-request] .scrim { display: block; padding: 0; background: none; overflow: auto; }
+[data-request] .dialog.request { width: 100%; max-height: none; overflow: visible; border-radius: 0; box-shadow: none; }
+/* Passkeys: two-line rows in the request card, and the passkey mark in the accent colour on a login's row. */
+.pkrows { gap: 8px; max-height: 262px; }
+.pkrows .choice { min-height: 52px; padding: calc(12px - 1px) calc(16px - 1px); border: 1px solid var(--line); border-radius: 10px; }
+.pkrows .rt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pkrows .rt .strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The locked screen stands on the app's dark ground. */
+.view.dialview { background: var(--ground); }
+.dialview .disc-in { stop-color: var(--card); }
+.dialview .disc-out { stop-color: var(--ground); }
+/* A request over the locked screen takes the dial's place. */
+#screen[inert] .dialview { visibility: hidden; }
+.standing { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.standing[hidden] { display: none; }
+.allowing { display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap; font: 500 12px/17px var(--sans); color: var(--primary); text-align: center; }
+
+/* Every control of the lock and the cards answers the press itself, before anything it asks for comes back. */
+.recover:active, .rall:active, .allowsel:active, .ritem:active, .rlinks .link:active, .dialcard .link:active { opacity: 0.6; }
+.dialgo:active:not(:disabled) { transform: scale(0.97); }
+.lkb > .btn[aria-busy="true"] { opacity: 0.6; }
+
+/* A card opens at its top; its head stays there and its answers stay at the foot while what is between them scrolls. */
+.dialog.request > .rhead { position: sticky; top: -16px; z-index: 2; margin-top: -16px; padding-top: 16px; background: var(--ground); }
+/* What scrolls under the foot fades into it. */
+.rdock { box-shadow: 0 -12px 12px -6px var(--ground); }
+.rdock { position: sticky; bottom: -24px; z-index: 2; display: flex; flex-direction: column; gap: 12px; margin-bottom: -24px; padding-bottom: 24px; background: var(--ground); }
+[data-request] .dialog.request > .rhead { top: 0; }
+[data-request] .rdock { bottom: 0; }
+.dialog.request .slot:empty { display: none; }
+.rall[aria-busy="true"] { opacity: 0.6; }
+.dialog.request.reviewing .answers .btn.primary > span:last-child { display: inline-block; text-align: center; }
+
+/* A request: the ring of its time, what it asks and who, the things it names, and the two answers. */
+.dialog.request { width: 440px; gap: 12px; padding: 16px 24px 24px; border: 0; border-radius: 20px; background: var(--ground); box-shadow: 0 0 0 1px var(--edge); }
+.dialog.request .rhead { align-items: center; gap: 16px; padding-bottom: 4px; }
+.dialog.request .rtile { position: relative; width: 56px; height: 56px; border-radius: 0; background: none; color: var(--primary); }
+.dialog.request .rtile > svg:first-child { position: absolute; inset: 0; width: 56px; height: 56px; fill: none; stroke-width: 3; transform: rotate(-90deg); }
+.dialog.request .rtile .r0 { stroke: var(--card-2); }
+.dialog.request .rtile .r1 { stroke: currentColor; }
+.dialog.request .rtitles { justify-content: center; }
+.dialog.request .rtitles > .h { font: 600 20px/28px var(--display); letter-spacing: -0.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dialog.request .rtitles > .rwho { font: 400 14px/20px var(--sans); }
+.rwho.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+.dialog.request .rchips { height: auto; }
+.rcount { flex: none; padding: 4px 12px; border-radius: 12px; background: var(--gold-wash); font: 600 13px/16px var(--mono); color: var(--primary); }
+.dialog.request.urg .rtile { color: var(--error); }
+.dialog.request.urg .rcount { background: var(--error-wash); color: var(--error); }
+.rall-head { margin-left: -8px; }
+.dialog.request .rall-head .rtitles > .h { font-size: 20px; }
+.rmid, .rbody { display: flex; flex-direction: column; gap: 12px; }
+.lines { display: flex; flex-direction: column; gap: 8px; }
+.rmid:empty { display: none; }
+.runbox { display: flex; flex-direction: column; gap: 12px; }
+.runbox > .commands { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border: 1px solid var(--edge); border-radius: 12px; background: #080a0d; counter-reset: command; }
+.runbox .command { display: flex; gap: 12px; font: 400 13px/20px var(--mono); color: var(--title); overflow-wrap: anywhere; white-space: pre-wrap; }
+.runbox .command::before { counter-increment: command; content: counter(command); flex: none; min-width: 8px; font: 500 12px/20px var(--mono); color: var(--dim); }
+.more { align-self: flex-start; font: 500 12px/16px var(--sans); color: var(--soft); }
+.more:hover { color: var(--title); }
+/* One thing a request names: its mark, its name, what it is. */
+.it, .rfolder:not(.whole) { display: flex; align-items: center; gap: 12px; margin: 0; padding: 12px 16px 12px 12px; border: 1px solid var(--edge); border-radius: 12px; background: var(--card); }
+.gi { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--card-2); color: var(--primary); }
+.itx { display: grid; flex: 1; min-width: 0; }
+.itx b, .rfolder:not(.whole) > span { font: 600 14px/20px var(--sans); color: var(--title); overflow-wrap: anywhere; }
+.itx span, .rfolder small { font: 400 12px/16px var(--sans); color: var(--soft); overflow-wrap: anywhere; }
+.rfolder:not(.whole) { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 12px; row-gap: 0; }
+.rfolder:not(.whole) > .gi { grid-row: 1 / 3; align-self: center; }
+.rfolder:not(.whole) > span { font: 500 13px/20px var(--mono); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rfile { margin: 0; min-width: 0; overflow: hidden; white-space: nowrap; font: 600 14px/20px var(--sans); color: var(--title); }
+.rfile > span { display: block; overflow: hidden; }
+.itx .rfile > span { font: inherit; color: inherit; }
+.cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(144px, 1fr)); gap: 8px; }
+.cell { display: grid; min-width: 0; padding: 12px 16px; border: 1px solid var(--edge); border-radius: 12px; background: var(--card); }
+.cell > span, .cell > .rdl { font: 400 12px/16px var(--sans); color: var(--soft); }
+.cell > b, .cell > .mono { font: 600 14px/20px var(--sans); color: var(--title); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell > .mono { font-family: var(--mono); }
+.dialog.request > .fg .input { height: 44px; border-radius: 12px; }
+.answers { display: flex; gap: 8px; padding-top: 8px; }
+.answers .btn { flex: 1; min-width: 0; height: 44px; border: 0; border-radius: 12px; background: var(--card-2); font-size: 14px; line-height: 20px; }
+.answers .btn.primary { flex: 1.6; background: var(--primary); }
+.answers .btn.primary:hover:not(:disabled) { background: var(--primary-hover); }
+.answers.solo .btn { flex: 1; }
+.dialog.request .btn.primary.waiting:disabled { opacity: 1; }
+.rlinks { display: flex; justify-content: center; gap: 16px; }
+.rfoot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px -24px -24px; padding: 8px 12px 8px 24px; border-top: 1px solid var(--edge); }
+.rqueue { font: 600 13px/20px var(--sans); color: var(--text); }
+.rfoot > .rall { margin-left: auto; height: 32px; padding: 0 12px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+.rfoot > .rall:hover { background: var(--card-2); }
+.allowrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 8px 8px 16px; border: 1px solid var(--edge); border-radius: 16px; background: var(--card); }
+.allowrow > b { font: 600 14px/20px var(--sans); color: var(--title); }
+.allowsel { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--card-2); font: 500 13px/18px var(--sans); color: var(--title); }
+.warn1 { display: flex; gap: 8px; padding: 12px; border-radius: 12px; background: var(--gold-wash); color: var(--warn); font: 500 13px/18px var(--sans); }
+.warn1 > .icon { flex: none; }
+/* "View all": every request a row with its check; a long list is grouped by who asks and scrolls inside. */
+/* The list shows as much as it can and scrolls inside from there, so the two answers stay where they are. */
+.rreview { position: relative; display: flex; flex: none; flex-direction: column; gap: 16px; max-height: min(440px, calc(100vh - 248px)); min-height: 96px; overflow-y: auto; scroll-padding: 8px 0; }
+[data-request] .rreview { max-height: 440px; }
+.rreview > * { flex: none; }
+.gl { overflow: hidden; border: 1px solid var(--edge); border-radius: 16px; background: var(--card); }
+.rgroup { display: flex; flex-direction: column; gap: 8px; }
+.ghead { display: flex; gap: 8px; margin: 0; padding: 0 4px; font: 600 13px/16px var(--sans); color: var(--soft); }
+.ghead span { color: var(--dim); }
+.ritem { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px 12px 12px; border-top: 1px solid var(--edge); }
+.ritem:first-child { border-top: 0; }
+.ritem > .gi, .ritem > .rt { transition: opacity 150ms ease; }
+.ritem.off > .gi, .ritem.off > .rt { opacity: 0.55; }
+.rt { display: grid; flex: 1; min-width: 0; align-content: center; min-height: 40px; }
+.rt > b { font: 600 14px/20px var(--sans); color: var(--title); }
+.rt > .rrow, .rt > .rkey { font: 400 13px/18px var(--sans); color: var(--soft); overflow-wrap: anywhere; }
+.rt .commands { display: grid; gap: 4px; padding-top: 4px; }
+.rt .command { font: 400 13px/20px var(--mono); color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
+.rt .rfolder.whole, .rt .rdigest.whole { display: flex; align-items: flex-start; gap: 4px; margin: 0; padding-top: 4px; font: 400 12px/16px var(--sans); color: var(--soft); overflow-wrap: anywhere; }
+.rt .rfolder.whole > .icon { flex: none; margin-top: 2px; }
+.rt .rfolder.whole > span { min-width: 0; }
+.rt .rdigest.whole { font-family: var(--mono); }
+.ritem > .ck { display: grid; place-items: center; flex: none; align-self: flex-start; margin-top: 2px; width: 24px; height: 24px; border-radius: 8px; box-shadow: inset 0 0 0 2px var(--line-strong); color: transparent; }
+.ritem > .ck .icon { opacity: 0; transform: scale(0.6); transition: opacity 120ms var(--decelerate), transform 160ms var(--decelerate); }
+.ritem > input:checked ~ .ck { background: var(--primary); box-shadow: none; color: var(--on-primary); }
+.ritem > input:checked ~ .ck .icon { opacity: 1; transform: none; }
+.ritem:has(input:focus-visible) { outline: 2px solid var(--primary); outline-offset: -2px; }
+.dialog.request.reviewing .answers .btn.primary { font-variant-numeric: tabular-nums; }
+[data-request] .dialog.request { border-radius: 0; }
+@media (max-width: 503px) {
+  .dialog.request { padding: 8px 16px 16px; }
+  .dialog.request .rhead { gap: 12px; }
+  .dialog.request .rtitles > .h { font-size: 17px; line-height: 24px; }
+  .rfoot { margin: 4px -16px -16px; padding: 8px 8px 8px 16px; }
+  .dialog.request > .rhead { top: -8px; margin-top: -8px; padding-top: 8px; }
+  .rdock { bottom: -16px; margin-bottom: -16px; padding-bottom: 16px; }
+}
+@media (prefers-reduced-motion: reduce) { .ritem > .ck .icon { transition: none; } .ritem > .ck .icon { transform: none; } }
+/* What comes in from the side never opens a scrollbar under the card. */
+.dialog.request, [data-request] .dialog.request { overflow-x: clip; }
+@media (width < 420px) { .dialog.request .rtile, .dialog.request .rtile > svg:first-child { width: 40px; height: 40px; } }

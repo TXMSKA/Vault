@@ -23,6 +23,7 @@ const RULES = [
 const ALLOWED = [
   { rule: "pem-private-key", oid: "57321ee921989a5ffd96b616d8fa3618b150e3a6", path: "packages/service/test/import-fixtures.mjs" },
   { rule: "pem-private-key", oid: "425b3e0ed72e3710282991fbad6d700223ee4695", path: "packages/app/src/renderer/form.ts" },
+  { rule: "pem-private-key", oid: "a03da197a39d3f61a6eece01e83ba5e27a6b5197", path: "packages/app/src/renderer/form.ts" },
 ];
 const allowed = (rule, oid, path) => ALLOWED.some(item => item.rule === rule && item.oid === oid && item.path === path);
 

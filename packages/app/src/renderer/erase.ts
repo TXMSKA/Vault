@@ -24,9 +24,9 @@ export function eraseConfirmation({ t }: Context, from: "locked" | "settings"): 
     if (working) return;
     go(() => {
       flow.erase = undefined; flow.eraseNote = undefined;
-      if (!locked) { session.page = "settings"; session.settingsAnchor = "data"; }
+      if (!locked) { session.page = "settings"; session.settingsAnchor = "data"; session.settingsOpen = true; }
     });
-    if (!locked) queueMicrotask(() => document.querySelector<HTMLElement>("#settings-data .settings-card.danger button")?.focus());
+    if (!locked) queueMicrotask(() => document.querySelector<HTMLElement>("[data-erase]")?.focus());
   };
   const back = iconButton("arrowLeft", t.back, exit, 18);
   const root = locked

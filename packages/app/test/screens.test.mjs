@@ -8,6 +8,7 @@ import { toView } from "../src/main/prompts.ts";
 import { accountSection } from "../src/renderer/account.ts";
 import { eraseConfirmation } from "../src/renderer/erase.ts";
 import { en, es } from "../src/renderer/i18n.ts";
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 import { request } from "../src/renderer/requests.ts";
 import { bridge, view } from "../src/renderer/ui.ts";
 import { counts } from "./units.test.mjs";

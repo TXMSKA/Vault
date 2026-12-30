@@ -1,6 +1,9 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
 import { en, es } from "../src/renderer/i18n.ts";
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
+import { house } from "../src/renderer/house-words.ts";
 import { createExport } from "../dist/main/export.js";
 import { SHAPES, accepts } from "../dist/main/validate.js";
 
@@ -85,7 +88,7 @@ class Element extends EventTarget {
     super(); this.tag = tag; this.attributes = new Map(); this.children = []; this.value = ""; this.disabled = false;
     const classes = new Set();
     this.classList = { add: (...names) => names.forEach(name => classes.add(name)), remove: (...names) => names.forEach(name => classes.delete(name)), contains: name => classes.has(name), toggle: (name, on = !classes.has(name)) => on ? classes.add(name) : classes.delete(name) };
-    this.style = {};
+    this.style = { setProperty(name, value) { this[name] = value; } };
   }
   setAttribute(name, value) { this.attributes.set(name, String(value)); if (name === "class") this.classList.add(...String(value).split(/\s+/)); if (name === "value") this.value = String(value); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
@@ -290,11 +293,10 @@ try {
     clear(); resetSession(); leave(); redraws = 0;
     session.page = "settings"; session.settingsAnchor = "account";
     const settings = settingsScreen({ state: state(), t }); body.replaceChildren(settings); await settle();
-    const data = find(settings, "id", "settings-data"), row = descendants(data).filter(node => node.classList.contains("settings-row"));
-    check.deepEqual(row.map(node => node.children[0].textContent), [t.passwordsTitle, t.exportRow, t.restoreIntoTitle + t.restoreIntoBody, t.eraseVault + t.eraseEntries(0)]);
-    const exportButton = withText(data, t.exportAction); check.ok(exportButton);
-    check.deepEqual(buttons(row[0]).map(node => node.classList.contains("btn")), [true]); check.deepEqual(buttons(row[1]).map(node => node.classList.contains("btn")), [true]);
-    check.equal(buttons(row[0])[0].classList.contains("primary"), false); check.equal(buttons(row[1])[0].classList.contains("primary"), false);
+    const data = find(settings, "id", "settings-data"), row = descendants(data).filter(node => node.classList.contains("v-go")), words = house(state().language);
+    check.deepEqual(row.map(node => node.textContent), [words.importRow + words.importLine, words.exportCopy + words.exportLine, words.restoreCopy + words.restoreLine, words.eraseRow + t.eraseEntries(0)]);
+    // Each way is the whole row, and none of them is the gold button.
+    const exportButton = row[1]; check.deepEqual(row.map(node => node.tag), ["button", "button", "button", "button"]); check.equal(row.some(node => node.classList.contains("primary")), false);
     const savedLine = root => descendants(find(root, "id", "settings-data")).find(node => node.classList.contains("slot") && node.getAttribute("role") === "status");
     check.equal(savedLine(settings), undefined);
     click(exportButton); check.equal(session.page, "export"); check.equal(redraws, 1);
@@ -325,7 +327,7 @@ try {
 } catch (error) {
   console.error(`Vault app export failed at ${stage}.`);
   if (error?.stack) console.error(error.stack.split("\n").find(line => /\s+at .*export\.test\.mjs:\d+:\d+/.test(line)));
-  console.error(String(error?.message ?? error).slice(0, 400));
+  console.error(String(error?.message ?? error).slice(0, 900));
   throw new Error("Export check failed");
 } finally {
   if (priorDocument === undefined) delete globalThis.document; else globalThis.document = priorDocument;

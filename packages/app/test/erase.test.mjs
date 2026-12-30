@@ -3,6 +3,7 @@ import { browserPage } from "../dist/main/sync.js";
 import { createLink, DEFAULTS } from "../dist/main/link.js";
 import { accepts } from "../dist/main/validate.js";
 import { en, es } from "../dist/renderer/i18n.js";
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 import { eraseActions, eraseEnd, eraseKey, eraseRows, eraseSteps, eraseWordMatches } from "../dist/renderer/erase-state.js";
 
 export const counts = { checks: 0 };

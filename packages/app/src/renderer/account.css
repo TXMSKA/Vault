@@ -85,17 +85,6 @@
 .account-notice > span { flex: 1 1 180px; }
 .account-actions { display: flex; gap: 8px; margin-inline-start: auto; }
 .account-actions > .btn { white-space: nowrap; }
-.account-menu-content { display: flex; flex-direction: column; gap: 12px; width: 100%; min-width: 0; }
-.account-menu-top { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.account-avatar { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--surface-3); color: var(--soft); font: 600 18px/24px var(--display); }
-.account-avatar.signed { background: var(--tile); color: var(--on-tile); }
-.account-menu-top .icon { flex: none; color: var(--soft); }
-.account-menu-warning .icon { color: var(--error); }
-.account-menu-top .account-email { color: var(--soft); }
-.account-menu-storage { display: flex; flex-direction: column; gap: 8px; }
-.account-menu-space { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font: 400 12px/16px var(--sans); }
-.account-menu-space > :first-child { color: var(--soft); }
-.account-menu-space > :last-child { color: var(--usage-color, var(--soft)); }
 
 @container (max-width: 460px) {
   .account-brand { display: none; }
@@ -110,3 +99,5 @@
 @media (width < 400px) {
   .account-sync.long-usage { gap: 8px; }
 }
+.account-heading { white-space: normal; }
+@media (width < 641px) { .account-banner > :not(.account-heading, .account-identity, .account-button, :first-child) { display: none; } }

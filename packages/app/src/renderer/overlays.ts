@@ -8,10 +8,10 @@ import { DECELERATE, leave } from "./motion.ts";
 import type { Dictionary } from "./i18n.ts";
 let counter = 0;
 /** A dialog of the board over the whole window: its title, what it says, and buttons at the right. Escape answers `onescape`. */
-export function dialogBox(options: { title: string; /** One line under the title, cut with an ellipsis; the whole text is its tooltip. */ subtitle?: string; glyph?: IconName; danger?: boolean; width?: number; onsubmit?: (event: Event) => void; onescape?: () => void }, body: Child[], actions: Child[]): { root: HTMLElement; dialog: HTMLFormElement } {
+export function dialogBox(options: { title: string; /** One line under the title, cut with an ellipsis; the whole text is its tooltip. */ subtitle?: string; glyph?: IconName; danger?: boolean; width?: number; onsubmit?: (event: Event) => void; onescape?: () => void; /** The words of a close button in the header, which does what Escape does. */ closeLabel?: string }, body: Child[], actions: Child[]): { root: HTMLElement; dialog: HTMLFormElement } {
   const id = `modal-title-${++counter}`;
   const dialog = h("form", { class: "dialog narrow", role: "dialog", "aria-modal": "true", "aria-labelledby": id, novalidate: true, tabindex: "-1", onsubmit: (event: Event) => { event.preventDefault(); options.onsubmit?.(event); } },
-    options.glyph ? div("rhead", div(`rtile${options.danger ? " danger" : ""}`, icon(options.glyph, 20)), div("rtitles", heading(options.title, 18, id), ...options.subtitle ? [h("p", { class: "rwho one", title: options.subtitle }, options.subtitle)] : [])) : heading(options.title, 18, id), ...body, div("actions gap", div("fill"), ...actions));
+    options.glyph ? div("rhead", div(`rtile${options.danger ? " danger" : ""}`, icon(options.glyph, 20)), div("rtitles", heading(options.title, 18, id), ...options.subtitle ? [h("p", { class: "rwho one", title: options.subtitle }, options.subtitle)] : []), ...options.closeLabel && options.onescape ? [iconButton("x", options.closeLabel, options.onescape)] : []) : heading(options.title, 18, id), ...body, div("actions gap", div("fill"), ...actions));
   if (options.width) dialog.style.width = `${options.width}px`;
   const root = div("scrim", dialog);
   root.addEventListener("keydown", event => { if (event.key === "Escape" && options.onescape) { event.preventDefault(); event.stopPropagation(); options.onescape(); } });

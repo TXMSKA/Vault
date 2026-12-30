@@ -1,6 +1,9 @@
 import "../../../test/guard.mjs";
 import assert from "node:assert/strict";
 import { en, es } from "../src/renderer/i18n.ts";
+import { house } from "../src/renderer/house-words.ts";
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+globalThis.ResizeObserver ??= class { observe() {} disconnect() {} };
 import { SHAPES, accepts } from "../src/main/validate.ts";
 
 // Phones in Settings and the window that pairs one, in both languages, over a headless DOM and a stubbed bridge.
@@ -95,38 +98,38 @@ try {
         body.replaceChildren(root); await settle();
         return { root, failures };
       };
+      const words = house(language), name = row => byTag(row, "strong")[0], lineOf = row => allWithClass(row, "v-line")[0]?.textContent;
+      const listed = [];
       stage = `${language} phones row: none`;
       let { root } = await mountRow([]);
       check.equal(root.hidden, false);
-      check.equal(allWithClass(root, "badge").length, 0);
-      check.equal(withClass(root, "strong").textContent, t.phonesTitle);
-      check.ok(descendants(root).some(node => node.tag === "button" && node.textContent === t.phonesPair));
+      check.ok(descendants(root).some(node => node.tag === "button" && node.textContent === words.linkFirst));
       check.equal(descendants(root).some(node => node.classList.contains("phone-row")), false);
 
       stage = `${language} phones row: one`;
       ({ root } = await mountRow([phone(1)]));
       let rows = allWithClass(root, "phone-row");
       check.equal(rows.length, 1);
-      check.equal(withClass(rows[0], "strong").textContent, "Phone 1");
-      const text = allWithClass(rows[0], "line").map(line => line.textContent).join(" · ");
-      check.ok(text.startsWith(t.phonePaired(new Date(phone(1).pairedAt).toLocaleDateString(language, { day: "numeric", month: "short", year: "numeric" }))), text);
-      check.ok(text.includes(language === "en" ? "Seen 1 minute ago" : "Visto hace 1 minuto"), text);
-      const revoke = withClass(rows[0], "revoke");
-      check.equal(revoke.textContent, t.phoneUnpair); check.equal(revoke.getAttribute("aria-label"), t.phoneUnpairFrom("Phone 1"));
-      check.equal(withClass(root, "badge").textContent, "1");
-      check.equal(allWithClass(root, "sigfoot").length, 0);
+      check.equal(name(rows[0]).textContent, "Phone 1");
+      check.ok(rows[0].textContent.includes(words.lastUse(words.inMinutes(1))), rows[0].textContent);
+      check.equal(lineOf(rows[0]), words.unlockOnPhone);
+      const dots = withClass(rows[0], "v-dots");
+      check.equal(dots.getAttribute("aria-label"), words.optionsOf("Phone 1")); check.equal(dots.getAttribute("aria-haspopup"), "menu");
+      for (const leave of cleanups.splice(0)) leave();
+      bridge.remotePhones = async () => ({ ok: true, phones: [phone(1), phone(2)] });
+      phonesSection(context, { failed() {}, listed: count => listed.push(count) }); await settle(); check.deepEqual(listed, [2], "the category says how many are linked");
 
       stage = `${language} phones row: unlocking, by state`;
-      check.ok(text.includes(t.phoneUnlockOff)); check.equal(allWithClass(rows[0], "allow").length, 0);
+      check.equal(allWithClass(rows[0], "allow").length, 0);
       const form = () => descendants(lastModal()).find(node => node.tag === "form"), send = async () => { form().dispatchEvent(new Event("submit", { cancelable: true })); await settle(); await settle(); };
       const unlocks = []; let reply = { ok: true };
       bridge.remotePhoneUnlock = async input => { unlocks.push(input); return reply; };
       ({ root } = await mountRow([phone(1, "Phone 1", "ready"), phone(2, "Phone 2", "on")]));
       rows = allWithClass(root, "phone-row");
-      check.deepEqual(rows.map(row => allWithClass(row, "line")[1].textContent), [t.phoneUnlockReady, t.phoneUnlocks]);
-      const [allow, remove] = rows.map(row => withClass(row, "allow"));
-      check.equal(allow.textContent, t.phoneAllow); check.equal(allow.getAttribute("aria-label"), t.phoneAllowFrom("Phone 1"));
-      check.equal(remove.textContent, t.phoneDisallow); check.equal(remove.getAttribute("aria-label"), t.phoneDisallowFrom("Phone 2"));
+      check.equal(lineOf(rows[0]), words.unlockMissing);
+      const allow = withClass(rows[0], "allow"), remove = find(rows[1], "aria-label", t.phoneDisallowFrom("Phone 2"));
+      check.equal(allow.textContent, t.allow); check.equal(allow.getAttribute("aria-label"), t.phoneAllowFrom("Phone 1"));
+      check.equal(remove.getAttribute("role"), "switch"); check.equal(remove.getAttribute("aria-checked"), "true");
       modals.length = 0; click(remove); await settle();
       check.deepEqual(unlocks.splice(0), [{ id: uuid(2) }]); check.equal(modals.length, 0, "taking it away asks nothing");
       click(allow); await settle();
@@ -145,18 +148,14 @@ try {
       ({ root } = await mountRow([phone(1), phone(2), phone(3)]));
       check.equal(allWithClass(root, "phone-row").length, 3);
       ({ root } = await mountRow(Array.from({ length: PHONES_MAX }, (_, i) => phone(i + 1))));
-      check.equal(allWithClass(root, "phone-row").length, 5); check.equal(allWithClass(root, "sigfoot").length, 0);
-      const pairButton = descendants(root).find(node => node.tag === "button" && node.textContent === t.phonesPair);
+      check.equal(allWithClass(root, "phone-row").length, 5);
+      const pairButton = descendants(root).find(node => node.tag === "button" && node.textContent === words.linkOther);
       check.equal(pairButton.disabled, true); check.ok(root.textContent.includes(t.phonesFull));
-
-      stage = `${language} phones row: all shown, no table and no pages`;
-      ({ root } = await mountRow(Array.from({ length: 5 }, (_, i) => phone(i + 1))));
-      check.equal(allWithClass(root, "sigs").length, 0); check.equal(allWithClass(root, "sigtop").length, 0); check.equal(withClass(root, "badge").textContent, "5");
 
       stage = `${language} phones row: a long name stays one line with its full text`;
       const long = "Alex's very long phone name ".repeat(8).trim();
       ({ root } = await mountRow([phone(1, long)]));
-      const strong = withClass(allWithClass(root, "phone-row")[0], "strong");
+      const strong = name(allWithClass(root, "phone-row")[0]);
       check.equal(strong.textContent, long); check.equal(strong.getAttribute("title"), long);
 
       stage = `${language} phones row: the service cannot be asked`;
@@ -170,11 +169,13 @@ try {
 
       stage = `${language} unpair asks first`;
       let list = [phone(1), phone(2)]; const removed = [];
+      // Unpair sits behind the phone's "..." button.
+      const unpairOf = async who => { click(find(root, "aria-label", words.optionsOf(who))); await settle(); click(allWithClass(body, "menu-item").find(node => node.textContent === t.phoneUnpair)); await settle(); };
       for (const leave of cleanups.splice(0)) leave();
       bridge.remotePhones = async () => ({ ok: true, phones: list });
       bridge.remotePhoneRemove = async input => { removed.push(input.id); return removed.length === 1 ? { ok: true } : { ok: false, code: "unavailable" }; };
       const failures = []; root = phonesSection(context, { failed: code => failures.push(code) }); body.replaceChildren(root); await settle();
-      click(find(root, "aria-label", t.phoneUnpairFrom("Phone 1"))); await settle();
+      await unpairOf("Phone 1");
       let dialog = lastModal();
       check.equal(removed.length, 0);
       check.equal(withClass(dialog, "h").textContent, t.phoneUnpairTitle); check.ok(dialog.textContent.includes(t.phoneUnpairBody("Phone 1")));
@@ -184,12 +185,12 @@ try {
       check.ok(["btn", "danger", "solid", "action"].every(name => unpairYes.classList.contains(name)));
       const no = byTag(dialog, "button").find(node => node.textContent === t.cancel); click(no); await settle();
       check.equal(removed.length, 0); check.equal(lastModal(), undefined);
-      click(find(root, "aria-label", t.phoneUnpairFrom("Phone 1"))); await settle();
+      await unpairOf("Phone 1");
       list = [phone(2)];
       descendants(lastModal()).find(node => node.tag === "form").dispatchEvent(new Event("submit", { cancelable: true })); await settle(); await settle();
       check.deepEqual(removed, [uuid(1)]);
       check.equal(allWithClass(root, "phone-row").length, 1);
-      click(find(root, "aria-label", t.phoneUnpairFrom("Phone 2"))); await settle();
+      await unpairOf("Phone 2");
       descendants(lastModal()).find(node => node.tag === "form").dispatchEvent(new Event("submit", { cancelable: true })); await settle(); await settle();
       check.deepEqual(failures, ["unavailable"]);
 
@@ -219,12 +220,12 @@ try {
       let events = { done: 0 }, handle = openPairing(context, { interval: 5, done: () => events.done++ });
       await until(says("ABCD-EFGH-JKMN"));
       dialog = lastModal();
-      check.equal(withClass(dialog, "h").textContent, t.pairTitle); check.equal(withClass(dialog, "rwho").textContent, t.pairSubtitle);
+      check.equal(withClass(dialog, "h").textContent, words.pairHeading); check.ok(withClass(dialog, "rwho").textContent.startsWith(words.pairExpiresIn("")), withClass(dialog, "rwho").textContent);
       check.ok(withClass(dialog, "rtile"));
       const svg = descendants(dialog).find(node => node.tag === "svg" && node.getAttribute("role") === "img"); check.ok(svg);
-      check.equal(svg.getAttribute("width"), "200"); check.equal(svg.getAttribute("role"), "img"); check.equal(svg.getAttribute("aria-label"), t.pairQr);
+      check.equal(svg.getAttribute("width"), "192"); check.equal(svg.getAttribute("role"), "img"); check.equal(svg.getAttribute("aria-label"), t.pairQr);
       check.equal(withClass(dialog, "code").textContent, "ABCD-EFGH-JKMN");
-      check.ok(dialog.textContent.includes(t.pairOn("Alex's computer"))); check.match(dialog.textContent, language === "en" ? /Valid until / : /Válido hasta /);
+      check.ok(dialog.textContent.includes(t.pairOn("Alex's computer")));
       check.ok(dialog.textContent.includes(t.pairWaiting)); check.ok(withClass(dialog, "spin"));
       check.deepEqual(byTag(withClass(dialog, "actions"), "button").map(node => node.textContent), [t.cancel]);
       click(byTag(dialog, "button").find(node => node.textContent === t.pairCodeCopy)); await settle();
@@ -238,7 +239,7 @@ try {
       calls = stub([{ ok: true, state: "pending" }, { ok: true, state: "paired", phone: "Alex's iPhone" }]); events = { done: 0 };
       openPairing(context, { interval: 5, done: () => events.done++ }); await until(says(t.pairDone("Alex's iPhone")));
       dialog = lastModal();
-      check.ok(dialog.textContent.includes(t.pairDone("Alex's iPhone"))); check.equal(events.done, 1); check.equal(withClass(dialog, "rwho").textContent, t.pairSubtitlePaired);
+      check.ok(dialog.textContent.includes(t.pairDone("Alex's iPhone"))); check.equal(events.done, 1); check.equal(withClass(dialog, "rwho").textContent, words.pairedSubtitle);
       check.equal(descendants(dialog).some(node => node.tag === "svg" && node.getAttribute("role") === "img"), false);
       check.deepEqual(byTag(withClass(dialog, "actions"), "button").map(node => node.textContent), [t.close]);
       click(byTag(withClass(dialog, "actions"), "button")[0]); await settle();
@@ -278,7 +279,7 @@ try {
       click(retry); await until(says("ABCD-EFGH-JKMN"));
       // The Retry button that had the keyboard is gone: the window holds the focus, so Escape and Tab still reach it.
       check.equal(document.activeElement?.tag, "form");
-      check.equal(calls.start, 2); check.equal(withClass(lastModal(), "code").textContent, "ABCD-EFGH-JKMN"); check.equal(withClass(lastModal(), "rwho").textContent, t.pairSubtitle);
+      check.equal(calls.start, 2); check.equal(withClass(lastModal(), "code").textContent, "ABCD-EFGH-JKMN"); check.ok(withClass(lastModal(), "rwho").textContent.startsWith(words.pairExpiresIn("")));
       click(byTag(withClass(lastModal(), "actions"), "button")[0]); await settle();
       check.deepEqual(calls.cancel, [uuid(72)]);
 
@@ -310,7 +311,7 @@ try {
         else bridge.remotePairWait = break_.endsWith("throws") ? gone : refused;
         // The window says it; its caller is told nothing to repeat behind it.
         const section = phonesSection(context, { failed: code => check.fail(`the page was told ${code}`) }); body.replaceChildren(section); await settle();
-        click(descendants(section).find(node => node.tag === "button" && node.textContent === t.phonesPair)); await until(says(offline));
+        click(descendants(section).find(node => node.tag === "button" && [words.linkFirst, words.linkOther].includes(node.textContent))); await until(says(offline));
         dialog = lastModal(); check.ok(dialog.textContent.includes(offline), break_); check.equal(dialog.textContent.includes(t.unavailable), false);
         check.deepEqual(byTag(withClass(dialog, "actions"), "button").map(node => node.textContent), [t.close, t.pairNew]);
         click(byTag(withClass(dialog, "actions"), "button")[0]); await settle();

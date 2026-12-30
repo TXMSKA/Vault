@@ -16,7 +16,9 @@ const clip = (value: string, max: number) => value.length > max ? value.slice(0,
 export const PICK_MAX = 5000;
 export function toView(prompt: Prompt, run?: Pick<RunSummary, "short" | "problem">, options?: readonly PickOption[]): PromptView {
   const app = { id: clip(prompt.app.id, 40), name: clip(prompt.app.name, 120) }, expiresAt = prompt.expiresAt;
-  if (prompt.kind === "unlock") return { id: prompt.id, kind: "unlock", app, reason: prompt.summary.reason === null ? null : clip(prompt.summary.reason, 120), expiresAt };
+  // A key read that waits as an unlock names what it wants next, when the service says it.
+  const wants = prompt.kind === "unlock" ? (prompt.summary as { wants?: { name?: unknown } }).wants?.name : undefined;
+  if (prompt.kind === "unlock") return { id: prompt.id, kind: "unlock", app, reason: prompt.summary.reason === null ? null : clip(prompt.summary.reason, 120), ...typeof wants === "string" ? { wants: clip(wants, 120) } : {}, expiresAt };
   if (prompt.kind === "permission") return { id: prompt.id, kind: "permission", app, permission: "import", expiresAt };
   if (prompt.kind === "key" || prompt.kind === "ssh") return { id: prompt.id, kind: prompt.kind, app, entry: prompt.summary.entry, label: clip(prompt.summary.label, 500), expiresAt };
   if (prompt.kind === "signcreate") return { id: prompt.id, kind: "signcreate", app, name: clip(prompt.summary.name, 80), expiresAt };

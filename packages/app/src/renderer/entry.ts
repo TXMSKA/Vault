@@ -1,9 +1,12 @@
 import type { EntryView, FieldView, SshHost } from "../shared/api.js";
 import { copyTarget } from "./copy-target.ts";
+import { copyButton } from "./copied.ts";
+import { house } from "./house-words.ts";
+import { openCodeQr } from "./qr-dialog.ts";
 import { div, h } from "./dom.ts";
 import { icon } from "./icons.ts";
 import type { IconName } from "./icons.ts";
-import { fieldTitle, isSite, knownFields, ordered } from "./kinds.ts";
+import { fieldTitle, hasSite, isSite, knownFields, ordered } from "./kinds.ts";
 import { button, field, iconButton, reason } from "./parts.ts";
 import { protectSelectionCopy } from "./selection-copy.ts";
 import { codeGroups, dayOf, visible } from "./text.ts";
@@ -34,16 +37,20 @@ type Row = { label: string; part?: string; secret: boolean; text?: string; mono?
  */
 export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryHooks): EntryPane {
   let disposed = false, timer: number | undefined;
+  const words = house(state.language);
   const copy = async (label: string, part: string, own?: boolean) => {
     const result = await bridge.entryCopy({ id: entry.id, part });
     if (result.ok) hooks.toast(t.copied(label, own)); else hooks.failed(result.code);
   };
-  const copyHint = () => h("span", { class: "hint-copy", "aria-hidden": "true" }, t.copyHint);
+  // A button's copy says it in the button itself; only a failure takes a notice.
+  const copyWith = async (work: () => Promise<{ ok: true } | { ok: false; code: string }>) => { const result = await work(); if (!result.ok) hooks.failed(result.code); return result.ok; };
+  let closeQr: (() => void) | undefined;
   // One value is shown at a time: showing another hides the one before.
   let hideShown: (() => void) | undefined;
   const rowFor = (spec: Row): HTMLElement => {
     let shown: string | undefined;
     const value = h("div", { class: "value" }), actions: HTMLElement[] = [];
+    let copyLast: HTMLElement | undefined;
     const paint = () => {
       value.textContent = shown !== undefined ? spec.shape?.(shown) ?? shown : spec.secret ? DOTS : spec.shape?.(spec.text ?? "") ?? spec.text ?? "";
       value.className = `value${spec.mono || spec.secret ? " mono" : ""}`;
@@ -51,6 +58,10 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
       // A web address is drawn on one line and cut, so its title holds the whole address.
       if (spec.site && !spec.secret) value.title = spec.text ?? "";
     };
+    if (spec.part) {
+      const part = spec.part;
+      copyLast = copyButton({ key: `${entry.id}|${part}`, label: t.copyField(spec.label, spec.own), className: "ib", words, run: () => copyWith(() => bridge.entryCopy({ id: entry.id, part })) });
+    }
     if (spec.secret && spec.part) {
       const set = (next: string | undefined) => {
         shown = next; const on = shown !== undefined;
@@ -66,13 +77,15 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
       eye.setAttribute("aria-pressed", "false"); actions.push(eye);
     }
     if (spec.site) actions.push(iconButton("externalLink", t.openWebsite, async () => { const result = await bridge.entryOpenSite({ id: entry.id }); if (!result.ok) hooks.failed(result.code); }));
+    // Copy is the last of a row's buttons, at its edge.
+    if (copyLast) actions.push(copyLast);
     paint();
+    if (!spec.secret && !spec.site && spec.text) value.title = value.textContent ?? "";
     // A value under 8 characters carries a warning after its name; the window only knows that it is short, never the value.
     const flag = spec.short ? h("span", { class: "short-mark", role: "img", "aria-label": t.shortMark, title: t.shortMark }, icon("triangleAlert", 12)) : null;
-    // A row's buttons sit in segments at its right edge, shown while the pointer is on the row or the keyboard focus is in it (and while a value is shown, so Hide stays in reach);
-    // "Copy" before them says what a press on the row does.
+    // A row's buttons stay at its right edge, always in sight.
     for (const action of actions) action.classList.add("seg");
-    const row = div(`frow${spec.site ? " site" : ""}`, div("fcopy", h("span", { class: `label${flag ? " flagged" : ""}` }, spec.label, flag), value), spec.part ? copyHint() : null, ...actions);
+    const row = div(`frow${spec.site ? " site" : ""}`, div("fcopy", h("span", { class: `label${flag ? " flagged" : ""}` }, spec.label, flag), value), ...actions);
     if (spec.part) { const part = spec.part; copyTarget(row, t.copyField(spec.label, spec.own), () => copy(spec.label, part, spec.own)); }
     return row;
   };
@@ -105,17 +118,22 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
     const result = await bridge.entryDownload({ id: entry.id, file: file.id }); if (disposed) return;
     if (result.ok) hooks.toast(t.fileSaved); else if (result.code !== "cancelled") hooks.failed(result.code);
   })));
-  if (entry.note.filled) rows.push(rowFor({ label: entry.kind === "note" ? t.fieldLabel("text") : t.noteLabel, part: "note", secret: true }));
+  // A note stands in a card of its own, under the fields.
+  const note = entry.note.filled ? rowFor({ label: entry.kind === "note" ? t.fieldLabel("text") : t.noteLabel, part: "note", secret: true }) : null;
   function codeRow(): HTMLElement {
     let code: string | undefined, expires = 0, retryAt = 0, bad = false, fetching = false;
     const hidden = `${"•".repeat(3)} ${"•".repeat(3)}`;
     const value = h("div", { class: "value mono accent" }, hidden), seconds = h("span", { class: "seconds" }, "");
+    const SVG = "http://www.w3.org/2000/svg", ring = document.createElementNS(SVG, "svg");
+    ring.setAttribute("viewBox", "0 0 36 36"); ring.setAttribute("aria-hidden", "true"); const circle = (className: string) => { const node = document.createElementNS(SVG, "circle"); for (const [name, value] of Object.entries({ class: className, cx: "18", cy: "18", r: "16", pathLength: "30" })) node.setAttribute(name, value); ring.append(node); return node; };
+    circle("track"); const arc = circle("arc");
+    const left = (secondsLeft: number) => { arc.setAttribute("stroke-dasharray", `${Math.max(0, secondsLeft)} 30`); };
     seconds.setAttribute("aria-label", t.secondsAria);
     const paint = () => {
-      if (bad) { value.className = "value"; value.textContent = t.codeInvalid; seconds.textContent = ""; return; }
+      if (bad) { value.className = "value"; value.textContent = t.codeInvalid; seconds.textContent = ""; left(0); return; }
       value.className = "value mono accent";
-      if (code) { value.textContent = codeGroups(code); seconds.textContent = t.secondsLeft(Math.max(0, Math.ceil((expires - Date.now()) / 1000))); }
-      else { value.textContent = hidden; seconds.textContent = ""; }
+      if (code) { const rest = Math.max(0, Math.ceil((expires - Date.now()) / 1000)); value.textContent = codeGroups(code); seconds.textContent = t.secondsLeft(rest); left(rest); }
+      else { value.textContent = hidden; seconds.textContent = ""; left(0); }
     };
     const fetchCode = async () => {
       fetching = true; const result = await bridge.entryCode({ id: entry.id }); fetching = false;
@@ -133,7 +151,10 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
     }, 1000);
     value.setAttribute("data-protected", "");
     const label = t.oneTimeCode;
-    return copyTarget(div("frow", div("fcopy", h("span", { class: "label" }, label), value), seconds, copyHint()), t.copyField(label), async () => {
+    const qr = iconButton("qrCode", words.codeQr, () => { closeQr?.(); void openCodeQr({ t, state }, entry, qr, hooks.failed, () => disposed).then(close => { closeQr = close; }); });
+    const copyIt = copyButton({ key: `${entry.id}|row|code`, label: t.copyField(label), className: "ib", words, run: () => copyWith(() => bridge.entryCopyCode({ id: entry.id })) });
+    qr.classList.add("seg"); copyIt.classList.add("seg");
+    return copyTarget(div("frow code-row", div("fcopy", h("span", { class: "label" }, label), value), h("span", { class: "v-ring" }, ring, seconds), qr, copyIt), t.copyField(label), async () => {
       const result = await bridge.entryCopyCode({ id: entry.id });
       if (result.ok) hooks.toast(t.copied(label)); else hooks.failed(result.code);
     });
@@ -165,7 +186,9 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
     } else bar = div("sigtop", h("span", { class: "ttl" }, title(tab), count(tab)));
     if (tab === "hosts" && addHost) bar.append(addHost);
     const rows = showing.map(row => div("sigrow", div("appicon", icon(row.glyph, 18)), div("sigtext", h("strong", { class: "strong", title: row.name }, row.name), h("span", { class: "line", title: row.line }, row.line)),
-      h("button", { class: "revoke", type: "button", "aria-label": t.revokeFrom(row.name), onclick: row.revoke }, t.revoke)));
+      h("button", { class: "revoke", type: "button", "aria-label": tab === "hosts" ? words.removeHostFrom(row.name) : t.revokeFrom(row.name), onclick: row.revoke }, tab === "hosts" ? words.removeHost : t.revoke)));
+    // The servers alone stand as a card under their heading; the button that adds one is among the entry's actions.
+    access.classList.toggle("v-hosts", !both && tab === "hosts");
     access.setAttribute("aria-label", title(tab));
     access.replaceChildren(bar, ...rows, ...tab === "apps" ? [div("sigfoot note", icon("info", 16), h("span", {}, t.keyInfo))] : []);
   }
@@ -182,7 +205,7 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
   if (entry.apps.length) void paintApps();
   // An SSH key reaches a server through the agent. While another program is the standard SSH agent, a yellow banner says the key is used on no server yet, and Add
   // offers the servers of the SSH config and a new one; Vault then points that server at its own agent. Once used, the servers are listed, each with Remove.
-  let busy = state.sshBusy, own = state.sshOwn, hosts: SshHost[] = [];
+  let busy = state.sshBusy, own = state.sshOwn, hosts: SshHost[] = [], useServer: HTMLButtonElement | undefined;
   const agent = entry.kind === "ssh" ? div("sshagent") : null;
   const add = (anchor: HTMLElement) => {
     const free = hosts.filter(host => !host.here);
@@ -228,6 +251,7 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
     hosts = result?.ok ? result.hosts : [];
     const used = hosts.filter(host => host.here);
     hostRows = []; addHost = null;
+    if (useServer) useServer.hidden = !(busy && own);
     if (!busy) { agent.replaceChildren(); agent.hidden = true; paintAccess(); return; }
     agent.hidden = false;
     if (!own) { paintAccess(); agent.replaceChildren(div("alert warn", icon("triangleAlert", 18), h("span", { class: "grow", role: "alert" }, t.sshBusy))); return; }
@@ -277,10 +301,27 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
     }
     paint(); return root;
   }
+  // What is done most with the entry, above its fields: the main copy first, in gold.
+  const filled = (id: string) => entry.fields.some(field => field.id === id && field.filled);
+  const acts: HTMLElement[] = [];
+  const act = (id: string, label: string, glyph: IconName) => { if (filled(id)) acts.push(copyButton({ key: `${entry.id}|f:${id}`, label, glyph, text: true, className: acts.length ? "btn sec" : "btn primary", words, run: () => copyWith(() => bridge.entryCopy({ id: entry.id, part: `f:${id}` })) })); };
+  const plainAct = (label: string, glyph: IconName, run: (button: HTMLButtonElement) => void) => {
+    const control: HTMLButtonElement = button(label, { glyph, label, onclick: () => run(control) }); control.title = label; control.classList.add("sec"); return control;
+  };
+  if (entry.kind === "key") {
+    act(entry.main, words.copyKey, "copy");
+    act("username", words.copyUser, "userRound");
+    if (hasSite(entry)) acts.push(plainAct(words.openSite, "externalLink", () => { void bridge.entryOpenSite({ id: entry.id }).then(result => { if (!result.ok) hooks.failed(result.code); }); }));
+  } else if (entry.kind === "card") { act("number", words.copyNumber, "creditCard"); act("securityCode", words.copySecurityCode, "lock"); }
+  else if (entry.kind === "ssh") act("publicKey", words.copyPublic, "copy");
+  const actions = div("v-acts", ...acts);
+  if (entry.kind === "ssh") { useServer = plainAct(words.useServer, "server", control => add(control)); useServer.hidden = !(busy && own); actions.append(useServer); }
   const root = div("entry",
-    div("head", tile(entry, 48), div("titles", h("h1", { class: "h h20 selectable" }, entry.title), h("span", { class: "kind" }, t.kindName(entry.kind))), div("headtools", pin, edit)),
+    div("head", tile(entry, 48), div("titles", h("h1", { class: "h h20 selectable", title: entry.title }, entry.title), h("span", { class: "kind" }, t.kindName(entry.kind))), div("headtools", pin, edit)),
+    actions.childElementCount ? actions : null,
     rows.length ? div("group", ...rows) : null,
+    note ? div("group", note) : null,
     agent, access, signatures);
   const unprotect = protectSelectionCopy(document, root, async text => { const result = await bridge.entryCopySelection({ text }); if (disposed) return; if (result.ok) hooks.toast(t.copiedSelection); else hooks.failed(result.code); });
-  return { root, sshStatus, dispose() { unprotect(); disposed = true; if (timer !== undefined) clearInterval(timer); timer = undefined; } };
+  return { root, sshStatus, dispose() { unprotect(); disposed = true; closeQr?.(); if (timer !== undefined) clearInterval(timer); timer = undefined; } };
 }

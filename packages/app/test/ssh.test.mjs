@@ -32,7 +32,7 @@ let sent, saved, copied, pending, board = "";
 const entries = createEntries({ service: () => service, clipboard: { async copy(text) { copied = text; } } });
 const named = (root, name) => root.all().find(node => node.attrs.name === name);
 const has = (root, label) => root.all().some(node => node.children.includes(label));
-const context = t => ({ t, state: { waiting: 1, hello: t === es, sshBusy: true, sshOwn: null } });
+const context = t => ({ t, state: { language: t === es ? "es" : "en", waiting: 1, hello: t === es, sshBusy: true, sshOwn: null } });
 Object.assign(bridge, {
   entrySave: payload => { check(accepts("entrySave", payload)); sent = payload; return entries.save(payload.entry, payload.expected); },
   entryDiscard: async () => entries.discard(),
@@ -146,7 +146,7 @@ try {
       check(!agent.querySelector(".alert") && has(pane.root, t.sshHosts) && has(pane.root, "server") && has(pane.root, "ana@10.0.0.2"));
       // Revoke sits on the server's row of the shared table, named for the server.
       const access = pane.root.querySelector(".access"); check(!access.hidden && has(access, t.sshHosts) && !access.querySelector(".tab"));
-      await access.querySelectorAll("button").find(button => button.getAttribute("aria-label") === t.revokeFrom("server")).fire("click"); await drawn_(() => access.hidden); check(access.hidden);
+      await access.querySelectorAll("button").find(button => button.getAttribute("aria-label") === (t === es ? "Quitar server" : "Remove server")).fire("click"); await drawn_(() => access.hidden); check(access.hidden);
       // With an app that may read it as well, the servers and the apps share the table as two tabs: Add on the servers' tab, the note and the app on the apps'.
       let revoked; Object.assign(bridge, { keyUsage: async () => ({ ok: true, usage: [] }), keyRevoke: async o => { revoked = o; return { ok: true }; } });
       const both = entryPane(context(t), { ...opened, apps: ["lyra"] }, { toast() {}, changed() {} });
@@ -165,7 +165,7 @@ try {
       const hidden = rows[0].querySelector(".value"), eye = rows[0].querySelector("button");
       check(/^•+$/.test(hidden.textContent)); await eye.fire("click"); check(hidden.textContent === secret);
       await eye.fire("click"); check(/^•+$/.test(hidden.textContent));
-      check(rows[1].classList.contains("public-key") && !rows[1].querySelector("button"));
+      check(rows[1].classList.contains("public-key") && rows[1].querySelectorAll("button").length === 1);
       for (const [row, expected] of [[rows[0], secret], [rows[1], value(first, "publicKey")]]) {
         copied = undefined; await row.fire("keydown", { key: "Enter" }); await pending; check(copied === expected);
       }
@@ -218,7 +218,11 @@ for (const mode of ["password", "hello", "deny", "close"]) {
     const shown = link.snapshot().prompt;
     check(shown?.kind === "ssh");
     dialog = request(context(t), shown);
-    check(has(dialog.root, t === en ? "Use SSH key" : "Usar clave SSH") && has(dialog.root, "OpenSSH · Server"));
+    // Show the whole card above the buttons, as required before either proof can be sent.
+    Object.defineProperty(dialog.root.querySelector("form"), "isConnected", { value: true });
+    dialog.root.querySelector(".rdock").getBoundingClientRect = () => ({ top: 100, height: 40 });
+    await Promise.resolve();
+    check(has(dialog.root, t === en ? "Use SSH key" : "Usar clave SSH") && has(dialog.root, "OpenSSH") && has(dialog.root, "Server") && has(dialog.root, t.sshKey));
     check(has(dialog.root, t.allow) && has(dialog.root, t.deny));
     if (mode === "deny") await dialog.root.querySelector(".answers").querySelector("button").fire("click");
     if (mode === "password" || mode === "hello") {

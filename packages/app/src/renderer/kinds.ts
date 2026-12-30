@@ -5,7 +5,7 @@ import type { IconName } from "./icons.ts";
 export const FAMILIES: readonly Family[] = ["key", "card", "note", "env", "ssh", "signing"];
 export const KIND_GLYPH: Record<Family, IconName> = { key: "key", card: "creditCard", note: "stickyNote", env: "squareTerminal", ssh: "server", signing: "signature" };
 /** The tint of each family's tile, as the add menu draws it. */
-export const KIND_TINT: Record<Family, string> = { key: "blue", card: "green", note: "amber", env: "orange", ssh: "blue", signing: "violet" };
+export const KIND_TINT: Record<Family, string> = { key: "blue", card: "green", note: "teal", env: "orange", ssh: "violet", signing: "rose" };
 /** The order of the add menu. A signing key is only made when a program asks for one and the person allows it. */
 export const ADD_ORDER: readonly Family[] = FAMILIES.filter(family => family !== "signing");
 /** The family of a stored kind, for the rows of an import, which keep the service's kinds. */

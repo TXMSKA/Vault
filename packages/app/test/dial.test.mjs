@@ -42,15 +42,15 @@ try {
 
   Element.prototype.animate = animated;
 
-  stage = "marks for each length, turns and clearing";
+  stage = "marks for each length, no turns, and clearing";
   { const { dial, rings } = mount();
     for (const [length, marks] of [[1, 5], [2, 10], [23, 115], [24, 120], [25, 120], [128, 120], [4, 20]]) {
       const before = rings.map(angle); dial.typed(length); check.equal(lit(rings[2]), marks, `${length}`); check.deepEqual([lit(rings[0]), lit(rings[1])], [0, 0]);
-      for (const [index, ring] of rings.entries()) { const turned = Math.abs(angle(ring) - before[index]); check.ok(turned >= 11.999 && turned <= 40.001, `${turned}`); }
+      check.deepEqual(rings.map(angle), before, "typing turns nothing");
     }
     const still = rings.map(angle); dial.typed(4); check.deepEqual(rings.map(angle), still, "the same length turns nothing");
     dial.typed(0); check.equal(lit(rings[2]), 0); check.deepEqual(rings.map(angle), still);
-    check.equal(plays.length, 0, "typing is a transition, so the newest takes the place of the one before"); }
+    check.equal(plays.length, 0, "typing animates no ring"); }
 
   stage = "the module is given a number and keeps no value";
   { const { dial } = mount(); check.deepEqual(Object.keys(dial).sort(), ["nodes", "open", "refused", "typed"]); check.equal(dial.typed.length, 1); }

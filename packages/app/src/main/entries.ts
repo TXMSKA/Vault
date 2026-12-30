@@ -8,13 +8,18 @@ import { detailOf, present, stored } from "./families.ts";
 import type { Clipboard } from "./clipboard.ts";
 import { codeOf } from "./link.ts";
 import { isShortValue } from "./short-notice.ts";
-import { parseKey, totp } from "./totp.ts";
+import { codeUri, parseKey, totp } from "./totp.ts";
 /** How long a deleted entry can be put back. The window's toast stays up for less than this. */
 export const UNDO_MS = 15000;
 /** The value of a field that is not secret; a secret field, or none, is nothing. */
 const plain = (entry: Entry, id: string) => { const field = entry.fields.find(item => item.id === id); return field && !field.secret ? field.value : ""; };
 /** A row of the list: titles, usernames, websites and the other fields that are not secret, and nothing the entry keeps hidden. */
-export const summarize = (entry: Entry, version: number): EntrySummary => present(entry, version).summary;
+export const summarize = (entry: Entry, version: number): EntrySummary => {
+  const { summary, view } = present(entry, version);
+  // The field a copy from the list gives: the password or key, the card's number or the public key; none for a note, an environment or a signing key.
+  const main = view.kind === "key" ? view.main : view.kind === "card" ? "number" : view.kind === "ssh" ? "publicKey" : undefined;
+  return main && view.fields.some(field => field.id === main && field.filled) ? { ...summary, copy: main } : summary;
+};
 /** An open entry as the window gets it: a secret field says whether it holds a value, and the value stays here; the note and the one-time code key are always hidden. */
 export const viewOf = (entry: Entry, version: number): EntryView => present(entry, version).view;
 /** What is saved: the window's entry laid over the one the service holds; see `stored`. */
@@ -77,6 +82,12 @@ export function createEntries(options: EntriesOptions) {
       const entry = (await service.entries.get(id, { quiet: true })).entry; if (!entry.totp) throw { code: "not_found" };
       const key = parseKey(entry.totp); if (!key) throw { code: "invalid_code_key" };
       try { return totp(key, now()); } finally { key.fill(0); }
+    }),
+    codeUri: (id: string) => run(async service => {
+      const opened = vaultGeneration, entry = (await service.entries.get(id)).entry; if (!entry.totp) throw { code: "not_found" };
+      requireCurrent(opened);
+      const uri = codeUri(entry.totp, entry.title, plain(entry, "username")); if (!uri) throw { code: "invalid_code_key" };
+      return { uri };
     }),
     copyCode: (id: string) => run(async service => {
       const opened = vaultGeneration;
