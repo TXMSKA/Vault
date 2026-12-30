@@ -66,7 +66,7 @@ try {
   stage = "CLI metadata only";
   const start = calls.length; assert.equal(await command(["keys"]), 0); assert.deepEqual(lines, ["Work\\u000aLabel | lyra, local-app", "Default | -", "Stopped | -", "Mail | lyra, hivem1nd"]); assert.equal(synthetic.some(secret => lines.join("\n").includes(secret)), false); assert.equal(calls.slice(start).some(call => call.path.startsWith("/v1/keys/read") || call.path === "/v1/keys"), false); checks += 4;
   entries = []; assert.equal(await command(["keys"]), 0); assert.deepEqual(lines, ["No API keys."]); checks += 2;
-  process.env.LC_ALL = "es"; assert.equal(await command(["keys"]), 0); assert.deepEqual(lines, ["No hay claves de API."]); assert.equal(await command(["help"]), 0); assert.equal(lines[0].includes("vault keys: listar los nombres y las apps autorizadas"), true); checks += 4;
+  process.env.LC_ALL = "es"; assert.equal(await command(["keys"]), 0); assert.deepEqual(lines, ["No hay claves de API."]); assert.equal(await command(["help", "--all"]), 0); assert.equal(lines[0].includes("vault keys: listar los nombres y las apps autorizadas"), true); checks += 4;
   locked = true; assert.equal(await command(["keys"]), 1); assert.equal(lines.length, 1); assert.equal(lines[0].includes("vault unlock"), true); assert.deepEqual(opened, []); checks += 4;
   // Where a person can be asked, the keys ask for the unlock like the other commands: the master password in a terminal, the window when the app is installed.
   stage = "CLI keys on a locked vault"; process.env.LC_ALL = "en"; entries = [keyEntry("Work", "lyra")];

@@ -58,13 +58,21 @@ export class Apps {
   }
   /** Every write of apps.json runs here, one at a time, and reads the rows when it starts, so two writes never replace each other's change. */
   private exclusive<T>(run: () => Promise<T>): Promise<T> { const next = this.writing.catch(() => undefined).then(run); this.writing = next; return next; }
-  list() { return this.rows.map(row => ({ ...row.app, kinds: [...row.app.kinds], permissions: [...row.app.permissions] })); }
+  // A permission lent by "everything" must disappear even if the process dies before it can write again.
+  private loans = new Map<string, Set<Permission>>();
+  lending?: () => boolean;
+  endLoans() { this.loans.clear(); }
+  private view(app: AppView) {
+    const extra = this.loans.get(app.id);
+    return extra && this.lending?.() ? { ...app, permissions: [...new Set([...app.permissions, ...extra])] } : app;
+  }
+  list() { return this.rows.map(row => ({ ...row.app, kinds: [...row.app.kinds], permissions: [...this.view(row.app).permissions] })); }
   erasePermissions() { return this.exclusive(async () => {
     const rows = this.rows.map(row => ({ ...row, app: { ...row.app, permissions: [], status: trusted.has(row.app.id) ? row.app.status : "revoked" as const } }));
     await atomicJson(this.filename, rows); this.rows = rows;
     return rows.filter(row => !trusted.has(row.app.id)).map(row => row.app.id);
   }); }
-  byToken(token: string) { return this.rows.find(row => matches(token, row.tokenHash))?.app; }
+  byToken(token: string) { const app = this.rows.find(row => matches(token, row.tokenHash))?.app; return app && this.view(app); }
   async register(value: unknown) { return this.exclusive(async () => {
     const app = identity(value), previous = this.rows.find(row => row.app.id === app.id);
     if (previous && previous.app.kind !== app.kind) throw new ServiceError("invalid");
@@ -79,19 +87,25 @@ export class Apps {
     const row = this.rows.find(row => row.app.id === id); if (!row) throw new ServiceError("not_found", 404);
     if (status === "granted" && blocked(row.app)) throw new ServiceError("forbidden", 403);
     const app = { ...row.app, status, permissions: status === "revoked" ? [] : row.app.permissions }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
-    await atomicJson(this.filename, rows); this.rows = rows; return app;
+    await atomicJson(this.filename, rows); this.rows = rows; if (status === "revoked") this.loans.delete(id); return app;
   }); }
   // Recorded only after the person's proof; provider key permissions belong only to the key readers.
-  async grant(id: string, permission: Permission) { return this.exclusive(async () => {
+  async grant(id: string, permission: Permission, temporary?: () => boolean) { return this.exclusive(async () => {
     const row = this.rows.find(row => row.app.id === id); if (!row) throw new ServiceError("not_found", 404);
     if (blocked(row.app) || isAgent(row.app) || row.app.status !== "granted" || !permissionAllowed(row.app, permission)) throw new ServiceError("forbidden", 403);
     if (row.app.permissions.includes(permission)) return row.app;
-    if (row.app.permissions.length >= 4096) throw new ServiceError("limited", 429);
+    if (temporary && !temporary()) throw new ServiceError("locked", 423);
+    if (this.view(row.app).permissions.length >= 4096) throw new ServiceError("limited", 429);
+    if (temporary) {
+      const loans = this.loans.get(id) ?? new Set<Permission>(); this.loans.set(id, loans.add(permission));
+      return this.view(row.app);
+    }
     const app = { ...row.app, permissions: [...row.app.permissions, permission] }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
     await atomicJson(this.filename, rows); this.rows = rows; return app;
   }); }
   async revoke(id: string, permission: Permission) { return this.exclusive(async () => {
     const row = this.rows.find(row => row.app.id === id);
+    this.loans.get(id)?.delete(permission);
     if (!row?.app.permissions.includes(permission)) return row?.app;
     const app = { ...row.app, permissions: row.app.permissions.filter(value => value !== permission) }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
     await atomicJson(this.filename, rows); this.rows = rows; return app;

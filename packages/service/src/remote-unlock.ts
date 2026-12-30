@@ -6,13 +6,15 @@ import type { JsonWebKey } from "node:crypto";
 import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { decryptJson } from "vault-core";
-import type { Prompt } from "../../client/src/types.ts";
+import type { AppView, Prompt } from "../../client/src/types.ts";
 import { atomicJson, readCapped } from "../../client/src/files.ts";
 import { ServiceError } from "./errors.ts";
 import { dpapi } from "./hello.ts";
 import { missingPath } from "./local-path.ts";
 import * as approvals from "./approvals.ts";
 import type { Deps } from "./approvals.ts";
+import { allowText, choiceOf } from "./advance.ts";
+import type { Advance, Choice, Subject } from "./advance.ts";
 import { UNLOCK_CHALLENGE_PREFIX } from "./protocol/labels.js";
 import { b64u, sha256, unb64u, utf8 } from "./protocol/b64u.js";
 import { deriveKeys, sealUnlock, unsealUnlock } from "./protocol/envelope.js";
@@ -20,8 +22,8 @@ import { ephemeral, importUnlockKey, openBox, unlockKeyBytes, unwrapKey } from "
 import { sendPush } from "./push.ts";
 import type { PushTarget } from "./push.ts";
 import type { RelayLink, RelaySlot } from "./remote-relay.ts";
-import { checkApproval, cut, describe, isLocked, REMOTE_LIMITS, REMOTE_ORIGIN } from "./remote.ts";
-import type { Msg, Phone } from "./remote.ts";
+import { checkApproval, cut, describe, isLocked, FAST_POLL, REMOTE_LIMITS, REMOTE_ORIGIN, RESEND_MS } from "./remote.ts";
+import type { Described, Msg, Phone } from "./remote.ts";
 
 /** The largest piece DPAPI takes through the helper; a longer file is protected in several. */
 const PIECE = 15000;
@@ -105,11 +107,20 @@ export function waiting(prompt: Prompt, computer: string): { waits: string; acti
 }
 
 /** The one unlock request open on the phones, for the oldest prompt that waits. */
-type Ask = { id: string; prompt: string; connect: boolean; reqJson: string; expiresAt: number; privateKey: CryptoKey; sent: Set<string>; pushed: Set<string> };
+/** `whole` is the request the unlock is for, as the phone was sent it: what an answer may grant, and only while it still reads the same. */
+type Ask = { id: string; prompt: string; /** When this round of the request began. */ at: number; connect: boolean; lost?: boolean; whole?: string; reqJson: string; expiresAt: number; privateKey: CryptoKey; sent: Map<string, number>; pushed: Set<string> };
+/** The kinds one unlock answer may grant along with opening Vault. A passkey keeps its own request, where the login is chosen. */
+const GRANTED_KINDS = new Set(["run", "sign", "signcreate", "key", "permission", "ssh"]);
+/** The request an unlock is for, as `describe` sends it when Vault is open. A card that named the key to be read next is that key's request. */
+function behind(prompt: Prompt, computer: string): Described | null {
+  if (prompt.kind === "unlock") return prompt.summary.wants ? describe({ ...prompt, kind: "key", summary: { entry: "", label: prompt.summary.wants.name } }, computer) : null;
+  return GRANTED_KINDS.has(prompt.kind) ? describe(prompt, computer) : null;
+}
 export type UnlockDeps = Deps & {
   file: UnlockFile; link: RelayLink; origin: string; rpIdHash: Buffer; computer: string; pollMs: number; pushOrigins: readonly string[];
   now: () => number; log: (event: string, fields?: Record<string, unknown>) => void; debug: (event: string, fields?: Record<string, unknown>) => void;
-  unlocked: () => boolean; erasing: () => boolean; unlockedByPhone: () => void; serial: <T>(run: () => Promise<T>) => Promise<T>;
+  unlocked: () => boolean; erasing: () => boolean; viewable: () => boolean; advance: () => Advance; /** `phone` is the one whose assertion opened the vault. */ unlockedByPhone: (phone?: { id: string; pairId: string }) => void;
+  standingFields: (phone: { id: string; pairId: string }) => { standingFor?: number; grant?: string }; serial: <T>(run: () => Promise<T>) => Promise<T>;
   /** Keeps what only the main key opens until the vault is open. */
   hold: (phone: string, envelope: unknown) => void;
   /** Checks, with the candidate key, that the sealed phones still give this phone the permission, and keeps its counter. Null when it holds. */
@@ -117,10 +128,17 @@ export type UnlockDeps = Deps & {
 };
 
 export class RemoteUnlock {
+  /** The request an answer is granting right now. */
+  granting: string | null = null;
   private d: UnlockDeps; private timer: NodeJS.Timeout | null = null; private running = false; private woken = false; private errors = 0;
   private ask: Ask | null = null; private rows: UnlockRow[] = []; private keys = new Map<string, CryptoKey>(); private pushedAt = new Map<string, number>();
   constructor(deps: UnlockDeps) { this.d = deps; }
-  private wanted() { return !this.d.unlocked() && !this.d.erasing() && (this.ask !== null || this.d.prompts.pending(true).length > 0); }
+  private wanted() { return !this.d.viewable() && !this.d.erasing() && (this.ask !== null || this.asking().length > 0); }
+  /** What a phone can unlock for: every request of a locked Vault, and only the asks to see of one that is closed to view, whose other requests it serves already. */
+  private asking() {
+    const pending = this.d.prompts.pending(true);
+    return this.d.unlocked() ? pending.filter(prompt => prompt.kind === "unlock") : pending;
+  }
   /** A request was announced, or a lock left some waiting. Nothing happens, and nothing reaches the relay, unless one waits in a locked vault. */
   wake() { this.woken = true; this.errors = 0; if (!this.timer && !this.running && this.wanted()) this.arm(0); }
   private arm(delay: number) { if (this.timer) clearTimeout(this.timer); this.timer = setTimeout(() => { this.timer = null; void this.cycle(); }, delay); this.timer.unref(); }
@@ -137,14 +155,16 @@ export class RemoteUnlock {
     let again = false, failed = false;
     try { again = await this.tick(); } catch { failed = true; again = this.wanted(); }
     this.running = false; this.errors = failed ? this.errors + 1 : 0;
-    if (again || this.woken && this.wanted()) this.arm(failed ? Math.min(REMOTE_LIMITS.backoffMs, this.d.pollMs * 2 ** Math.min(this.errors, 10)) : this.d.pollMs);
+    // Faster while the request was just put to the phones, as for every other request.
+    const next = this.ask && this.d.now() - this.ask.at < FAST_POLL.forMs ? Math.min(this.d.pollMs, FAST_POLL.everyMs) : this.d.pollMs;
+    if (again || this.woken && this.wanted()) this.arm(failed ? Math.min(REMOTE_LIMITS.backoffMs, this.d.pollMs * 2 ** Math.min(this.errors, 10)) : next);
   }
   /** One round: end a request whose prompt is gone, open one for the oldest prompt, send it and read the answers. Whether another round is due. */
   private async tick(): Promise<boolean> {
-    if (this.d.unlocked() || this.d.erasing()) return false;
+    if (this.d.viewable() || this.d.erasing()) return false;
     const rows = (await this.d.file.read())?.phones ?? [];
-    if (this.d.unlocked() || this.d.erasing()) return false;
-    const pending = this.d.prompts.pending(true);
+    if (this.d.viewable() || this.d.erasing()) return false;
+    const pending = this.asking();
     if (this.ask && !pending.some(prompt => prompt.id === this.ask!.prompt)) {
       const ask = this.ask; this.ask = null;
       await this.others(ask, this.rows, null, this.d.now() >= ask.expiresAt ? "expired" : "replay");
@@ -155,10 +175,11 @@ export class RemoteUnlock {
     if (!this.ask) return false;
     let trouble: unknown = null;
     for (const row of rows) {
-      const ask: Ask | null = this.ask; if (!ask || this.d.unlocked() || this.d.erasing()) break;
+      const ask: Ask | null = this.ask; if (!ask || this.d.viewable() || this.d.erasing()) break;
       // A slot the relay no longer knows is the phone's own to lose; the list of phones is kept once the vault opens.
       try {
-        if (!ask.sent.has(row.id)) { await this.send(row, { type: "request", req: ask.reqJson }); ask.sent.add(row.id); }
+        const now = this.d.now();
+        if (now - (ask.sent.get(row.id) ?? -Infinity) >= RESEND_MS) { await this.send(row, { type: "request", req: ask.reqJson }); ask.sent.set(row.id, now); }
         this.notify(row, ask);
         for (const envelope of await this.d.link.receive(this.slot(row))) await this.take(row, envelope);
       } catch (error) { if (!(error as { gone?: boolean }).gone) trouble ??= error; }
@@ -170,8 +191,22 @@ export class RemoteUnlock {
     const id = randomUUID(), pair = await ephemeral(), app = prompt.app.name, expiresAt = Date.parse(prompt.expiresAt), connect = prompt.kind === "ssh" && !prompt.summary.entry;
     const reason = prompt.kind === "unlock" ? prompt.summary.reason : null, waits = waiting(prompt, this.d.computer);
     const detail = cut([app, reason ?? (waits ? waits.what ?? waits.action : null)].filter(Boolean).join(" · "), 200);
-    const reqJson = JSON.stringify({ id, kind: "unlock", action: "Unlock Vault", detail, fields: { app, ...reason ? { reason } : {}, ...waits ?? {}, computer: this.d.computer, epk: pair.publicKey }, createdAt: Date.parse(prompt.createdAt), expiresAt, nonce: b64u(randomBytes(16)) });
-    return { id, prompt: prompt.id, connect, reqJson, expiresAt, privateKey: pair.privateKey, sent: new Set(), pushed: new Set() };
+    const nonce = b64u(randomBytes(16)), createdAt = Date.parse(prompt.createdAt);
+    const text = (more: Record<string, unknown>) => JSON.stringify({ id, kind: "unlock", action: "Unlock Vault", detail, fields: { app, ...reason ? { reason } : {}, ...waits ?? {}, ...more, computer: this.d.computer, epk: pair.publicKey }, createdAt, expiresAt, nonce });
+    let reqJson = text({}), whole: string | undefined;
+    // The whole request travels with the unlock, so one answer can be given over it. One too long for a message goes as before and grants nothing.
+    const described = behind(prompt, this.d.computer);
+    if (described) {
+      // `about` is the line that request's own card shows under its title.
+      const full = text({ waits: described.kind, action: described.action, about: described.detail, ...described.fields, ...prompt.kind === "unlock" ? { once: "1" } : {}, whole: "1" });
+      if (await this.fits({ type: "request", req: full })) { reqJson = full; whole = JSON.stringify(described); }
+    }
+    return { id, prompt: prompt.id, at: this.d.now(), connect, ...whole ? { whole } : {}, reqJson, expiresAt, privateKey: pair.privateKey, sent: new Map(), pushed: new Set() };
+  }
+  /** The sealed size does not depend on whose key seals it, so the first phone's stands for all. */
+  private async fits(message: Msg) {
+    const row = this.rows[0];
+    return Buffer.byteLength(JSON.stringify(await sealUnlock({ pairId: row.pairId, unlockKey: await this.unlockKey(row) }, "phone", message)), "utf8") <= REMOTE_LIMITS.message;
   }
   private slot(row: UnlockRow): RelaySlot { return { pairId: row.pairId, token: row.token }; }
   private async unlockKey(row: UnlockRow) {
@@ -179,7 +214,7 @@ export class RemoteUnlock {
     return key;
   }
   private async send(row: UnlockRow, message: Msg) { await this.d.link.send(this.slot(row), "phone", await sealUnlock({ pairId: row.pairId, unlockKey: await this.unlockKey(row) }, "phone", message)); }
-  private reply(row: UnlockRow, id: string | null, status: string, reason?: string, ended?: "approved" | "rejected") { return this.send(row, { type: "result", id, status, ...reason ? { reason } : {}, ...ended ? { ended } : {} }).catch(() => undefined); }
+  private reply(row: UnlockRow, id: string | null, status: string, reason?: string, ended?: "approved" | "rejected") { return this.send(row, { type: "result", id, status, ...reason ? { reason } : {}, ...ended ? { ended } : {}, ...status === "accepted" ? this.d.standingFields(row) : {} }).catch(() => undefined); }
   /** Tells the phones that were asked how the request ended, but not the one that ended it. */
   private async others(ask: Ask, rows: UnlockRow[], except: string | null, outcome: "approved" | "rejected" | "replay" | "expired") {
     const ended = outcome === "approved" || outcome === "rejected" ? outcome : undefined;
@@ -190,14 +225,23 @@ export class RemoteUnlock {
     const now = this.d.now();
     if (!row.push || ask.pushed.has(row.id) || now - (this.pushedAt.get(row.id) ?? -Infinity) < REMOTE_LIMITS.burstMs) return;
     ask.pushed.add(row.id); this.pushedAt.set(row.id, now);
-    void sha256(utf8(row.pairId)).then(hash => sendPush(row.push!, { v: 1, computer: this.d.computer, pair: row.pairId }, { subject: REMOTE_ORIGIN, ttl: (ask.expiresAt - now) / 1000, topic: b64u(hash).slice(0, 32), now, allowed: this.d.pushOrigins, signal: this.d.link.signal }))
+    const ended = this.d.advance().takeEnded(row.id);
+    void sha256(utf8(row.pairId)).then(hash => sendPush(row.push!, { v: 1, computer: this.d.computer, pair: row.pairId, ...ended ? { ended: true } : {} }, { subject: REMOTE_ORIGIN, ttl: (ask.expiresAt - now) / 1000, topic: b64u(hash).slice(0, 32), now, allowed: this.d.pushOrigins, signal: this.d.link.signal }))
       .then(status => { if (status < 200 || status >= 300) this.d.debug("remote_push", { reason: String(status) }); })
       .catch(() => this.d.debug("remote_push", { reason: "failed" }));
   }
-  private async take(row: UnlockRow, envelope: unknown) {
+  /**
+   * A message the other poller received while Vault is closed to view: it reads the same slots, and a relay message is received once. Never held back again,
+   * so nothing goes round between the two.
+   */
+  async offer(phone: string, envelope: unknown) {
+    const row = this.rows.find(item => item.id === phone);
+    if (row) await this.take(row, envelope, false);
+  }
+  private async take(row: UnlockRow, envelope: unknown, hold = true) {
     let message: unknown;
     try { message = await unsealUnlock({ pairId: row.pairId, unlockKey: await this.unlockKey(row) }, "vault", envelope); }
-    catch { if (object(envelope) && envelope.v === 1 && typeof envelope.iv === "string" && typeof envelope.ct === "string") this.d.hold(row.id, envelope); return; }
+    catch { if (hold && object(envelope) && envelope.v === 1 && typeof envelope.iv === "string" && typeof envelope.ct === "string") this.d.hold(row.id, envelope); return; }
     if (!object(message)) return;
     if (message.type === "unlock") await this.answer(row, message);
     else if (message.type === "deny") await this.deny(row, message);
@@ -212,22 +256,26 @@ export class RemoteUnlock {
     catch (error) { refused = isLocked(error) ? "locked" : "failed"; }
     if (refused) return refuse(refused);
     this.d.log("remote_unlock", { actor: "remote", outcome: "allowed" });
-    await this.reply(row, ask.id, "accepted"); await this.others(ask, rows, row.id, "approved");
+    await this.reply(row, ask.id, "accepted", ask.lost ? "not_saved" : undefined); await this.others(ask, rows, row.id, "approved");
   }
   /** Runs in the service's queue. Null once the vault is open; otherwise why not, and nothing has changed. */
   private async open(ask: Ask, row: UnlockRow, message: Msg): Promise<string | null> {
-    if (this.d.unlocked() || this.ask !== ask) return "replay";
+    if (this.d.viewable() || this.ask !== ask) return "replay";
     if (this.d.erasing()) return "locked";
     const ended = () => this.ask !== ask || !this.d.prompts.pending(true).some(prompt => prompt.id === ask.prompt) ? this.d.now() >= ask.expiresAt ? "expired" : "replay" : null;
     let over = ended(); if (over) return over;
     const memory = this.d.vault.memory;
+    let grant: Prompt | undefined, subject: Subject | null = null;
     // A vault whose idle time ran out is locked for good before it opens again, so nothing read under the old key is taken for the new one's.
     if (memory.expired()) memory.lock();
     const ticket = memory.ticket();
     const data = await this.d.file.read(), current = data?.phones.find(item => item.id === row.id && item.pairId === row.pairId && item.credentialId === row.credentialId);
     if (!data || !current) return "phone";
     // The counter is checked below, against the sealed record.
-    const checked = checkApproval(message, { reqJson: UNLOCK_CHALLENGE_PREFIX + ask.reqJson }, { credentialId: current.credentialId, jwk: current.jwk, signCount: 0 } as Phone, this.d.origin, this.d.rpIdHash);
+    // A choice beyond "once" is inside the signed text, so nobody on the way can add or widen one.
+    let choice: Choice | null, signed: string;
+    try { choice = choiceOf(message.allow); signed = allowText(ask.reqJson, message.allow); } catch { return "invalid"; }
+    const checked = checkApproval(message, { reqJson: UNLOCK_CHALLENGE_PREFIX + signed }, { credentialId: current.credentialId, jwk: current.jwk, signCount: 0 } as Phone, this.d.origin, this.d.rpIdHash);
     if ("reason" in checked) return checked.reason;
     let share: Uint8Array | null = null, bytes: Uint8Array | null = null;
     try {
@@ -241,13 +289,31 @@ export class RemoteUnlock {
       if (kept) return kept;
       if (this.d.erasing()) return "locked";
       over = ended(); if (over) return over;
+      // Granted only when the phone says it drew the request whole, and only if it is still what was sent. A page from before says nothing: the request reaches it apart.
+      if (message.shown === true && ask.whole) {
+        const still = this.d.prompts.pending(true).find(prompt => prompt.id === ask.prompt);
+        if (still && JSON.stringify(behind(still, this.d.computer)) === ask.whole) grant = still;
+      }
+      // A choice is taken only with a request this answer grants, and checked before anything opens.
+      if (choice) {
+        if (!grant || grant.kind === "unlock") return "invalid";
+        subject = this.d.advance().subject(grant.id);
+        try { await this.d.advance().check(choice, subject); } catch { return "invalid"; }
+        over = ended(); if (over) return over;
+      }
       // The request is taken before the vault opens, so what opening does never answers it a second time.
-      this.ask = null;
-      if (!memory.open(key, ticket)) { this.ask = ask; return "locked"; }
+      this.ask = null; this.granting = grant && grant.kind !== "unlock" ? grant.id : null;
+      if (!memory.open(key, ticket)) { this.ask = ask; this.granting = null; return "locked"; }
     } finally { share?.fill(0); bytes?.fill(0); }
-    // The card that unlocks and connects was what this answer was for: it is granted, so one answer connects. Anything else reaches the phone as its own request.
-    if (ask.connect) await approvals.approveSsh(this.d, ask.prompt, approvals.noProof).catch(() => undefined);
-    this.d.unlockedByPhone();
+    // The card that unlocks and connects was what this answer was for: it is granted, so one answer connects. A grant that fails leaves the request waiting and Vault open.
+    try {
+      if (grant?.kind === "unlock") this.d.prompts.allowWanted(grant.app.id, grant.summary.wants!.name);
+      else if (ask.connect) await approvals.approveSsh(this.d, ask.prompt, approvals.noProof);
+      else if (grant) await approvals.approveAs(this.d, grant.kind, grant.id, this.d.apps.list().find(row => row.id === "vault-app") as AppView | undefined);
+      if (choice) ask.lost = !await this.d.advance().grant(choice, subject!);
+    } catch (error) { this.d.debug("remote_unlock", { reason: isLocked(error) ? "locked" : "not_granted" }); }
+    finally { this.granting = null; }
+    this.d.unlockedByPhone(row);
     return null;
   }
   private async deny(row: UnlockRow, message: Msg) {

@@ -56,9 +56,10 @@ try {
     await request.close(); check.equal(open(service), true);
     // A main window that opens afterwards and leaves still locks, with the request window long gone.
     const again = await as(home, "vault-app"); check.equal(open(service), true); await again.close(); check.equal(open(service), false);
-    // The idle time still locks while a request window waits.
+    // While the unlock's confirmation stands the idle time closes Vault to view; once it ends, the vault locks.
     const waiting = await requestWindow(home); await waiting.unlock(password); check.equal(open(service), true);
-    c.time += 11 * 60000; service.lifecycle.check(); check.equal(open(service), false);
+    c.time += 11 * 60000; service.lifecycle.check(); check.equal(open(service), true); check.equal(service.vault.memory.closed, true);
+    c.time += 4 * 60000; service.lifecycle.check(); check.equal(open(service), false);
   }
 
   stage = "a request window whose presence expires never locks";
@@ -94,15 +95,15 @@ try {
     await rejects(() => ui.signing.approve(three.id, {}), "proof_required");
     await rejects(() => ui.signing.approve(three.id, { password: wrongPassword }), "locked"); check.equal(await proof(ui), false); c.time += 31000;
     check.deepEqual(await ui.signing.approve(three.id, { password }), { ok: true }); check.equal(await proof(ui), true);
-    // It lasts the idle time the person set and no longer, whatever keeps the vault open meanwhile (a save by the person does; a background list refresh no longer does).
+    // It lasts the time the person chose, counted from the confirmation, whatever keeps the vault open meanwhile.
     c.time += 6 * 60000; check.equal(await proof(ui), true); const kept = newEntry("login"); kept.title = "Kept open"; await ui.entries.save(kept, 0);
-    c.time += 6 * 60000; check.equal(open(service), true); check.equal(await proof(ui), false);
+    c.time += 9 * 60000 - 1; check.equal(await proof(ui), true); c.time += 1; check.equal(open(service), true); check.equal(await proof(ui), false);
     const four = await agent.signing.create("Four"); await rejects(() => ui.signing.approve(four.id, {}), "proof_required");
     check.deepEqual(await ui.signing.approve(four.id, { password }), { ok: true });
-    // The request window going away ends it, and the vault stays open.
+    // The request window going away does not end it, and the vault stays open.
     const five = await agent.signing.create("Five"); check.equal(await proof(ui), true);
     await ui.close(); check.equal(open(service), true);
-    const next = await as(home, "vault-app"); check.equal(await proof(next), false); await rejects(() => next.signing.approve(five.id, {}), "proof_required");
+    const next = await as(home, "vault-app"); check.equal(await proof(next), true); check.deepEqual(await next.signing.approve(five.id, {}), { ok: true });
   }
 
   stage = "an unlock is asked once";

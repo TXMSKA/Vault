@@ -190,7 +190,9 @@ try {
   const original = fs.promises.unlink;
   let arrival;
   fs.promises.unlink = async path => {
-    if (!arrival && String(path).startsWith(join(lateRoot, "writers"))) {
+    // The first deletion of the erase itself, not one of the round of sync that runs before it while the vault is still open.
+    let open = true; try { late.service.vault.memory.get(late.service.vault.memory.ticket()); } catch { open = false; }
+    if (!open && !arrival && String(path).startsWith(join(lateRoot, "writers"))) {
       arrival = join(lateRoot, "writers", "foreign.txt");
       await writeFile(arrival, "late file");
       check((await lstat(join(lateRoot, "dataset.vsync"))).isFile(), true);

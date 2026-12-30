@@ -18,6 +18,8 @@ import { missingPath } from "./local-path.ts";
 import { decode, decodeFirst } from "./cbor.ts";
 import * as approvals from "./approvals.ts";
 import type { Deps } from "./approvals.ts";
+import { allowText, choiceOf } from "./advance.ts";
+import type { Advance, Automatic, Choice, Subject } from "./advance.ts";
 import { BATCH_CHALLENGE_PREFIX, PAIR_CHALLENGE_PREFIX } from "./protocol/labels.js";
 import { b64u, sha256, unb64u, utf8 } from "./protocol/b64u.js";
 import { deriveKeys, seal, unseal } from "./protocol/envelope.js";
@@ -34,6 +36,10 @@ import type { PushTarget } from "./push.ts";
 export const REMOTE_ORIGIN = "https://vault.txmska.com";
 /** `message` is the relay's body limit in UTF-8 bytes; `mirrors` caps the requests open on the phones and `history` the decided ones kept for replies; `response` caps one relay answer. */
 export const REMOTE_LIMITS = { phones: 5, held: 50, recv: 20, message: 16384, mirrors: 200, history: 200, name: 40, backoffMs: 30000, response: 512 * 1024, burstMs: 10000 };
+/** The relay drops a message after 10 minutes, so a request that still waits is sent again to each phone before that. */
+export const RESEND_MS = 8 * 60 * 1000;
+/** How far the clock may be found earlier than at the last check before a phone's confirmation is dropped. */
+const CLOCK_SLACK_MS = 5000;
 /** Cosmic passkeys use this RP ID: the phone app's RP ID is never it nor one of its parents, so the two credential sets stay apart. */
 const COSMIC_RP_ID = "txmska.com";
 export type RemoteOptions = { origin?: string; pollMs?: number; pingMs?: number; fetch?: typeof fetch; computer?: string; /** Extra origins a push may go to (tests); the shipped service has none. */ pushOrigins?: readonly string[]; debug?: (event: string, fields?: Record<string, unknown>) => void };
@@ -50,8 +56,10 @@ type Pairing = {
 };
 /** `local`: the request does not fit in one relay message whole, so it stays on the computer and no phone is shown it. */
 type MirrorStatus = "pending" | "deciding" | "accepted" | "denied" | "ended" | "local";
-type Mirror = { id: string; reqJson: string; nonce: string; promptKind: Prompt["kind"]; /** The ssh card that names no key. */ connect?: true; choice?: string; expiresAt: number; status: MirrorStatus; sent: Set<string> };
-type Described = { kind: string; action: string; detail: string; fields: Record<string, unknown>; choice?: string };
+  type Mirror = { id: string; reqJson: string; nonce: string; promptKind: Prompt["kind"]; /** The ssh card that names no key. */ connect?: true; choice?: string; expiresAt: number; status: MirrorStatus; /** When each phone was last sent it. */ sent: Map<string, number>; /** When a phone first had it. */ shownAt?: number };
+/** While a request a phone was just shown waits, the relay is asked this often, so the answer is not left lying there; after that, as usual. */
+export const FAST_POLL = { everyMs: 500, forMs: 60000 };
+export type Described = { kind: string; action: string; detail: string; fields: Record<string, unknown>; choice?: string };
 const sha = (x: Uint8Array | string) => createHash("sha256").update(x).digest();
 const iso = (time: number) => new Date(time).toISOString();
 export const cut = (value: unknown, max: number) => { const s = typeof value === "string" ? value : ""; return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
@@ -65,7 +73,7 @@ const lockedError = () => new ServiceError("locked", 423);
 const unlockState = (phone: Phone) => phone.unlocks && phone.share ? "on" as const : phone.share ? "ready" as const : "off" as const;
 const isShare = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 /** What one "Approve all" assertion may answer on a phone. */
-const BATCH_KINDS = new Set<Prompt["kind"]>(["key", "ssh", "permission", "signcreate", "sign"]);
+const BATCH_KINDS = new Set<Prompt["kind"]>(["run", "key", "ssh", "permission", "signcreate", "sign"]);
 
 /** The phone app's origin and RP ID. Https, except on this computer for tests; never Cosmic's RP ID nor a parent of it. */
 export function remoteOrigin(value: string) {
@@ -169,7 +177,13 @@ const validPhone = (phone: unknown): phone is Phone => object(phone) && ["id", "
 /** What the poller needs from the service; `serial` is the service's own queue, the one its routes run in. */
 export type RemoteDeps = Deps & { home: string; now: () => number; log: (event: string, fields?: Record<string, unknown>) => void; unlocked: () => boolean; serial: <T>(run: () => Promise<T>) => Promise<T>;
   /** An erase is under way or the service is ending, and nothing unlocks. `unlockedByPhone` is told after a phone opened the vault. */
-  erasing: () => boolean; unlockedByPhone: () => void };
+  erasing: () => boolean; unlockedByPhone: () => void;
+  /** How long a phone's confirmation lasts: 0 is none, null until Vault locks. */
+  standingMs: () => number | null;
+  /** Open to view: false while Vault is locked or closed to view, when a phone may unlock it. */
+  viewable: () => boolean;
+  /** What is approved in advance, and the duration of "everything" a request offers. */
+  advance: () => Advance; allowMinutes: () => number };
 export class Remote {
   private d: RemoteDeps;
   readonly origin: string; readonly rpId: string; readonly rpIdHash: Hash;
@@ -181,6 +195,10 @@ export class Remote {
   private held = new Map<string, unknown[]>();
   /** The nonces of the requests that were waiting on the phones at a lock: sent again, each is the same text, so the card a phone has still answers it. */
   private nonces = new Map<string, string>();
+  /** When each phone last proved itself with its passkey, in memory only; `grant` names that one confirmation. */
+  private confirmed = new Map<string, { pairId: string; at: number; seen: number; grant: string }>();
+  /** The automatic approvals the phones are still to be told. */
+  private outbox: Msg[] = [];
   private phonesList: Phone[] = []; private slots = new Map<string, Slot & { S: Uint8Array }>(); private loaded: number | null = null; private loading: Promise<void> | null = null;
   private pairing: Pairing | null = null;
   private mirrors = new Map<string, Mirror>(); private pinged = new Map<string, number>();
@@ -205,7 +223,7 @@ export class Remote {
     this.debug = options.debug ?? (process.env.VAULT_REMOTE_DEBUG === "1" ? (event, fields = {}) => { try { appendFileSync(debugFile, `${JSON.stringify({ time: iso(deps.now()), event, ...fields })}\n`, { mode: 0o600 }); } catch { /* debug only */ } } : () => undefined);
     this.link = new RelayLink({ ...relay, allowed: () => this.d.unlocked(), debug: (event, fields) => this.debug(event, fields) });
     // Unlocking has its own link: its calls are the ones made while the vault is locked.
-    this.unlocking = new RemoteUnlock({ ...deps, file: this.unlockFile, link: new RelayLink({ ...relay, allowed: () => true, debug: (event, fields) => this.debug(event, fields) }), origin: this.origin, rpIdHash: this.rpIdHash, computer: this.computer, pollMs: this.pollMs, pushOrigins: this.pushOrigins, debug: this.debug,
+    this.unlocking = new RemoteUnlock({ ...deps, unlockedByPhone: phone => { if (phone) this.confirm(phone); deps.unlockedByPhone(); }, standingFields: phone => this.standingFields(phone), file: this.unlockFile, link: new RelayLink({ ...relay, allowed: () => true, debug: (event, fields) => this.debug(event, fields) }), origin: this.origin, rpIdHash: this.rpIdHash, computer: this.computer, pollMs: this.pollMs, pushOrigins: this.pushOrigins, debug: this.debug,
       hold: (phone, envelope) => this.hold(phone, envelope), proven: (key, claim, counter) => this.proven(key, claim, counter) });
   }
   // ---- the relay ----
@@ -240,9 +258,21 @@ export class Remote {
     this.stopped = true; if (this.timer) clearTimeout(this.timer); this.timer = null;
     const pairing = this.pairing; this.pairing = null; if (pairing && pairing.state === "pending") { for (const slot of [pairing.qr, pairing.main, pairing.code_?.slot]) if (slot) void this.link.close(slot); }
     for (const mirror of this.mirrors.values()) if (mirror.status === "pending") this.nonces.set(mirror.id, mirror.nonce);
-    this.phonesList = []; this.slots.clear(); this.mirrors.clear(); this.pinged.clear(); this.pushed.clear(); this.owed.clear(); this.closed.clear(); this.loaded = null; this.loading = null; this.errors = 0;
+    this.phonesList = []; this.slots.clear(); this.mirrors.clear(); this.confirmed.clear(); this.pinged.clear(); this.pushed.clear(); this.owed.clear(); this.closed.clear(); this.outbox = []; this.loaded = null; this.loading = null; this.errors = 0;
     // A lock that leaves requests waiting is what the phones that unlock are told about.
     this.unlocking.wake();
+  }
+  /** Whether a phone's confirmation stands: it keeps the idle time from locking, as the app's own does. */
+  holds() { return [...this.confirmed].some(([id, held]) => !!this.standing({ id, pairId: held.pairId })); }
+  /** What a ping says changed, so it goes with the next round. */
+  changed() { this.pinged.clear(); }
+  /** One automatic approval, for the phones' history: the card they may hold goes with it, and nothing is pushed. */
+  automatic(entry: Automatic, createdAt: number, expiresAt: number) {
+    if (!this.phonesList.length) return;
+    const mirror = this.mirrors.get(entry.id); if (mirror?.status === "pending") mirror.status = "accepted";
+    const req = JSON.stringify({ id: entry.id, kind: entry.kind, action: entry.action, detail: entry.detail, fields: entry.fields, createdAt, expiresAt, nonce: "" });
+    this.outbox.push({ type: "auto", req, at: Date.parse(entry.at), by: entry.by });
+    if (this.outbox.length > 100) this.outbox.shift();
   }
   stop() { this.locked(); this.unlocking.stop(); this.held.clear(); this.nonces.clear(); }
   /** Resolves once every write of the phones' files that began has ended. */
@@ -400,7 +430,11 @@ export class Remote {
     try { this.key(); } catch { this.running = false; return; }
     try { await this.serial(() => this.tick()); } catch { failed = true; }
     this.running = false; this.errors = failed ? this.errors + 1 : 0;
-    this.arm(failed ? Math.min(REMOTE_LIMITS.backoffMs, this.pollMs * 2 ** Math.min(this.errors, 10)) : this.pollMs);
+    this.arm(failed ? Math.min(REMOTE_LIMITS.backoffMs, this.pollMs * 2 ** Math.min(this.errors, 10)) : this.interval());
+  }
+  private interval() {
+    const now = this.d.now(), fresh = [...this.mirrors.values()].some(mirror => mirror.status === "pending" && mirror.shownAt !== undefined && now - mirror.shownAt < FAST_POLL.forMs);
+    return fresh ? Math.min(this.pollMs, FAST_POLL.everyMs) : this.pollMs;
   }
   /** One round: receive from every phone and from an open pairing, mirror the requests that wait, ping. Throws when the relay fails, so the poller backs off. */
   private async tick() {
@@ -409,14 +443,18 @@ export class Remote {
     if (this.held.size) try { await this.mirror(epoch); } catch (error) { this.note(error); }
     for (const phone of [...this.phonesList]) {
       const slot = this.slots.get(phone.id); if (!slot) continue;
-      const take = async (envelope: unknown) => { const message = await this.open_(slot, envelope); if (message) await this.fromPhone(phone, slot, message, epoch); };
+      const take = async (envelope: unknown) => { const message = await this.open_(slot, envelope);
+        if (message) await this.fromPhone(phone, slot, message, epoch);
+        // Closed to view, the phone's unlock comes under the unlock key to the same slot.
+        else if (!this.d.viewable()) await this.unlocking.offer(phone.id, envelope);
+      };
       try {
         const held = this.held.get(phone.id); while (held?.length) { this.live(epoch); await take(held.shift()); } this.held.delete(phone.id);
         for (const envelope of await this.link.receive(slot)) await take(envelope);
       } catch (error) { this.note(error, phone); }
     }
     try { await this.pairTick(epoch); } catch (error) { this.note(error); }
-    try { await this.mirror(epoch); await this.ping(); } catch (error) { this.note(error); }
+    try { await this.mirror(epoch); await this.tell(epoch); await this.ping(); } catch (error) { this.note(error); }
     // A slot the relay no longer knows (the phone unpaired itself, or the relay let it lapse) cannot carry anything: its phone leaves the list.
     for (const phone of [...this.closed]) { try { this.live(epoch); await this.forget(phone); this.d.log("remote_unpair", { actor: "remote", outcome: "closed" }); } catch (error) { this.trouble ??= error; } }
     this.closed.clear();
@@ -424,34 +462,55 @@ export class Remote {
   }
   private async forget(phone: Phone) {
     if (!this.phonesList.includes(phone)) return;
-    this.phonesList = this.phonesList.filter(row => row !== phone); this.slots.delete(phone.id); this.pinged.delete(phone.id); this.pushed.delete(phone.id); this.owed.delete(phone.id); this.held.delete(phone.id);
+    this.phonesList = this.phonesList.filter(row => row !== phone); this.slots.delete(phone.id); this.pinged.delete(phone.id); this.pushed.delete(phone.id); this.owed.delete(phone.id); this.held.delete(phone.id); this.confirmed.delete(phone.id);
     for (const mirror of this.mirrors.values()) mirror.sent.delete(phone.id);
     await this.persist();
+  }
+  private async tell(epoch: number) {
+    while (this.outbox.length) {
+      const message = this.outbox.shift()!;
+      for (const phone of this.phonesList) {
+        const slot = this.slots.get(phone.id); if (!slot || !await this.fits(slot, message)) continue;
+        this.live(epoch); await this.sendSealed(slot, "phone", message).catch(error => this.note(error, phone));
+      }
+    }
   }
   // ---- requests mirrored to the phones ----
   private async mirror(epoch: number) {
     if (!this.phonesList.length) return;
     const now = this.d.now(), current = new Map<string, { prompt: Prompt; described: Described }>(), fresh: Mirror[] = [];
-    for (const prompt of this.d.prompts.pending(true)) { const described = describe(prompt, this.computer); if (described) current.set(prompt.id, { prompt, described }); }
+    // One being approved in advance still waits for the mirror it has, and gets none.
+    for (const prompt of this.d.prompts.pending(true, true)) { const described = describe(prompt, this.computer); if (described) current.set(prompt.id, { prompt, described }); }
     const openCount = () => [...this.mirrors.values()].filter(mirror => mirror.status === "pending" || mirror.status === "deciding" || mirror.status === "local").length;
     for (const [id, entry] of current) {
       let mirror = this.mirrors.get(id);
+      // The request an unlock answer is granting is never offered again while the grant runs.
+      if (!mirror && (this.unlocking.granting === id || this.d.prompts.taken.has(id))) continue;
       if (!mirror) {
         // Decided requests never hold the place of a new one: only open requests count against the limit.
         if (openCount() >= REMOTE_LIMITS.mirrors) continue;
-        const { prompt, described } = entry, createdAt = Date.parse(prompt.createdAt), expiresAt = Date.parse(prompt.expiresAt), nonce = this.nonces.get(id) ?? b64u(randomBytes(16));
+        const { prompt } = entry, createdAt = Date.parse(prompt.createdAt), expiresAt = Date.parse(prompt.expiresAt), nonce = this.nonces.get(id) ?? b64u(randomBytes(16));
+        // A run that cannot start as it stands says so, so the phone never lists it with the ones answered together.
+        const described = await this.cannotStart(prompt) ? { ...entry.described, fields: { ...entry.described.fields, apart: "1" } } : entry.described; this.live(epoch);
         const reqJson = JSON.stringify({ id, kind: described.kind, action: described.action, detail: described.detail, fields: described.fields, createdAt, expiresAt, nonce });
         const slot = this.slots.get(this.phonesList[0].id), fits = !slot || await this.fits(slot, { type: "request", req: reqJson }); this.live(epoch);
-        mirror = { id, reqJson, nonce, promptKind: prompt.kind, ...prompt.kind === "ssh" && !prompt.summary.entry ? { connect: true } : {}, ...described.choice !== undefined ? { choice: described.choice } : {}, expiresAt, status: fits ? "pending" : "local", sent: new Set() }; this.mirrors.set(id, mirror);
+        mirror = { id, reqJson, nonce, promptKind: prompt.kind, ...prompt.kind === "ssh" && !prompt.summary.entry ? { connect: true } : {}, ...described.choice !== undefined ? { choice: described.choice } : {}, expiresAt, status: fits ? "pending" : "local", sent: new Map() }; this.mirrors.set(id, mirror);
         if (fits) fresh.push(mirror);
       }
-      if (mirror.status !== "pending") continue;
-      for (const phone of this.phonesList) if (!mirror.sent.has(phone.id)) {
+      if (mirror.status !== "pending" || this.d.prompts.taken.has(id)) continue;
+      // Again while it waits, before the relay lets go of the earlier copy; a phone that already has it ignores the repeat.
+      for (const phone of this.phonesList) if (now - (mirror.sent.get(phone.id) ?? -Infinity) >= RESEND_MS) {
         const slot = this.slots.get(phone.id); if (!slot) continue;
-        try { await this.sendSealed(slot, "phone", { type: "request", req: mirror.reqJson }); mirror.sent.add(phone.id); } catch (error) { this.note(error, phone); }
+        try { await this.sendSealed(slot, "phone", { type: "request", req: mirror.reqJson }); mirror.sent.set(phone.id, now); mirror.shownAt ??= this.d.now(); } catch (error) { this.note(error, phone); }
       }
     }
-    this.nonces.clear();
+    // One that ended while Vault was locked (its approval opened it) has no mirror left to say so: the phones that hold its card are told from its nonce.
+    for (const id of [...this.nonces.keys()]) {
+      if (id === this.unlocking.granting) continue;
+      this.nonces.delete(id);
+      if (current.has(id)) continue;
+      for (const phone of this.phonesList) { const slot = this.slots.get(phone.id); if (slot) await this.sendSealed(slot, "phone", { type: "result", id, status: "rejected", reason: "replay" }).catch(error => this.note(error, phone)); }
+    }
     // A request shown for the first time wakes the phones that asked to be told. It never holds this round.
     for (const phone of this.phonesList) {
       const owed = this.owed.get(phone.id), untold = [...this.mirrors.values()].filter(mirror => mirror.status === "pending" && current.has(mirror.id) && mirror.sent.has(phone.id) && (fresh.includes(mirror) || owed?.has(mirror.id)));
@@ -475,7 +534,7 @@ export class Remote {
     if (now - (this.pushed.get(phone.id) ?? -Infinity) < REMOTE_LIMITS.burstMs) { this.owed.set(phone.id, new Set(untold.map(mirror => mirror.id))); return; }
     this.owed.delete(phone.id); this.pushed.set(phone.id, now);
     const epoch = this.epoch, expiresAt = Math.max(...untold.map(mirror => mirror.expiresAt)), topic = b64u(sha(utf8(phone.pairId))).slice(0, 32);
-    void sendPush(target, { v: 1, computer: this.computer, pair: phone.pairId }, { subject: REMOTE_ORIGIN, ttl: (expiresAt - now) / 1000, topic, now, allowed: this.pushOrigins, signal: this.link.signal })
+    void sendPush(target, { v: 1, computer: this.computer, pair: phone.pairId, ...this.d.advance().takeEnded(phone.id) ? { ended: true } : {} }, { subject: REMOTE_ORIGIN, ttl: (expiresAt - now) / 1000, topic, now, allowed: this.pushOrigins, signal: this.link.signal })
       .then(async status => {
         if (status >= 200 && status < 300) return;
         this.debug("remote_push", { reason: String(status) });
@@ -505,7 +564,8 @@ export class Remote {
     const now = this.d.now();
     for (const phone of this.phonesList) {
       if (now - (this.pinged.get(phone.id) ?? 0) < this.pingMs) continue; const slot = this.slots.get(phone.id); if (!slot) continue;
-      this.pinged.set(phone.id, now); await this.sendSealed(slot, "phone", { type: "ping", at: now, unlock: unlockState(phone) }).catch(error => this.note(error, phone));
+      const all = this.d.advance().standing();
+      this.pinged.set(phone.id, now); await this.sendSealed(slot, "phone", { type: "ping", at: now, unlock: unlockState(phone), ...this.standingFields(phone), allowMinutes: this.d.allowMinutes(), ...all ? { approveAll: { left: all.until === null ? null : Math.max(0, all.until - now) } } : {} }).catch(error => this.note(error, phone));
     }
   }
   // ---- what a phone sends ----
@@ -516,6 +576,8 @@ export class Remote {
     if (message.type === "push" || message.type === "push-off") return this.subscription(phone, message, epoch);
     if (message.type === "unlock-key") return this.unlockKey(phone, message, epoch);
     if (message.type === "unlock-off") return this.unlockForget(phone, epoch);
+    // "Stop" takes power away: the sealed message of a paired phone is enough, and a repeat changes nothing.
+    if (message.type === "approve-all-stop") return this.d.serial(async () => { this.live(epoch); this.d.advance().stop(); this.changed(); });
     // A second registration, or any other type, is ignored: one registration per pairing.
   }
   /** The phone's share. A new one leaves the wrap made with the old one useless, so the permission is given again. */
@@ -533,7 +595,28 @@ export class Remote {
     try { await this.persist(); this.live(epoch); }
     catch { if (before.share) phone.share = before.share; if (before.unlocks) phone.unlocks = true; }
   }
-  private reply(phone: Phone, slot: Slot, id: string | null, status: string, reason?: string) { return this.sendSealed(slot, "phone", { type: "result", id, status, ...reason ? { reason } : {} }, reason === "locked").catch(error => this.note(error, phone)); }
+  // ---- what stands after a phone proved itself ----
+  private confirm(phone: { id: string; pairId: string }) {
+    if (this.d.standingMs() === 0) return void this.confirmed.delete(phone.id);
+    const now = this.d.now(); this.confirmed.set(phone.id, { pairId: phone.pairId, at: now, seen: now, grant: b64u(randomBytes(12)) });
+  }
+  /** The confirmation of this pairing while it stands, by this computer's clock: its grant and the time left. */
+  private standing(phone: { id: string; pairId: string }) {
+    const held = this.confirmed.get(phone.id), ms = this.d.standingMs(), now = this.d.now();
+    if (!held || held.pairId !== phone.pairId) return null;
+    if (ms === 0 || now < held.seen - CLOCK_SLACK_MS || ms !== null && now - held.at >= ms) { this.confirmed.delete(phone.id); return null; }
+    held.seen = Math.max(held.seen, now); return { grant: held.grant, left: ms === null ? Number.MAX_SAFE_INTEGER : held.at + ms - now };
+  }
+  /** What the page is told only to draw its button; the check stays here. */
+  private standingFields(phone: { id: string; pairId: string }) { const stands = this.standing(phone); return stands ? { standingFor: stands.left, grant: stands.grant } : {}; }
+  /** Before the times change: what already ran out is dropped, so a longer time never revives it. */
+  lapse() { for (const [id, held] of [...this.confirmed]) this.standing({ id, pairId: held.pairId }); }
+  /** An answer without an assertion: the same confirmation, still standing, over exactly the text the computer sent. */
+  private heldFor(phone: Phone, message: Msg, text: string) {
+    const stands = this.standing(phone);
+    return !!stands && message.grant === stands.grant && message.digest === b64u(sha(utf8(text)));
+  }
+  private reply(phone: Phone, slot: Slot, id: string | null, status: string, reason?: string) { return this.sendSealed(slot, "phone", { type: "result", id, status, ...reason ? { reason } : {}, ...status === "accepted" ? this.standingFields(phone) : {} }, reason === "locked").catch(error => this.note(error, phone)); }
   private async approval(phone: Phone, slot: Slot, message: Msg, epoch: number) {
     const id = typeof message.id === "string" ? message.id : null, mirror = id ? this.mirrors.get(id) : undefined;
     const refuse = async (reason: string) => { await this.reply(phone, slot, id, "rejected", reason); this.d.log("remote_approval", { outcome: reason, actor: "remote" }); };
@@ -541,7 +624,12 @@ export class Remote {
     if (mirror.status === "accepted" || mirror.status === "denied" || mirror.status === "deciding") return refuse("replay");
     if (this.d.now() >= mirror.expiresAt) return refuse("expired");
     if (mirror.status !== "pending") return refuse("replay");
-    const checked = checkApproval(message, mirror, phone, this.origin, this.rpIdHash);
+    let choice: Choice | null, text = mirror.reqJson;
+    try { choice = choiceOf(message.allow); text = allowText(mirror.reqJson, message.allow); } catch { return refuse("invalid"); }
+    const standing = message.standing === true;
+    // A choice beyond "once" is inside the signed text, so it takes a signature: the standing confirmation never gives it.
+    if (standing && (choice || !this.heldFor(phone, message, mirror.reqJson))) return refuse("proof");
+    const checked = standing ? { signCount: phone.signCount } : checkApproval(message, { reqJson: text }, phone, this.origin, this.rpIdHash);
     if ("reason" in checked) return refuse(checked.reason);
     if (!this.d.unlocked() || epoch !== this.epoch) return refuse("locked");
     mirror.status = "deciding";
@@ -549,8 +637,18 @@ export class Remote {
     const before = { signCount: phone.signCount, lastSeen: phone.lastSeen }; phone.signCount = checked.signCount; phone.lastSeen = this.d.now();
     try { await this.persist(); this.live(epoch); }
     catch (error) { phone.signCount = before.signCount; phone.lastSeen = before.lastSeen; mirror.status = "pending"; return refuse(isLocked(error) ? "locked" : "failed"); }
+    if (!standing) this.confirm(phone);
     // The approval runs in the service's queue, as the approve routes do; only the relay traffic stays outside it.
-    try { await this.d.serial(async () => { this.live(epoch); await this.apply(mirror); }); }
+    let kept = true;
+    try {
+      await this.d.serial(async () => {
+        this.live(epoch);
+        let subject: Subject | null = null;
+        if (choice) { subject = this.d.advance().subject(mirror.id); await this.d.advance().check(choice, subject); }
+        await this.apply(mirror);
+        if (choice) kept = await this.d.advance().grant(choice, subject!);
+      });
+    }
     catch (error) {
       const reason = isLocked(error) ? "locked" : codeOf(error) === "expired" || this.d.now() >= mirror.expiresAt ? "expired" : codeOf(error) === "not_pending" ? "replay" : "failed";
       mirror.status = reason === "replay" || reason === "expired" ? "ended" : "pending";
@@ -558,18 +656,32 @@ export class Remote {
     }
     mirror.status = "accepted";
     this.d.log(mirror.promptKind === "run" ? "run_approve" : mirror.promptKind === "permission" ? "app_permission" : "request", { actor: "remote", source: "remote", outcome: "allowed", requestId: mirror.id });
-    await this.reply(phone, slot, mirror.id, "accepted"); await this.result(mirror, phone.id, "rejected", "replay", "approved");
+    await this.reply(phone, slot, mirror.id, "accepted", kept ? undefined : "not_saved"); await this.result(mirror, phone.id, "rejected", "replay", "approved");
+  }
+  /** A run whose project is missing or ambiguous: approving it only ends it, so it is answered on its own card. */
+  private async cannotStart(prompt: Prompt) {
+    if (prompt.kind !== "run") return false;
+    const app = this.d.apps.list().find(row => row.id === "vault-app");
+    if (!app) return false;
+    try { await this.d.vault.environment(app, prompt.summary.project); return false; }
+    catch (error) { return codeOf(error) === "not_found" || codeOf(error) === "conflict"; }
+  }
+  private async mirroredProblem(id: string) {
+    const prompt = this.d.prompts.pending(true).find(row => row.id === id);
+    return !!prompt && await this.cannotStart(prompt);
   }
   /**
-   * "Approve all": one assertion over the whole list approves every request in it that can be answered together (an API key, an SSH signature, the import permission, a signing key or a
-   * signature). A run waits until the phone has shown its commands to the end, and a passkey is the site's own choice, so neither is ever approved here. The challenge is the text of every
-   * request in the order sent, so the phone signed exactly this list; each request then goes through its own core, a request that cannot be approved (expired, answered elsewhere) is
-   * refused on its own, and the rest still go through.
+   * "Approve all": one assertion over the whole list approves every request in it that can be answered together (a run, an API key, an SSH signature, the import permission, a signing key or a
+   * signature). A run is among them because the list shows its commands in full, as its own card does; a run that cannot start and a passkey, which is the site's own choice, are never approved
+   * here. The challenge is the text of every request in the order sent, so the phone signed exactly this list; each request then goes through its own core, a request that cannot be approved
+   * (expired, answered elsewhere) is refused on its own, and the rest still go through.
    */
   private async approvalBatch(phone: Phone, slot: Slot, message: Msg, epoch: number) {
     const ids = Array.isArray(message.ids) && message.ids.length >= 2 && message.ids.length <= approvals.BATCH_MAX && message.ids.every(isPromptId) ? message.ids as string[] : null;
     if (!ids || new Set(ids).size !== ids.length) { this.d.log("remote_approval", { outcome: "invalid", actor: "remote" }); return; }
     const refuse = async (id: string, reason: string) => { await this.reply(phone, slot, id, "rejected", reason); this.d.log("remote_approval", { outcome: reason, actor: "remote" }); };
+    // A list takes no choice: one request at a time, so nothing its signature does not cover is applied.
+    if (message.allow !== undefined) { for (const id of ids) await refuse(id, "invalid"); return; }
     const listed = ids.map(id => this.mirrors.get(id));
     if (listed.some(mirror => !mirror || mirror.status === "local")) { for (const id of ids) await refuse(id, "unknown"); return; }
     const mirrors = listed as Mirror[], eligible: Mirror[] = [];
@@ -578,10 +690,13 @@ export class Remote {
       else if (this.d.now() >= mirror.expiresAt) await refuse(mirror.id, "expired");
       else if (mirror.status !== "pending") await refuse(mirror.id, "replay");
       else if (!BATCH_KINDS.has(mirror.promptKind) || mirror.connect) await refuse(mirror.id, "invalid");
+      else if (mirror.promptKind === "run" && await this.mirroredProblem(mirror.id)) await refuse(mirror.id, "invalid");
       else eligible.push(mirror);
     }
     if (!eligible.length) return;
-    const checked = checkApproval(message, { reqJson: BATCH_CHALLENGE_PREFIX + mirrors.map(mirror => mirror.reqJson).join("\n") }, phone, this.origin, this.rpIdHash);
+    const text = BATCH_CHALLENGE_PREFIX + mirrors.map(mirror => mirror.reqJson).join("\n"), standing = message.standing === true;
+    if (standing && !this.heldFor(phone, message, text)) { for (const mirror of eligible) await refuse(mirror.id, "proof"); return; }
+    const checked = standing ? { signCount: phone.signCount } : checkApproval(message, { reqJson: text }, phone, this.origin, this.rpIdHash);
     if ("reason" in checked) { for (const mirror of eligible) await refuse(mirror.id, checked.reason); return; }
     if (!this.d.unlocked() || epoch !== this.epoch) { for (const mirror of eligible) await refuse(mirror.id, "locked"); return; }
     for (const mirror of eligible) mirror.status = "deciding";
@@ -589,6 +704,7 @@ export class Remote {
     const before = { signCount: phone.signCount, lastSeen: phone.lastSeen }; phone.signCount = checked.signCount; phone.lastSeen = this.d.now();
     try { await this.persist(); this.live(epoch); }
     catch (error) { phone.signCount = before.signCount; phone.lastSeen = before.lastSeen; for (const mirror of eligible) { mirror.status = "pending"; await refuse(mirror.id, isLocked(error) ? "locked" : "failed"); } return; }
+    if (!standing) this.confirm(phone);
     for (const mirror of eligible) {
       try { await this.d.serial(async () => { this.live(epoch); await this.apply(mirror); }); }
       catch (error) {
@@ -602,16 +718,8 @@ export class Remote {
   }
   /** The same core as the approve route of that kind, with no proof of its own: the verified assertion is the proof. */
   private async apply(mirror: Mirror) {
-    const app = this.d.apps.list().find(row => row.id === "vault-app") as AppView | undefined, deps = this.d, id = mirror.id;
-    switch (mirror.promptKind) {
-      case "run": if (!app) throw new ServiceError("not_found", 404); return approvals.approveRun(deps, app, id, approvals.noProof);
-      case "ssh": return approvals.approveSsh(deps, id, approvals.noProof);
-      case "key": return approvals.approveKey(deps, id, approvals.noProof);
-      case "permission": { const prompt = deps.prompts.asked.get(id.toLowerCase()); if (!prompt) throw new ServiceError("not_found", 404); return approvals.grantImport(deps, prompt.app.id, id, approvals.noProof); }
-      case "signcreate": case "sign": return approvals.approveSigning(deps, id, approvals.noProof);
-      case "passkeycreate": case "passkeyget": return approvals.approvePasskey(deps, id, mirror.choice, approvals.noProof);
-      default: throw new ServiceError("invalid");
-    }
+    const app = this.d.apps.list().find(row => row.id === "vault-app") as AppView | undefined;
+    return approvals.approveAs(this.d, mirror.promptKind, mirror.id, app, mirror.choice);
   }
   /** The person's Reject or Deny, as on the card. Only a request still waiting can be turned down: a run already approved and running is never stopped from here. */
   private async deny(phone: Phone, slot: Slot, message: Msg, epoch: number) {

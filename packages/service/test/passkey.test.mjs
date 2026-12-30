@@ -20,7 +20,7 @@ const check = Object.fromEntries(["equal", "deepEqual", "ok"].map(name => [name,
 const rejects = async (operation, code) => { try { await operation(); } catch (error) { checks++; assert.ok(error instanceof VaultClientError, String(error)); assert.equal(error.code, code); return; } assert.fail(`expected ${code}`); };
 const tokens = () => { let value; return { async get() { return value; }, async set(token) { value = token; } }; };
 const as = async (id, kind = "cosmic") => { const api = await connect({ home, app: { id, name: `Synthetic ${id}`, kind }, tokens: tokens() }); clients.push(api); return api; };
-async function pending(ui, kind) { for (let tries = 0; tries < 50; tries++) { const row = (await ui.prompts.list(true)).find(prompt => prompt.kind === kind); if (row) return row; } throw new Error(`no ${kind} prompt`); }
+async function pending(ui, kind) { for (let tries = 0; tries < 50; tries++) { const row = (await ui.prompts.list(true)).find(prompt => prompt.kind === kind); if (row) return row; await new Promise(resolve => setTimeout(resolve, 20)); } throw new Error(`no ${kind} prompt`); }
 const b64u = bytes => Buffer.from(bytes).toString("base64url");
 // Reads authenticator data as a relying party would.
 function parseAuthData(bytes) {

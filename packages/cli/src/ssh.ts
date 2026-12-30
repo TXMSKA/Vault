@@ -52,7 +52,7 @@ export async function runSsh(api: Client, io: CliIO, args: string[]): Promise<nu
   const [sub, ...rest] = args;
   if (sub === "status" && !rest.length) {
     const { busy, own } = await api.sshStatus();
-    io.write(!busy ? copy("Vault's SSH agent is the SSH agent of this computer.", "El agente SSH de Vault es el agente SSH de este equipo.") : own ? copy("Another program is the SSH agent, so Vault answers on its own channel. Servers must be set to use it: vault ssh use <key> <server>.", "Otro programa es el agente SSH, así que Vault responde por un canal propio. Cada servidor debe configurarse para usarlo: vault ssh use <clave> <servidor>.") : copy("Another program is already the SSH agent and Vault's own channel is not available. Turn the other agent off to use Vault for SSH.", "Otro programa ya hace de agente SSH y el canal propio de Vault no está disponible. Hay que apagar el otro agente para usar Vault con SSH."));
+    io.write(!busy ? copy("Vault's SSH agent is the SSH agent of this device.", "El agente SSH de Vault es el agente SSH de este dispositivo.") : own ? copy("Another program is the SSH agent, so Vault answers on its own channel. Servers must be set to use it: vault ssh use <key> <server>.", "Otro programa es el agente SSH, así que Vault responde por un canal propio. Cada servidor debe configurarse para usarlo: vault ssh use <clave> <servidor>.") : copy("Another program is already the SSH agent and Vault's own channel is not available. Turn the other agent off to use Vault for SSH.", "Otro programa ya hace de agente SSH y el canal propio de Vault no está disponible. Hay que apagar el otro agente para usar Vault con SSH."));
     return 0;
   }
   if (sub === "keys" && !rest.length) {

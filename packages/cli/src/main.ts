@@ -28,7 +28,7 @@ import { runImport } from "./import.ts";
 import { installLauncher } from "./launcher.ts";
 import { appFile, install, layout, uninstall } from "./install.ts";
 import { unlocked } from "./unlock.ts";
-import { chosenLanguage, settingLines, weakens, withSetting } from "./settings.ts";
+import { choicesOf, chosenLanguage, minutesTyped, neverWarning, settingLines, weakens, withSetting } from "./settings.ts";
 import { changePassword } from "./password.ts";
 import { quantumUrls, openQuantum } from "./quantum.ts";
 import { localConsent, localHelp, localMessages, runLocal } from "./local.ts";
@@ -40,6 +40,14 @@ import { passkeyBridge } from "./passkey-bridge.ts";
 import { ASK_UNLOCK_REASON, askCommand, askFailure, runAsk } from "./ask.ts";
 import { readPastedLine, waitForSignIn } from "./signin.ts";
 import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { dirname } from "node:path";
+import { commandHelp, formOf, groupHelp, shortHelp } from "./help.ts";
+import { diagnose, unknownCommand } from "./diagnose.ts";
+import { copyValue } from "./clipboard.ts";
+import { installedVersion, versionLabel } from "./update.ts";
+import { secretId } from "vault-core";
 /** One secret value, after the person's proof: Windows Hello over this window, or the master password typed here when Hello is not available. */
 async function revealValue(api: Client, io: CliIO, entry: string, field: string) {
   try { return await api.entries.reveal(entry, field, { hwnd: await foregroundWindow() }); }
@@ -52,7 +60,7 @@ const usage = () => `${mainHelp()}\n\n${localHelp()}\n\n${!windows ? copy("Agent
 const messages: Record<string, [string, string]> = {
   ...localMessages,
   ...extraMessages,
-  sync_existing: ["This computer already has a vault. Export and restore it instead.", "Este dispositivo ya tiene una bóveda. En su lugar, exportarla y restaurarla."],
+  sync_existing: ["This device already has a vault. Export and restore it instead.", "Este dispositivo ya tiene una bóveda. En su lugar, exportarla y restaurarla."],
   sync_unconfigured: ["Set up sync first.", "Primero hay que configurar la sincronización."],
   sync_configured: ["Leave sync before signing out: vault sync leave.", "Para cerrar la sesión, primero dejar la sincronización: vault sync leave."],
   sync_signin_required: ["Sign in to Quantum again: vault sync signin.", "Volver a iniciar sesión en Quantum: vault sync signin."],
@@ -92,9 +100,10 @@ const messages: Record<string, [string, string]> = {
   backup_exists: ["A file already exists at the backup destination.", "Ya existe un archivo en el destino de la copia."],
   backup_verify: ["Vault could not verify the encrypted backup.", "Vault no pudo verificar la copia cifrada."],
   not_verified: ["Vault could not confirm it is you. Nothing ran.", "Vault no pudo confirmar la identidad. No se ejecutó nada."],
-  hello_unavailable: windows ? ["Windows Hello is not available for Vault here. Type the master password instead.", "Windows Hello no está disponible para Vault en este dispositivo. Se puede usar la contraseña maestra."] : ["On this computer Vault takes the master password only. Nothing was changed.", "En este equipo Vault solo admite la contraseña maestra. No se cambió nada."],
+  hello_unavailable: windows ? ["Windows Hello is not available for Vault here. Type the master password instead.", "Windows Hello no está disponible para Vault en este dispositivo. Se puede usar la contraseña maestra."] : ["On this device Vault takes the master password only. Nothing was changed.", "En este dispositivo Vault solo admite la contraseña maestra. No se cambió nada."],
   expired: ["The request expired. Nothing ran.", "El pedido venció. No se ejecutó nada."],
   not_pending: ["That request was already answered.", "Ese pedido ya tuvo respuesta."],
+  computer_not_found: ["No device with that name. vault settings lists them.", "No hay un dispositivo con ese nombre. vault settings los muestra."],
   run_not_found: ["Vault has no request with that id. It ended more than 10 minutes ago, or the service restarted.", "Vault no tiene un pedido con ese id. Terminó hace más de 10 minutos o el servicio se reinició."],
   window_open: ["Vault is still open. Close it and run this again. Nothing was deleted.", "Vault sigue abierto. Cerrarlo y volver a ejecutar este comando. No se borró nada."],
   busy: ["Vault is busy. Try again in a moment.", "Vault está ocupado. Se puede volver a intentar en un momento."],
@@ -106,8 +115,29 @@ const messages: Record<string, [string, string]> = {
 };
 const fullText = (fields: Record<string, string>) => { const held = Number(fields.held) > 0; return copy(`This file has ${fields.entries} entries${held ? ` and Vault already holds ${fields.held}` : ""}, and Vault keeps at most ${fields.limit}. Nothing was imported.`, `Este archivo tiene ${fields.entries} entradas${held ? ` y Vault ya guarda ${fields.held}` : ""}, y Vault guarda como máximo ${fields.limit}. No se importó nada.`); };
 /** `write` and `error` print a line; `out` and `err` pass a command's output through as it came. */
-export type CliIO = { input?(): Promise<Buffer>; /** A line the person pastes while a command waits; nothing once `signal` ends the wait or the input closes. */ line?(signal: AbortSignal): Promise<string | undefined>; /** Ends a command that waits for the person (a pairing), as Ctrl+C does. */ signal?: AbortSignal; isTTY(): boolean; ask(label: string): Promise<string>; write(text: string): void; error(text: string): void; out(text: string): void; err(text: string): void };
+export type CliIO = { input?(): Promise<Buffer>; /** A line the person pastes while a command waits; nothing once `signal` ends the wait or the input closes. */ line?(signal: AbortSignal): Promise<string | undefined>; /** Ends a command that waits for the person (a pairing), as Ctrl+C does. */ signal?: AbortSignal; /** The width of the terminal; 80 when nothing says it. */ columns?: number; /** Opens or fronts the Vault app; replaced by tests. */ openApp?(app: string): Promise<boolean>; /** The clipboard of `vault copy` and how long a value stays in it; replaced by tests. */ clipboard?(): { copy(value: string): Promise<void>; close(): Promise<void> }; clipboardMs?: number; isTTY(): boolean; ask(label: string): Promise<string>; write(text: string): void; error(text: string): void; out(text: string): void; err(text: string): void };
 const terminal: CliIO = { isTTY: () => !!process.stdin.isTTY, ask: hiddenPrompt, line: readPastedLine, write: text => process.stdout.write(`${text}\n`), error: text => process.stderr.write(`${text}\n`), out: text => process.stdout.write(text), err: text => process.stderr.write(text) };
+/** Starting the app while it is open brings its window to the front; while it is closed, opens it. It is given no power: the person answers there. */
+async function openApp(app: string): Promise<boolean> {
+  const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
+  try { const child = spawn(app, [], { cwd: dirname(app), env, shell: false, detached: true, windowsHide: false, stdio: "ignore" }); await once(child, "spawn"); child.unref(); return true; }
+  catch { return false; }
+}
+// Options whose next word is their value, so that a value of "-h" is not taken for a question about the command.
+const VALUED = new Set(["--label", "--note", "--title", "--field", "--secret", "--generate", "--apps", "--agent", "--project", "--batch", "--from", "--prefer", "--kit", "--app", "--kind", "--length", "--api", "--site", "--attach", "--file"]);
+/** The help, which never connects, starts the service or asks anything; nothing when the words do not ask for it. After "--" they belong to the command. */
+function helpFor(args: string[], io: CliIO): number | undefined {
+  const cut = args.indexOf("--"), head = cut < 0 ? args : args.slice(0, cut);
+  const flag = head.some((word, i) => (word === "--help" || word === "-h") && !VALUED.has(head[i - 1]));
+  if (!flag && head[0] !== "help") return undefined;
+  const words = head.filter(word => !word.startsWith("-")); if (words[0] === "help" && !(words.length === 1 && flag)) words.shift();
+  const width = io.columns ?? process.stdout.columns ?? 80;
+  if (head.includes("--all") && !words.length) { io.write(usage()); return 0; }
+  if (!words.length) { io.write(shortHelp(width)); return 0; }
+  const found = (words.length === 1 || words[1] === undefined ? groupHelp(words[0], width) : undefined) ?? commandHelp(words.slice(0, 2).join(" "), width) ?? commandHelp(words[0], width);
+  if (found === undefined) { io.error(unknownCommand(words[0])); return 2; }
+  io.write(found); return 0;
+}
 async function confirmValues(io: CliIO) {
   if (!io.isTTY()) throw new VaultClientError("terminal_required");
   const answer = await io.ask(copy("Allow this command to read a value? (y/n): ", "¿Permitir que este comando lea un valor? (s/n): "));
@@ -130,7 +160,7 @@ async function kit(filename: string, operation: () => Promise<{ recovery: string
 async function setHello(api: Client, io: CliIO, value: string) {
   if (value !== "on" && value !== "off") throw new VaultClientError("invalid");
   // Windows Hello is neither offered nor named elsewhere.
-  if (!windows) { if (value === "on") throw new VaultClientError("hello_unavailable"); io.write(copy("Only the master password unlocks Vault on this computer.", "En este equipo, Vault solo se desbloquea con la contraseña maestra.")); return; }
+  if (!windows) { if (value === "on") throw new VaultClientError("hello_unavailable"); io.write(copy("Only the master password unlocks Vault on this device.", "En este dispositivo, Vault solo se desbloquea con la contraseña maestra.")); return; }
   const hello = (await api.status()).hello;
   if (value === "on") {
     if (!hello?.available) throw new VaultClientError("hello_unavailable");
@@ -143,11 +173,59 @@ async function setHello(api: Client, io: CliIO, value: string) {
     io.write(copy("Windows Hello no longer unlocks Vault. The master password is needed to unlock it.", "Windows Hello ya no desbloquea Vault. Para desbloquearlo hace falta la contraseña maestra."));
   }
 }
+/**
+ * `vault settings set approve [<device>|phones] <minutes>`, `set requests <minutes>` and `set allow <minutes>`. The service says when a change lasts longer than before and asks
+ * the person's proof for it; "never" is warned about and takes the master password itself.
+ */
+async function setTiming(api: Client, io: CliIO, key: "approve" | "requests" | "allow", words: string[]) {
+  const view = await api.settings.get(), [target, value] = words.length === 2 ? words : [undefined, words[0]], phones = target === "phones";
+  const minutes = minutesTyped(value, phones);
+  // Refused before anything travels: NaN would arrive as null, which is never.
+  if (Number.isNaN(minutes)) throw new VaultClientError("invalid");
+  let before: unknown, send: (proof?: ExportProof) => Promise<unknown>;
+  if (key === "requests" || key === "allow") {
+    const stored = key === "requests" ? "requestMinutes" : "allowMinutes";
+    if (target !== undefined) throw new VaultClientError("invalid");
+    before = view[stored]; send = proof => api.settings.set({ ...choicesOf(view), [stored]: minutes as never }, proof);
+  } else if (phones) {
+    before = view.phoneMinutes; send = proof => api.settings.set({ ...choicesOf(view), phoneMinutes: minutes }, proof);
+  } else {
+    const wanted = target?.toLowerCase();
+    const found = view.computers.filter(row => wanted === undefined ? row.own : row.id === wanted || row.name.toLowerCase() === wanted);
+    if (found.length !== 1) throw new VaultClientError(found.length ? "ambiguous" : "computer_not_found");
+    const computer = found[0]; before = computer.approveMinutes;
+    send = proof => api.settings.setComputer(computer.id, minutes as never, proof);
+  }
+  const inheritsNever = minutes === "computer" && before !== "computer" && view.computers.some(row => row.approveMinutes === null);
+  if ((minutes === null || inheritsNever) && before !== null) {
+    if (!io.isTTY()) throw new VaultClientError("terminal_required");
+    io.write(neverWarning());
+    const masterPassword = await io.ask(copy("Master password: ", "Contraseña maestra: "));
+    try { await send({ masterPassword }); }
+    catch (error) { if (error instanceof VaultClientError && error.code === "locked") throw new VaultClientError("not_verified"); throw error; }
+  } else {
+    try { await send(); }
+    catch (error) { if (!(error instanceof VaultClientError && error.code === "proof_required")) throw error; await proven(io, send); }
+  }
+  io.write(copy(`The setting ${visible(words.length === 2 ? `${key} ${target}` : key)} is now ${visible(value)}.`, `El ajuste ${visible(words.length === 2 ? `${key} ${target}` : key)} ahora es ${visible(value)}.`));
+}
+/** The id of the entry named by its id or title; with several of that title, they are listed so that the id can be used. */
+async function entryNamed(api: Client, io: CliIO, ref: string): Promise<string> {
+  try { return (await findEntry(api, ref)).entry.id; }
+  catch (error) {
+    if (error instanceof VaultClientError && error.code === "ambiguous")
+      for (const { entry } of (await api.entries.list()).filter(row => row.entry.title.toLowerCase() === ref.toLowerCase())) io.error(`${entry.id} | ${visible(entry.title)}`);
+    throw error;
+  }
+}
 export async function main(args = process.argv.slice(2), io: CliIO = terminal): Promise<number> {
   const home = resolveHome(); let api: Client | undefined;
   // The language of Vault's settings, when the person chose one, rules every word this command prints; else the system's does.
   useLanguage(chosenLanguage(home));
   try {
+    if (args.length === 1 && ["--version", "-v", "version"].includes(args[0])) { io.write(`Vault ${versionLabel(await installedVersion())}`); return 0; }
+    if (args.length === 2 && args[0] === "local" && ["help", "--help"].includes(args[1])) { io.write(localHelp()); return 0; }
+    const helped = helpFor(args, io); if (helped !== undefined) return helped;
     // --terminal keeps the password and approval prompts in this terminal even when the Vault app is installed; after "--" it belongs to the command.
     const cut = args.indexOf("--"), head = cut < 0 ? args : args.slice(0, cut), flagged = head.filter(arg => arg === "--terminal").length;
     if (flagged > 1) throw new VaultClientError("invalid");
@@ -161,10 +239,10 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
       api = await connect({ home, app: { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } }); return await passkeyBridge(api, process.stdin, line => { process.stdout.write(`${line}\n`); }, installedApp(home) !== undefined);
     }
     const [command = "help", sub, third] = args;
-    if (command === "local" && args.length === 2 && ["help", "--help"].includes(sub)) { io.write(localHelp()); return 0; }
     if (flagged && ["signing", "sign", "ask"].includes(command)) { io.error("invalid"); return SIGNING_EXITS.invalid; }
-    if (flagged && !["unlock", "approve", "get", "import", "export", "restore", "run", "sync", "local", "phones", "add", "edit", "rm", "list", "ssh", "file", "erase", "keys"].includes(command)) throw new VaultClientError("invalid");
-    if (command === "help" && args.length <= 1) { io.write(usage()); return 0; }
+    if (flagged && !["unlock", "approve", "get", "import", "export", "restore", "run", "sync", "local", "phones", "add", "edit", "rm", "list", "ssh", "file", "erase", "keys", "copy"].includes(command)) throw new VaultClientError("invalid");
+    // `vault` alone outside a terminal prints everything, as before.
+    if (args.length === 0) { io.write(usage()); return 0; }
     if (command === "serve" && args.length === 1) { await serve(); return 0; }
     if (command === "dev-install" && args.length === 1) {
       prepareHome(home); await atomicJson(join(home, "install.json"), { version: 1, command: process.execPath, args: [fileURLToPath(new URL(`../../service/src/main${extname(import.meta.url)}`, import.meta.url))], ...process.platform === "win32" ? { helper: fileURLToPath(new URL("../../helper/bin/vault-helper.exe", import.meta.url)) } : {} });
@@ -200,7 +278,7 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
       const agent = signing.agent !== undefined || !io.isTTY() ? signing.agent ?? "agent" : undefined;
       try {
         api = await connect({ home, app: agent ? { id: agent, name: AGENTS[agent] ?? agent, kind: "agent" } : { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } });
-        if (!agent && signing.action === "public") await unlocked(api, io, installedApp(home) !== undefined, "vault signing", false, true);
+        if (!agent && signing.action === "public") await unlocked(api, io, installedApp(home) !== undefined, "vault signing", false, true, true);
         return await runSigning(api, io, signing, io.input ?? (() => readInput(process.stdin)), !windows && installedApp(home) === undefined, agent ? () => unlockForAgent(true, PUBLIC_UNLOCK_REASON) : undefined);
       } catch (error) {
         const code = error instanceof VaultClientError ? error.code : "failure";
@@ -220,6 +298,8 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
       } catch (error) { const shown = askFailure(error); io.error(shown); return SIGNING_EXITS[shown] ?? 1; }
     }
     // The commands that do what the app does: each asks for the master password or Windows Hello itself (hidden, in this terminal) before it grants power or touches the vault, and the service asks again.
+    // A person who mistyped hears it before anything is started or asked.
+    if (io.isTTY() && diagnose(args, formOf)) throw new VaultClientError("invalid");
     if (command === "generate") { generateCommand(args.slice(1), line => io.write(line)); return 0; }
     if (command === "update") { if (args.length !== 1) throw new VaultClientError("invalid"); return await runUpdate(io); }
     if (["phones", "add", "edit", "rm", "list", "ssh", "file", "erase"].includes(command)) {
@@ -244,29 +324,43 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
     const importing = command === "import" && !dotenv ? (() => { try { const found = parseFlags(args.slice(1), { values: ["--from", "--prefer"] }); return found.positional.length === 1 && (found.value["--from"] === undefined || SOURCES.includes(found.value["--from"])) && (found.value["--prefer"] === undefined || ["file", "vault"].includes(found.value["--prefer"])) ? found : undefined; } catch { return undefined; } })() : undefined;
     const syncing = command === "sync" && (["status", "now", "conflicts", "leave", "signout"].includes(sub) && args.length === 2 || ["setup", "restore", "dismiss"].includes(sub) && args.length === 3 || sub === "join" && (args.length === 3 || args.length === 4 && args[3] === "--recovery") || sub === "switch" && args.length === 3 && third === "--quantum" || !!signin), quantum = syncing && third === "--quantum";
     const local = command === "local" && (["status", "default", "retry"].includes(sub) && args.length === 2 || sub === "change" && args.length === 3 || sub === "join" && (args.length === 3 || args.length === 4 && args[3] === "--recovery")) ? sub : syncing && !quantum && ["setup", "join"].includes(sub) ? sub === "setup" ? "change" : "join" : undefined;
-    const valid = local || syncing || ["status", "unlock", "lock", "approve", "keys"].includes(command) && args.length === 1 || command === "approve" && args.length === 2 && sub === "--all" || ["create", "recover"].includes(command) && args.length === 3 && sub === "--kit" || command === "apps" && (args.length === 1 || args.length === 3 && ["allow", "revoke"].includes(sub)) || command === "settings" && (args.length === 1 || args.length === 4 && sub === "set") || command === "password" && sub === "change" && args.length === 2 || !!options || dotenv || !!importing || command === "keys" && sub === "revoke" && args.length === 4 || ["export", "restore", "reject"].includes(command) && args.length === 2;
+    const valid = local || syncing || ["status", "unlock", "lock", "approve", "approvals", "keys"].includes(command) && args.length === 1 || command === "approve" && args.length === 2 && sub === "--all" || ["create", "recover"].includes(command) && args.length === 3 && sub === "--kit" || command === "apps" && (args.length === 1 || args.length === 3 && ["allow", "revoke"].includes(sub)) || command === "settings" && (args.length === 1 || args.length === 3 && sub === "approve-all" && third === "off" || args.length === 4 && sub === "set" || args.length === 5 && sub === "set" && third === "approve") || command === "password" && sub === "change" && args.length === 2 || !!options || dotenv || !!importing || command === "keys" && sub === "revoke" && args.length === 4 || ["export", "restore", "reject"].includes(command) && args.length === 2;
     const get = command === "get" && (args.length === 2 || args.length === 3 || args.length === 4 && args[3] === "--reveal");
-    if (!valid && !get) throw new VaultClientError("invalid");
+    const copying = command === "copy" && (args.length === 2 || args.length === 3) && !args.slice(1).some(word => word.startsWith("--"));
+    if (!valid && !get && !copying) throw new VaultClientError("invalid");
     // Where a command needs the person's password or approval, an installed Vault app asks in its window unless --terminal was given.
-    const asks = ["unlock", "approve", "get", "import", "export", "restore", "run", "keys"].includes(command) || syncing && ["setup", "switch", "now", "conflicts", "restore", "dismiss"].includes(sub) || local !== undefined && ["change", "default", "retry"].includes(local);
+    const asks = ["unlock", "approve", "get", "copy", "import", "export", "restore", "run", "keys"].includes(command) || syncing && ["setup", "switch", "now", "conflicts", "restore", "dismiss"].includes(sub) || local !== undefined && ["change", "default", "retry"].includes(local);
     if (flagged && !asks) throw new VaultClientError("invalid");
     const viaApp = asks && !flagged && installedApp(home) !== undefined;
-    if (command === "approve" && viaApp) { io.write(copy("Approvals happen in Vault's window.", "Las aprobaciones se hacen en la ventana de Vault.")); return 0; }
+    if (command === "approve" && viaApp) {
+      // With nobody at a terminal no window is brought up; the answer stays the one programs know.
+      if (!io.isTTY()) { io.write(copy("Approvals happen in Vault's window.", "Las aprobaciones se hacen en la ventana de Vault.")); return 0; }
+      if (!await (io.openApp ?? openApp)(installedApp(home)!)) { io.error(copy("Vault could not open its window. To answer here: vault approve --terminal.", "Vault no pudo abrir su ventana. Para responder en esta terminal: vault approve --terminal.")); return 1; }
+      io.write(copy("The requests are in Vault's window.", "Los pedidos están en la ventana de Vault.")); return 0;
+    }
     if (get && args.at(-1) !== "--reveal") { io.write(copy("Add --reveal to print a field value after terminal confirmation.", "Con --reveal se muestra el valor de un campo después de confirmar en la terminal.")); return 0; }
-    if (get) await confirmValues(io);
+    if (get || copying) await confirmValues(io);
     if (local === "change" || local === "join") await localConsent(io);
     if (!local && syncing && ["setup", "join", "switch"].includes(sub)) {
       if (!io.isTTY()) throw new VaultClientError("terminal_required");
       io.write(copy("Encrypted copies of every entry and attachment are stored in the Cosmic account on Quantum. Quantum cannot read them. Keep the master password and the recovery kit yourself.", "Se guardan copias cifradas de cada entrada y adjunto en la cuenta Cosmic, en Quantum. Quantum no puede leerlas. Guardar la contraseña maestra y el kit de recuperación queda a cargo de cada persona."));
       if (!yes(await io.ask(copy("Continue? (y/n): ", "¿Continuar? (s/n): ")))) throw new VaultClientError("cancelled");
     }
-    if (command === "approve" && !io.isTTY()) throw new VaultClientError("terminal_required");
+    if ((command === "approve" || command === "approvals") && !io.isTTY()) throw new VaultClientError("terminal_required");
     // Without a terminal, or when named, the caller is an agent: it may only propose runs for a person to approve.
     const agent = options && (options.agent !== undefined || !io.isTTY()) ? options.agent ?? "agent" : undefined;
     api = await connect({ home, app: agent ? { id: agent, name: AGENTS[agent] ?? agent, kind: "agent" } : { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } });
+    if (command === "approvals") {
+      await unlocked(api, io, false, "vault approvals");
+      const { rules } = await api.approvals.always(), { approveAll } = await api.status();
+      if (approveAll) io.write(approveAll.until === null ? copy("Everything until restart.", "Todo hasta reiniciar.") : copy(`Everything until ${approveAll.until}.`, `Todo hasta ${approveAll.until}.`));
+      if (!rules.length && !approveAll) io.write(copy("No advance approvals.", "No hay aprobaciones por adelantado."));
+      for (const rule of rules) io.write(`${rule.id} | ${visible(rule.app.name)} | ${visible(rule.title)} | ${visible(rule.detail)}`);
+      return 0;
+    }
     if (local) { await runLocal(api, io, local, third, args[3] === "--recovery", viaApp); return 0; }
     // With no window and no terminal nobody can be asked, and the keys answer that Vault is locked.
-    if (["get", "import", "export", "restore"].includes(command) || command === "keys" && (viaApp || io.isTTY() || (await api.status()).phoneUnlock)) await unlocked(api, io, viaApp, `vault ${command}`, false, command === "keys");
+    if (["get", "copy", "import", "export", "restore"].includes(command) || command === "keys" && (viaApp || io.isTTY() || (await api.status()).phoneUnlock)) await unlocked(api, io, viaApp, `vault ${command}`, false, command === "keys", command === "keys");
     if (syncing) {
       const service = api;
       // Signing in or out rewrites where this vault goes; with no vault yet (a computer about to join) there is nothing to prove against.
@@ -304,21 +398,21 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
         if (account.signedIn || account.sync) io.write(copy(`Managed sync: ${account.managedSync === true ? "allowed" : account.managedSync === false ? "plan required" : "unknown"}.`, `Sincronización administrada: ${account.managedSync === true ? "permitida" : account.managedSync === false ? "requiere un plan" : "sin confirmar"}.`));
         if (account.signedIn) for (const policy of (await api.sync.status()).missingPolicies ?? []) io.write(copy(`Acceptance required: ${visible(policy.id)} (${visible(policy.version)}). Review: ${visible(policy.url)}`, `Aceptación requerida: ${visible(policy.id)} (${visible(policy.version)}). Revisar: ${visible(policy.url)}`));
         io.write(copy(`Last synced: ${account.lastSynced ?? "-"}`, `Última sincronización: ${account.lastSynced ?? "-"}`));
-        io.write(copy(`Computers: ${account.computers}. Pending changes: ${account.pending}. Conflicts: ${account.conflicts}.`, `Dispositivos: ${account.computers}. Cambios pendientes: ${account.pending}. Conflictos: ${account.conflicts}.`));
+        io.write(copy(`Devices: ${account.computers}. Pending changes: ${account.pending}. Conflicts: ${account.conflicts}.`, `Dispositivos: ${account.computers}. Cambios pendientes: ${account.pending}. Conflictos: ${account.conflicts}.`));
         if (account.problem) io.write(messages[account.problem] ? copy(...messages[account.problem]) : visible(account.problem));
       } else if (sub === "signin") { const result = await guarded(proof => service.sync.quantum.signIn(signin!.api, signin!.site, proof)); io.write(result.url); openQuantum(result.url); const { account } = await waitForSignIn(io, result.url, () => service.sync.quantum.wait(result.id)); io.write(copy(`Signed in as ${visible(account)}.`, `Se inició sesión como ${visible(account)}.`)); }
       else if (sub === "signout") { await guarded(proof => service.sync.quantum.signOut(proof)); io.write(copy("Signed out of Quantum.", "Se cerró la sesión en Quantum.")); }
       else if (sub === "setup") { if (!await finishSync(() => proven(io, proof => service.sync.setupQuantum(proof)))) return 1; io.write(copy("Sync configured.", "Se configuró la sincronización.")); }
-      else if (sub === "join") { const recovery = args[3] === "--recovery", secret = await io.ask(copy(recovery ? "Recovery key: " : "Master password: ", recovery ? "Clave de recuperación: " : "Contraseña maestra: ")), credentials = recovery ? { recovery: secret } : { password: secret }; if (!await finishSync(() => service.sync.joinQuantum(credentials))) return 1; io.write(copy("This computer joined Vault.", "Este dispositivo se unió a Vault.")); }
+      else if (sub === "join") { const recovery = args[3] === "--recovery", secret = await io.ask(copy(recovery ? "Recovery key: " : "Master password: ", recovery ? "Clave de recuperación: " : "Contraseña maestra: ")), credentials = recovery ? { recovery: secret } : { password: secret }; if (!await finishSync(() => service.sync.joinQuantum(credentials))) return 1; io.write(copy("This device joined Vault.", "Este dispositivo se unió a Vault.")); }
       else if (sub === "switch") { if (!await finishSync(() => proven(io, proof => service.sync.switchToQuantum(proof)))) return 1; io.write(copy("Sync switched to Quantum.", "Se cambió la sincronización a Quantum.")); }
-      else if (sub === "now") { if (!await finishSync(() => service.sync.now())) return 1; io.write(copy("Sync finished. This computer is up to date.", "Terminó la sincronización. Este dispositivo está al día.")); }
+      else if (sub === "now") { if (!await finishSync(() => service.sync.now())) return 1; io.write(copy("Sync finished. This device is up to date.", "Terminó la sincronización. Este dispositivo está al día.")); }
       else if (sub === "conflicts") { const conflicts = await api.sync.conflicts(); if (!conflicts.length) io.write(copy("No conflicts.", "No hay conflictos.")); for (const row of conflicts) io.write(`${row.id} | ${row.kind ?? copy("envelope", "bóveda")} | ${visible(row.title)} | ${row.deviceId} | ${row.time}${row.deleted ? copy(" | deleted", " | eliminada") : ""}`); }
       else if (sub === "restore") { await proven(io, proof => service.sync.restore(third, proof)); io.write(copy("The saved version was restored as a new change.", "Se restauró la versión guardada como un cambio nuevo.")); }
       else if (sub === "dismiss") { await proven(io, proof => service.sync.dismiss(third, proof)); io.write(copy("The saved version was dismissed.", "Se descartó la versión guardada.")); }
       else {
         if (!(await api.account.status()).sync) { io.write(copy("Cosmic sync is off. To return Local to the Vault home, run vault local default.", "La sincronización de Cosmic está desactivada. Para usar la carpeta predeterminada, ejecutar vault local default.")); return 0; }
         if (!io.isTTY()) throw new VaultClientError("terminal_required");
-        const removeCopies = yes(await io.ask(copy("Remove this computer's copies from Cosmic? (y/n): ", "¿Quitar las copias de este dispositivo de Cosmic? (s/n): ")));
+        const removeCopies = yes(await io.ask(copy("Remove this device's copies from Cosmic? (y/n): ", "¿Quitar las copias de este dispositivo de Cosmic? (s/n): ")));
         await proven(io, proof => api!.account.disconnect({ removeCopies, signOut: false }, proof)); io.write(copy("Cosmic sync disconnected.", "Se desconectó la sincronización de Cosmic."));
       }
     }
@@ -346,23 +440,35 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
       for (const { entry } of entries) io.write(`${visible(entry.title)} | ${visible(keyApps(entry).join(", ") || "-")}`);
     } else if (command === "settings") {
       if (sub === "set" && third === "hello") await setHello(api, io, args[3]);
-      else if (sub === "set") { const before = await api.settings.get(), next = withSetting(before, third, args[3]); if (weakens(before, next)) await proven(io, proof => api!.settings.set(next, proof)); else await api.settings.set(next); io.write(copy(`The setting ${visible(third)} is now ${visible(args[3])}.`, `El ajuste ${visible(third)} ahora es ${visible(args[3])}.`)); }
-      else for (const line of settingLines(await api.settings.get(), (await api.status()).hello)) io.write(line);
+      else if (sub === "set" && (third === "approve" || third === "requests" || third === "allow")) await setTiming(api, io, third, args.slice(3));
+      else if (sub === "approve-all") { await api.approvals.stop(); io.write(copy("Requests are asked again from now on.", "Desde ahora se vuelve a preguntar por cada pedido.")); }
+      else if (sub === "set") { const before = choicesOf(await api.settings.get()), next = withSetting(before, third, args[3]); if (weakens(before, next)) await proven(io, proof => api!.settings.set(next, proof)); else await api.settings.set(next); io.write(copy(`The setting ${visible(third)} is now ${visible(args[3])}.`, `El ajuste ${visible(third)} ahora es ${visible(args[3])}.`)); }
+      else { const view = await api.settings.get(), status = await api.status(); for (const line of settingLines(view, status.hello, visible, status.approveAll)) io.write(line); }
     } else if (command === "run") return await run(api, io, options!, agent, viaApp);
     else if (command === "approve") return await approve(api, io, sub === "--all");
     else if (command === "reject") { await api.runs.reject(sub); io.write(copy("Request rejected. Nothing ran.", "Pedido rechazado. No se ejecutó nada.")); }
+    else if (command === "copy") {
+      const found = await entryNamed(api, io, sub), row = await api.entries.get(found), entry = row.entry, family = familyOf(entry.kind);
+      // The main value of each family: the password or key, the card number, the public half of a key, the text of a note.
+      const id = third ?? (family === "key" ? secretId(entry.kind) : family === "card" ? "number" : family === "note" ? "@note" : "publicKey");
+      const field = entry.fields.find(item => item.id === id);
+      if (!field && !(id === "@note" || id === "note" && family === "note")) throw new VaultClientError("not_found");
+      const value = !field ? (await revealValue(api, io, found, "@note")).value : secretField(entry, field) ? (await revealValue(api, io, found, id)).value : field.value;
+      if (!value) throw new VaultClientError("not_found");
+      await copyValue(io, value, visible(entry.title));
+    }
     else if (command === "get") {
-      const name = third === "--reveal" ? "password" : third, row = await api.entries.get(sub), field = row.entry.fields.find(field => field.id === name);
+      const found = await entryNamed(api, io, sub), name = third === "--reveal" ? "password" : third, row = await api.entries.get(found), field = row.entry.fields.find(field => field.id === name);
       // A secure note's text is withheld like any secret; "vault get <note> --reveal" (or the name "note") asks for it with the same proof.
       const secureNote = familyOf(row.entry.kind) === "note";
       if (!field && (name === "note" || third === "--reveal" && secureNote)) {
-        if (secureNote) io.write((await revealValue(api, io, sub, "@note")).value);
+        if (secureNote) io.write((await revealValue(api, io, found, "@note")).value);
         else if (row.entry.note) io.write(row.entry.note); else throw new VaultClientError("not_found");
         return 0;
       }
       if (!field) throw new VaultClientError("not_found");
       // The service withholds secret values from the console: they come only after Windows Hello or the master password.
-      io.write(secretField(row.entry, field) ? (await revealValue(api, io, sub, name)).value : field.value);
+      io.write(secretField(row.entry, field) ? (await revealValue(api, io, found, name)).value : field.value);
     }
     else if (dotenv) {
       const file = resolve(sub), text = await readCapped(file), counts = await proven(io, proof => api!.importEnv(args[5], text, proof)), shown = visible(file);
@@ -389,10 +495,14 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
     return 0;
   } catch (error) {
     const code = error instanceof VaultClientError ? error.code : "failure"; if (process.env.VAULT_CLI_DEBUG && !messages[code]) console.error(code, error);
+    if (code === "clipboard") return 1; // said where it failed
+    // A person at a terminal is told what is wrong with what was typed; a program reads the line it always read.
+    const wrong = code === "invalid" && io.isTTY() ? diagnose(args, formOf) : undefined;
+    if (wrong) { io.error(wrong); return 2; }
     const message = args[0] === "export" && code === "local_inside_home"
       ? copy("Choose a backup destination outside the Vault data folders.", "Elegir un destino para la copia fuera de las carpetas de datos de Vault.")
       : copy(...messages[code] ?? ["Vault could not complete the operation.", "Vault no pudo completar la operación."]);
-    io.error(code === "vault_full" && error instanceof VaultClientError && error.fields?.entries && error.fields.limit ? fullText(error.fields) : code === "mapping_required" && error instanceof VaultClientError && error.fields?.columns ? `${message} ${copy("Columns found", "Columnas encontradas")}: ${visible(error.fields.columns)}.` : message);
+    io.error(code === "vault_full" && error instanceof VaultClientError && error.fields?.entries && error.fields.limit ? fullText(error.fields) : code === "limited" && error instanceof VaultClientError && error.fields?.waiting ? copy("Too many requests are waiting for an answer. Approving or rejecting one of them makes room.", "Hay demasiados pedidos esperando respuesta. Aprobar o rechazar alguno deja lugar.") : code === "mapping_required" && error instanceof VaultClientError && error.fields?.columns ? `${message} ${copy("Columns found", "Columnas encontradas")}: ${visible(error.fields.columns)}.` : message);
     return code === "invalid" ? 2 : 1;
   }
   finally { if (api) await api.close().catch(() => undefined); }

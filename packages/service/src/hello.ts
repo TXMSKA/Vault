@@ -16,13 +16,27 @@ export async function dpapi(bytes: Uint8Array, decrypt = false, options?: Helper
   } catch { throw new VaultError("unavailable"); }
   finally { input.fill(0); }
 }
+/** Runs a wait for the person outside the service's queue. */
+export type Aside = <T>(wait: () => Promise<T>) => Promise<T>;
 /** How long what the helper said about Windows Hello is trusted before it is asked again. */
 export const HELLO_CHECK_MS = 60000;
 export function helloAdapter(home: string, vault: Vault) {
   const filename = join(home, "secrets", "hello.json");
-  const forMemory = (memory: VaultMemory, signal?: AbortSignal) => {
+  // Windows shows one question at a time, and an answer given to a Hello that was turned off meanwhile counts for nothing.
+  let asking: Promise<unknown> = Promise.resolve(), turnedOff = 0;
+  const forMemory = (memory: VaultMemory, signal?: AbortSignal, aside: Aside = wait => wait()) => {
     const options = { home, signal };
-    const run = <V extends HelperVerb>(verb: V, body: HelperRequest<V>) => runHelper(verb, body, options);
+    const run = async <V extends HelperVerb>(verb: V, body: HelperRequest<V>) => {
+      // Even the availability check can wait on Windows. Check again after rejoining the queue.
+      const at = turnedOff, ticket = memory.ticket();
+      const answer = await aside(() => {
+        if (verb !== "hello-verify") return runHelper(verb, body, options);
+        const mine = asking.catch(() => undefined).then(() => runHelper(verb, body, options)); asking = mine;
+        return mine;
+      });
+      if (at !== turnedOff || verb === "hello-available" && !memory.current(ticket)) throw new VaultError("locked");
+      return answer;
+    };
     return createHelloAdapter(vault.store, { protect: bytes => dpapi(bytes, false, options), unprotect: bytes => dpapi(bytes, true, options) }, {
       async read() { try { return JSON.parse(await readCapped(filename, 24000)) as WrappedKey; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw new VaultError("unavailable"); } },
       write: value => atomicJson(filename, value), remove: () => rm(filename, { force: true }),
@@ -32,7 +46,12 @@ export function helloAdapter(home: string, vault: Vault) {
   let known = false, checked = 0, checking = false;
   return {
     ...adapter,
-    forRequest: (signal?: AbortSignal) => forMemory(vault.memory, signal),
+    /** What a route uses: its question goes away with whoever asked, and waits aside, out of the queue. The proof of an export opens a memory of its own and never the shared one. */
+    forRequest: (signal?: AbortSignal, aside?: Aside) => {
+      const own = forMemory(vault.memory, signal, aside);
+      return { ...own, disable: () => { turnedOff++; return own.disable(); }, unlockForExport: (memory: VaultMemory, hwnd: bigint) => forMemory(memory, signal, aside).unlock(hwnd) };
+    },
+    disable: () => { turnedOff++; return adapter.disable(); },
     unlockForExport: (memory: VaultMemory, hwnd: bigint, signal?: AbortSignal) => forMemory(memory, signal).unlock(hwnd),
     /**
      * Keeps Hello working across a change of the master password: the wrapped vault key is the same, only the envelope version it is tied to moves on. A wrapped key tied to some

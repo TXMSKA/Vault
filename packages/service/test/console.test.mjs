@@ -66,7 +66,7 @@ try {
   if (windows) console.log("Skipped on this system: the command line's answers about SSH and Windows Hello, and the desktop clipboard of Linux (other systems only).");
   else {
     stage = "what the command says here";
-    out.length = 0; check(await main(["help"], io), 0); check(out.join("\n").includes("Windows Hello"), false);
+    out.length = 0; check(await main(["help", "--all"], io), 0); check(out.join("\n").includes("Windows Hello"), false);
     out.length = 0; check(await main(["ssh", "status"], io), 0); check(out.length, 1); check(out[0].includes("not an SSH agent on Linux yet"), true);
     for (const args of [["ssh", "use", "a", "b"], ["ssh", "add", "a", "b", "192.0.2.1"], ["ssh", "hosts", "a"], ["ssh", "drop", "a", "b"]]) {
       err.length = 0; check(await main(args, io), 1); check(err.length, 1); check(err[0].includes("not an SSH agent on Linux yet"), true);

@@ -11,6 +11,11 @@ import type { StoredEntry, StoredEnvelope, VaultStore } from "./store.js";
 type Row = { version: number; value: unknown };
 type Owner = { pid: number; token: string; time: number };
 const identities = new Map<string, object>();
+/**
+ * A file changed this lately is read again every time and never kept: two writes in one tick of the file system's clock, of the same length, would leave the same stamp.
+ * Longer than the coarsest stamp of a file system a folder may sit on (two seconds, FAT).
+ */
+const SETTLED_NS = 3_000_000_000n;
 export type FileStoreOptions = { lockTimeoutMs?: number; staleLockMs?: number };
 const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 function errno(error: unknown, code: string): boolean { return !!error && typeof error === "object" && "code" in error && error.code === code; }
@@ -54,6 +59,8 @@ export class FileVaultStore implements VaultStore {
   readonly identity: object;
   private timeout: number;
   private stale: number;
+  /** Sealed rows already read, each with the stamp its file had just before the read. Nothing decrypted, and never handed out: callers get copies. */
+  private kept = new Map<string, { stamp: string; row: StoredEntry }>();
   constructor(folder = defaultVaultFolder(), options: FileStoreOptions = {}) {
     this.folder = resolve(folder); this.timeout = options.lockTimeoutMs ?? 10000; this.stale = options.staleLockMs ?? 30000;
     const scope = process.platform === "win32" ? this.folder.toLowerCase() : this.folder;
@@ -71,7 +78,8 @@ export class FileVaultStore implements VaultStore {
     catch (error) { if (errno(error, "ENOENT")) return undefined; throw error; }
     try {
       const stat = await file.stat(); if (!stat.isFile() || stat.size > max) throw new VaultError("invalid");
-      if (process.platform !== "win32") await file.chmod(0o600);
+      // Only when it is not so already: a chmod moves the file's change time, which would make every read look like a change.
+      if (process.platform !== "win32" && (stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
       // One extra byte detects external growth without allocating the maximum row size for every small entry.
       const bytes = Buffer.alloc(stat.size + 1); let count = 0;
       while (count <= stat.size) { const read = await file.read(bytes, count, bytes.length - count, count); if (!read.bytesRead) break; count += read.bytesRead; }
@@ -164,11 +172,31 @@ export class FileVaultStore implements VaultStore {
     for (const name of names) if (id(name.slice(kind.length + 1, -5)).toLowerCase() !== name.slice(kind.length + 1, -5)) throw new VaultError("invalid");
     return names.sort();
   }
+  /**
+   * Every entry row, under the lock. Another process, a folder sync or a person may write these files at any time, so the folder is listed and each file looked at on every call:
+   * a row is taken from memory only while its file has the same size, times and id as when it was read.
+   */
   private async inventory(): Promise<StoredEntry[]> {
-    const names = await this.names("entry", MAX_ENTRIES);
-    const read = async (name: string): Promise<StoredEntry> => { const entry = await this.stored(name); if (!entry) throw new VaultError("unavailable"); return entry; };
+    const names = await this.names("entry", MAX_ENTRIES), kept = new Map<string, { stamp: string; row: StoredEntry }>();
+    const read = async (name: string): Promise<StoredEntry> => {
+      const stamp = await this.stamp(name), known = stamp === null ? undefined : this.kept.get(name);
+      if (known && known.stamp === stamp) { kept.set(name, known); return structuredClone(known.row); }
+      const entry = await this.stored(name); if (!entry) throw new VaultError("unavailable");
+      if (stamp !== null) kept.set(name, { stamp, row: structuredClone(entry) });
+      return entry;
+    };
     // Bounded parallel reads keep large inventories from monopolizing the lock or exhausting file handles.
-    return batch(names, read);
+    const rows = await batch(names, read);
+    this.kept = kept; return rows;
+  }
+  /** What tells one content of a file from another without reading it, or null when that cannot be trusted and the file has to be read. */
+  private async stamp(name: string): Promise<string | null> {
+    let stat;
+    try { stat = await settle(() => lstat(join(this.folder, name), { bigint: true })); }
+    catch (error) { if (errno(error, "ENOENT")) return null; throw error; }
+    const latest = stat.mtimeNs > stat.ctimeNs ? stat.mtimeNs : stat.ctimeNs;
+    if (!stat.isFile() || !stat.ino || BigInt(Date.now()) * 1_000_000n - latest < SETTLED_NS) return null;
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   }
   private async stored(name: string): Promise<StoredEntry | null> {
     const row = await this.row(name, 420000); if (!row) return null;

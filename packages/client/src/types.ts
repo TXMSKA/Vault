@@ -59,13 +59,32 @@ export type ApiKeyUsage = { entry: string; app: string; lastRead: string };
 /** In the answer to vault-app and vault-cli only: whether Windows Hello can be used here, and whether it is set up for this vault (its wrapped key exists). */
 export type HelloStatus = { available: boolean; enabled: boolean };
 /** `proofValid` is told to Vault's own app only: the person's proof of this sitting still stands, so a request is approved with one click. */
-export type Status = { created: boolean; unlocked: boolean; present: number; idleMs: number; phoneUnlock?: boolean; hello?: HelloStatus; proofValid?: boolean };
-export type Settings = { idleMinutes: 1 | 5 | 15 | 30 | 60 | 240; lockWithLastApp: boolean; language: "system" | "en" | "es"; theme: "system" | "dark" | "light" };
+/** `serving` comes with `unlocked: false`: Vault is closed to view and still answers requests while a confirmation stands. */
+export type Status = { created: boolean; unlocked: boolean; serving?: boolean; present: number; idleMs: number; phoneUnlock?: boolean; hello?: HelloStatus; proofValid?: boolean; /** "Everything" is being approved in advance until then; null is until the device restarts. Told to Vault's own app and console only. */ approveAll?: { until: string | null } };
+/** One automatic approval, or one request left to the person by the minute's cap (`outcome: "limit"`). `fields` are those of the request as a phone is shown it. */
+export type AutomaticApproval = { id: string; at: string; outcome: "automatic" | "limit"; by: "all" | "always"; app: { id: string; name: string }; kind: string; action: string; detail: string; fields: Record<string, unknown> };
+/** An "Always this request" rule, under the app that holds it. */
+export type ApprovalRule = { id: string; app: { id: string; name: string }; kind: Prompt["kind"]; title: string; detail: string; created: string };
+/** `kept` is false when the request was approved and its "Always" rule could not be saved. */
+export type Approved = { ok: true; kept?: false };
+export type Settings = { idleMinutes: number; lockWithLastApp: boolean; language: "system" | "en" | "es"; theme: "system" | "dark" | "light" };
+/** How long one confirmation lasts, in minutes: 0 is every time and null is never (until Vault locks). */
+export type ConfirmMinutes = number | null;
+/** How long a request waits for its answer, in minutes. */
+export type RequestMinutes = number;
+/** `approveMinutes` is this computer's; `phoneMinutes: "computer"` gives a phone the time of the computer the request comes from. */
+export type Timing = { approveMinutes: ConfirmMinutes; phoneMinutes: "computer" | ConfirmMinutes; requestMinutes: RequestMinutes; /** The duration a request offers for "everything". */ allowMinutes: number };
+/** One computer of the synced vault; `own` is the one that answers. */
+export type ComputerSettings = { id: string; name: string; approveMinutes: ConfirmMinutes; own: boolean };
+/** What the service answers: the four choices of before, the times, and every computer it knows, this one first. */
+export type SettingsView = Settings & Timing & { computers: ComputerSettings[] };
+/** A change: the four choices of before whole, and only the times that change. */
+export type SettingsChange = Settings & Partial<Timing>;
 export type PromptApp = { id: string; name: string };
 type PromptBase = { id: string; app: PromptApp; createdAt: string; expiresAt: string };
 /** What a prompt tells the person; never a secret value. A run's environment is not part of it. */
 export type Prompt =
-  | PromptBase & { kind: "unlock"; summary: { reason: string | null } }
+  | PromptBase & { kind: "unlock"; summary: { reason: string | null; wants?: { kind: "key"; name: string } } }
   | PromptBase & { kind: "run"; summary: { project: string; cwd: string; commands: string[][] } }
   | PromptBase & { kind: "permission"; summary: { permission: "import" } }
   | PromptBase & { kind: "key"; summary: { entry: string; label: string } }
@@ -174,11 +193,21 @@ export interface Client {
   };
   status(): Promise<Status>;
   create(password: string): Promise<{ recovery: string }>;
-  unlock(password: string): Promise<{ ok: true }>;
+  /** `prompt` is the unlock card that named a key and was shown when the person unlocked from it (Vault's own app only). */
+  unlock(password: string, prompt?: string): Promise<{ ok: true }>;
   recover(recovery: string, password: string): Promise<{ recovery: string }>;
-  hello: { enable(password: string): Promise<{ ok: true }>; unlock(hwnd: string): Promise<{ ok: true }>; disable(proof?: ExportProof): Promise<{ ok: true }> };
-  lock(): Promise<{ ok: true }>;
+  hello: { enable(password: string): Promise<{ ok: true }>; unlock(hwnd: string, prompt?: string, signal?: AbortSignal): Promise<{ ok: true }>; disable(proof?: ExportProof): Promise<{ ok: true }> };
+  /** `system` says Windows locked or the computer goes to sleep: while "everything" is approved in advance Vault then only closes to view (`kept`). */
+  lock(options?: { system: true }): Promise<{ ok: true; kept?: true }>;
   present(): Promise<{ ok: true }>;
+  /** Approving in advance. `allowAll` is Vault's app only, with a proof given now; `minutes: null` is until the device restarts. */
+  approvals: {
+    allowAll(minutes: number | null, proof: { password: string } | { hwnd: string }, signal?: AbortSignal): Promise<{ ok: true }>;
+    stop(): Promise<{ ok: true }>;
+    automatic(): Promise<{ entries: AutomaticApproval[] }>;
+    always(): Promise<{ rules: ApprovalRule[] }>;
+    revoke(id: string): Promise<{ ok: true }>;
+  };
   cosmic: {
     passwordStatus(email: string): Promise<CosmicPasswordStatus>;
     readPassword(email: string): Promise<CosmicPasswordValue>;
@@ -190,7 +219,8 @@ export interface Client {
   entries: { list(): Promise<EntryRow[]>; get(id: string, options?: { quiet?: boolean }): Promise<EntryRow>; save(entry: Entry, expected: number, proof?: ExportProof): Promise<{ version: number }>; remove(id: string, expected: number, proof?: ExportProof): Promise<{ ok: true }>; reveal(id: string, field: string, proof: ExportProof): Promise<{ value: string }> };
   sshKey(input: { privateKey?: string; passphrase?: string }): Promise<{ privateKey: string; publicKey: string; fingerprint: string; type: string }>;
   sshStatus(input?: { retry?: boolean }): Promise<{ busy: boolean; own: string | null }>;
-  sshApprove(id: string, proof: { password: string } | { hwnd: string } | Record<string, never>): Promise<{ ok: true }>;
+  /** `allow` on an approval: "always", "all:<minutes>" or "all:restart"; it needs the password or Windows Hello given with it. */
+  sshApprove(id: string, proof: { password: string; allow?: string } | { hwnd: string; allow?: string } | Record<string, never>, signal?: AbortSignal): Promise<Approved>;
   signing: {
     /** Asks the person for a new signing key; the answer comes through wait. */
     create(name: string): Promise<PromptTicket>;
@@ -198,7 +228,7 @@ export interface Client {
     sign(name: string, label: string, data: string): Promise<PromptTicket>;
     wait(id: string): Promise<SigningWait>;
     public(name: string): Promise<SigningPublic>;
-    approve(id: string, proof: { password: string } | { hwnd: string } | Record<string, never>): Promise<{ ok: true }>;
+    approve(id: string, proof: { password: string; allow?: string } | { hwnd: string; allow?: string } | Record<string, never>, signal?: AbortSignal): Promise<Approved>;
   };
   /** Phone approval: pair a phone with a QR or a code, list the paired phones, unpair one. Vault's own app and the console only; the vault must be unlocked, and the console shows the person's proof to pair. */
   remote: {
@@ -225,14 +255,14 @@ export interface Client {
     wait(id: string): Promise<PasskeyWait>;
     cache(): Promise<PasskeyView[]>;
     /** `choice` is the login for a new passkey (or "new"), or the passkey that signs in. */
-    approve(id: string, choice: string, proof: { password: string } | { hwnd: string }): Promise<{ ok: true }>;
+    approve(id: string, choice: string, proof: { password: string } | { hwnd: string }, signal?: AbortSignal): Promise<{ ok: true }>;
   };
   keys: {
     list(): Promise<ApiKey[]>; read(id: string): Promise<ApiKeyValue>;
-    approve(id: string, password: string): Promise<{ ok: true }>; approveWithHello(id: string, hwnd: string): Promise<{ ok: true }>; approveHeld(id: string): Promise<{ ok: true }>;
+    approve(id: string, password: string, allow?: string): Promise<Approved>; approveWithHello(id: string, hwnd: string, allow?: string, signal?: AbortSignal): Promise<Approved>; approveHeld(id: string): Promise<{ ok: true }>;
     revoke(app: string, entry: string): Promise<{ ok: true }>; usage(): Promise<ApiKeyUsage[]>;
     pick(): Promise<PromptTicket>; pickCancel(id: string): Promise<{ ok: true }>; pickOptions(id: string): Promise<PickOptions>;
-    pickApprove(id: string, entry: string, label: string, password: string): Promise<{ ok: true }>; pickApproveWithHello(id: string, entry: string, label: string, hwnd: string): Promise<{ ok: true }>; pickApproveHeld(id: string, entry: string, label: string): Promise<{ ok: true }>;
+    pickApprove(id: string, entry: string, label: string, password: string): Promise<{ ok: true }>; pickApproveWithHello(id: string, entry: string, label: string, hwnd: string, signal?: AbortSignal): Promise<{ ok: true }>; pickApproveHeld(id: string, entry: string, label: string): Promise<{ ok: true }>;
   };
   environment(project: string): Promise<Record<string, string>>;
   import(format: ImportFormat, text: string, proof?: ExportProof): Promise<ImportCount>;
@@ -245,7 +275,7 @@ export interface Client {
   importEnv(project: string, text: string, proof?: ExportProof): Promise<EnvImportCount>;
   runs: {
     submit(request: RunRequest): Promise<{ id: string; expiresAt: string }>; get(id: string, after?: number): Promise<RunProgress>; list(): Promise<RunSummary[]>;
-    approve(id: string, password: string): Promise<{ ok: true }>; approveWithHello(id: string, hwnd: string): Promise<{ ok: true }>; approveHeld(id: string): Promise<{ ok: true }>; reject(id: string): Promise<{ ok: true }>;
+    approve(id: string, password: string, allow?: string): Promise<Approved>; approveWithHello(id: string, hwnd: string, allow?: string, signal?: AbortSignal): Promise<Approved>; approveHeld(id: string): Promise<{ ok: true }>; reject(id: string): Promise<{ ok: true }>;
   };
   export(password: string, masterPassword: string): Promise<Backup>;
   restore(backup: Backup, password: string, proof?: ExportProof): Promise<ImportCount>;
@@ -261,10 +291,16 @@ export interface Client {
   restoreFromFile(path: string, password: string, proof?: ExportProof): Promise<ImportCount>;
   apps: { list(): Promise<AppView[]>; self(): Promise<AppView>; allow(id: string, proof?: ExportProof): Promise<AppView>; revoke(id: string): Promise<AppView> };
   /** `app` names the app that receives the permission; only vault-app and vault-cli may name one, after their own proof. */
-  permissions: { importWithPassword(password: string, app?: string, requestId?: string): Promise<AppView>; importHeld(app: string, requestId: string): Promise<AppView>; importWithHello(hwnd: string, app?: string, requestId?: string): Promise<AppView>; request(): Promise<PromptTicket> };
-  settings: { get(): Promise<Settings>; set(value: Settings, proof?: ExportProof): Promise<Settings> };
+  permissions: { importWithPassword(password: string, app?: string, requestId?: string, allow?: string): Promise<AppView & { kept?: false }>; importHeld(app: string, requestId: string): Promise<AppView>; importWithHello(hwnd: string, app?: string, requestId?: string, allow?: string, signal?: AbortSignal): Promise<AppView>; request(): Promise<PromptTicket> };
+  /** A longer time asks for `proof`; "never" (null) asks for the master password itself. */
+  settings: { get(): Promise<SettingsView>; set(value: SettingsChange, proof?: ExportProof): Promise<SettingsView>; setComputer(id: string, approveMinutes: ConfirmMinutes, proof?: ExportProof): Promise<SettingsView> };
+  /**
+   * The console's own confirmation, for one interactive process whose person types at a terminal. After `keep`, an approval given with a password or Windows Hello
+   * hands this client a random pass that it holds in memory and sends with the next ones; `held` says whether it has one. Nothing reads the pass out.
+   */
+  confirmation: { keep(): void; held(): boolean };
   /** The master password changes by the current one and the new one typed twice (`confirm`); a wrong current one is `wrong_password`. */
   password: { change(current: string, next: string, confirm: string): Promise<{ ok: true }> };
   /** `list` (vault-app only) and `wait` (the app that asked) hold the call for up to 25 seconds; `wait` is called again while the state is pending. */
-  prompts: { list(immediate?: boolean): Promise<Prompt[]>; dismiss(id: string): Promise<{ ok: true }>; approveAll(ids: string[], proof?: { password: string } | { hwnd: string }): Promise<{ results: BatchResult[] }>; unlock(reason?: string): Promise<PromptTicket>; wait(id: string): Promise<PromptWait> };
+  prompts: { list(immediate?: boolean): Promise<Prompt[]>; dismiss(id: string): Promise<{ ok: true }>; approveAll(ids: string[], proof?: { password: string } | { hwnd: string }, signal?: AbortSignal): Promise<{ results: BatchResult[] }>; unlock(reason?: string, wants?: { kind: "key"; name: string }): Promise<PromptTicket>; wait(id: string): Promise<PromptWait> };
 }

@@ -7,6 +7,10 @@ import type { Vault } from "./vault.ts";
 const failure = Buffer.of(5);
 /** How long after the unlock-and-connect answer the same program's signing goes through without a card. */
 const CONNECT_MS = 30000;
+/** A server hangs up on a program that has not signed in by then (OpenSSH's own limit), so an answer that took longer reaches a connection that is already closed. */
+const LATE_MS = 120000;
+/** How long the program has to connect again on an answer that came late. */
+const AGAIN_MS = 300000;
 /** The most times one request starts when locks keep undoing it. */
 const ROUNDS = 3;
 function uint(n: number) { const bytes = Buffer.alloc(4); bytes.writeUInt32BE(n); return bytes; }
@@ -24,10 +28,11 @@ type Serial = <T>(run: () => Promise<T>) => Promise<T>;
 
 /** The service queue protects reads and signing, but must stay free while the person answers. */
 export function sshAgent(vault: Vault, prompts: Prompts, serial: Serial, log: VaultLogger, available: () => boolean) {
-  const grants = new Set<string>();
   /** Programs whose one "unlock and connect" answer is still good, by path, until the time given; it ends with its first signing request, after the window, or at a lock. */
   const connects = new Map<string, number>();
-  const locked = () => { grants.clear(); connects.clear(); };
+  /** The one connection a late answer still owes, by program and key, until the time given. */
+  const owed = new Map<string, number>();
+  const locked = () => { connects.clear(); owed.clear(); };
   /** How many live requests wait on each card, by its id. */
   const sharing = new Map<string, number>();
   /** The person's answer. A lock is none, and one that came after the answer undoes it: both throw `locked`. When the last program that waits on the card goes, the card goes with it. */
@@ -54,9 +59,10 @@ export function sshAgent(vault: Vault, prompts: Prompts, serial: Serial, log: Va
       const ask = signing ? parse(packet) : null;
       for (let round = 1; ; round++) try {
         // A request that finds the vault shut opens one card, with no key named, that unlocks it and connects: the proof it takes is the unlock, and the program's signing that follows needs no second card.
+        const asked = prompts.now(), late = () => prompts.now() - asked >= LATE_MS;
         if (!prompts.hooks.unlocked()) {
           if (!await approved(app, prompts.ssh(app, { entry: "", label: "" }), gone)) return failure;
-          connects.set(path, prompts.now() + CONNECT_MS);
+          connects.set(path, prompts.now() + (late() ? AGAIN_MS : CONNECT_MS));
         }
         const until = connects.get(path), connected = until !== undefined && prompts.now() < until;
         if (signing || !connected) connects.delete(path);
@@ -76,25 +82,21 @@ export function sshAgent(vault: Vault, prompts: Prompts, serial: Serial, log: Va
         if (!key) return failure;
         label = key.label;
         if (key.rsa ? ask.flags !== 2 && ask.flags !== 4 : ask.flags !== 0) return failure;
-        const grant = JSON.stringify([path, key.entry, ask.blob.toString("base64")]);
         vault.check(ticket);
-        // The grant is recorded as soon as the person approves, so requests for the same key that follow need no second answer while this one signs.
-        if (!grants.has(grant)) {
-          if (!connected && !await approved(app, prompts.ssh(app, { entry: key.entry, label }), gone)) return failure;
-          vault.check(ticket); grants.add(grant);
-        }
-        try {
-          return await serial(async () => {
-            // Re-read after the prompt so a deleted, renamed or replaced key cannot use an earlier answer.
-            const entry = (await entries()).find(entry => entry.id === key.entry && entry.title === label && publicBlob(entry).equals(ask.blob));
-            if (!entry || !available()) { grants.delete(grant); return failure; }
-            vault.check(ticket);
-            const hash = ask.flags === 2 ? "256" : "512", algorithm = key.rsa ? "rsa-sha2-" + hash : "ssh-ed25519";
-            const bytes = sign(key.rsa ? "sha" + hash : null, ask.data, field(entry, "privateKey"));
-            vault.check(ticket); allowed = true;
-            return Buffer.concat([Buffer.of(14), string(Buffer.concat([string(algorithm), string(bytes)]))]);
-          });
-        } catch (error) { grants.delete(grant); throw error; }
+        // An answer covers this connection and those that wait on the same card; the next one asks again, unless a choice in advance answers it or this answer came too late to be of use.
+        const grant = JSON.stringify([path, key.entry, ask.blob.toString("base64")]), again = owed.get(grant); owed.delete(grant);
+        if (!connected && !(again !== undefined && prompts.now() < again) && !await approved(app, prompts.ssh(app, { entry: key.entry, label }), gone)) return failure;
+        vault.check(ticket); if (late()) owed.set(grant, prompts.now() + AGAIN_MS);
+        return await serial(async () => {
+          // Re-read after the prompt so a deleted, renamed or replaced key cannot use an earlier answer.
+          const entry = (await entries()).find(entry => entry.id === key.entry && entry.title === label && publicBlob(entry).equals(ask.blob));
+          if (!entry || !available()) return failure;
+          vault.check(ticket);
+          const hash = ask.flags === 2 ? "256" : "512", algorithm = key.rsa ? "rsa-sha2-" + hash : "ssh-ed25519";
+          const bytes = sign(key.rsa ? "sha" + hash : null, ask.data, field(entry, "privateKey"));
+          vault.check(ticket); allowed = true;
+          return Buffer.concat([Buffer.of(14), string(Buffer.concat([string(algorithm), string(bytes)]))]);
+        });
       } catch (error) {
         // A lock landed somewhere on the way: the request starts again, as one that finds the vault shut, with no key and no answer from before.
         if (!(error instanceof Error && error.message === "locked") || round >= ROUNDS || prompts.stopped || gone?.aborted || !available()) throw error;

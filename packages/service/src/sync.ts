@@ -3,12 +3,15 @@ import { FolderTransport } from "./folder-transport.ts";
 import { link as hardlink, lstat } from "node:fs/promises";
 import { join, resolve, isAbsolute, dirname } from "node:path";
 import { hostname } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { decrypt, decryptJson, encryptJson, unlock, hashProof, sealed, shape, stateInput, chunkIds, id, syncDataset, syncOperation, syncApplied, syncNumber, syncPatterns, syncWinner, sealSync, openSync, VaultError, FileVaultStore, SYNC_PACKAGE_CAP, SYNC_BLOB_CAP, SYNC_FILE_LIMIT, SYNC_WRITER_LIMIT, SYNC_CALL_MS, SYNC_CHECKPOINT_OPS, SYNC_TOMBSTONE_MS, SYNC_COMPACT_MS, SYNC_LINEAGE } from "vault-core";
-import type { SyncAddress, SyncKept, SyncOperation, SyncEntry, SyncCheckpoint, SyncBatch, SyncBlob, VaultState, StoredEntry, Sealed, Entry, VaultLogger } from "vault-core";
+import type { SyncAddress, SyncKept, SyncOperation, SyncSettings, SyncEntry, SyncCheckpoint, SyncBatch, SyncBlob, VaultState, StoredEntry, Sealed, Entry, VaultLogger } from "vault-core";
 import type { AccountView, LocalOperation, LocalView, SyncStatus, SyncConflict } from "../../client/src/types.ts";
 import { privateDirectory } from "../../client/src/private.ts";
 import { validateEntry } from "./vault.ts";
+import { isSyncedValue } from "./settings.ts";
+import type { Settings } from "./settings.ts";
 import type { Vault } from "./vault.ts";
 import { ServiceError, object, text } from "./errors.ts";
 import { copyProblem, eraseRevision, QuantumAuth, QuantumTransport, quantumUrl } from "./quantum.ts";
@@ -130,6 +133,10 @@ export class Sync {
   // Per round: what a destination failed and which ones to leave out; both survive the restart a mid-round failure asks for.
   private pair: PairTransport | null = null; private roundOut = new Set<Place>(); private roundProblems = new Map<Place, unknown>(); private owedAt = new Map<string, number>();
   private numbered = false; private leveled = false; private settled = false; private again = false; private adding: "fresh" | "reconcile" | null = null;
+  /** The person's choices, published and taken with every round; without it nothing of them syncs. */
+  choices?: Pick<Settings, "records" | "adopt" | "forget">;
+  /** While this computer leaves: a round takes its own record out and takes nothing in. */
+  private retiring = false;
   /** What each destination last did, apart from the other. */
   readonly destinations: Record<Place, { problem: string | null; success: string | null }> = { folder: { problem: null, success: null }, cosmic: { problem: null, success: null } };
   private savedDestinations = "";
@@ -326,8 +333,19 @@ export class Sync {
     return digest.digest("hex");
   }
   private async validate(op: SyncOperation, key: CryptoKey): Promise<Entry | null> {
-    syncOperation(op); if (op.record !== "entry" || op.value === null) return null; const value = op.value as SyncEntry, entry = validateEntry(await decryptJson(key, value.sealed, `entry:${op.id}`));
+    syncOperation(op);
+    if (op.record === "settings" && op.value && !isSyncedValue(op.id, await this.openChoice(op, key))) throw new VaultError("invalid");
+    if (op.record !== "entry" || op.value === null) return null; const value = op.value as SyncEntry, entry = validateEntry(await decryptJson(key, value.sealed, `entry:${op.id}`));
     if (entry.id !== op.id || [...value.chunks].map(id => id.toLowerCase()).sort().join() !== entry.files.flatMap(file => file.chunks).map(id => id.toLowerCase()).sort().join()) throw new VaultError("invalid"); return entry;
+  }
+  private openChoice(op: SyncOperation, key: CryptoKey): Promise<unknown> { return decryptJson(key, (op.value as SyncSettings).sealed, `settings:${op.id}`); }
+  /** The records the sync now holds become this computer's choices. */
+  private async adopt(index: Index, key: CryptoKey) {
+    if (!this.choices || this.retiring) return;
+    const rows = [];
+    for (const { operation: op } of index.records) if (op.record === "settings") rows.push({ id: op.id, time: op.time, value: op.value ? await this.openChoice(op, key) : null });
+    // A choice that cannot be written here is taken again with the next round.
+    try { await this.choices.adopt(rows); } catch {}
   }
   private async blobs(c: State, source: { deviceId: string; generationId: string }, op: SyncOperation, key: CryptoKey): Promise<SyncBlob[]> {
     if (op.record !== "entry" || !op.value) return []; const result = [];
@@ -1101,7 +1119,7 @@ export class Sync {
     const parents = new Map(index.kept.flatMap(item => item.operation.base ? [[item.operation.revision, item.operation.base] as const] : []));
     const set = (op: SyncOperation, localVersion: number, lineage?: string[]) => { seen.add(op.revision); const old = record(op), chain = lineage ?? ancestry(op, old, parents); if (old) { old.operation = op; old.localVersion = localVersion; old.lineage = chain; } else index.records.push({ operation: op, localVersion, lineage: chain }); };
     const make = (record: SyncOperation["record"], recordId: string, value: SyncOperation["value"], old?: RecordRow): SyncOperation => ({ record, id: recordId, revision: randomUUID(), base: old?.operation.revision ?? null, deviceId: c.deviceId, time: this.now(), value });
-    const keep = (op: SyncOperation, fallback: SyncOperation, lineage?: string[], source = chunks) => { seen.add(op.revision); if (index.kept.some(item => item.operation.revision === op.revision) || index.dismissed?.includes(op.revision)) return; if (op.base) parents.set(op.revision, op.base); const entry = op.record === "entry" ? (op.value ?? fallback.value) as SyncEntry | null : null; index.kept.push({ operation: op, lineage: lineage ?? ancestry(op, record(op), parents), entry: entry?.sealed ?? null, blobs: op.record === "entry" && op.value ? (op.value as SyncEntry).chunks.map(chunkId => { const blob = source.get(chunkId); if (!blob) throw new VaultError("invalid"); return blob; }) : [] }); };
+    const keep = (op: SyncOperation, fallback: SyncOperation, lineage?: string[], source = chunks) => { seen.add(op.revision); if (op.record === "settings") return; if (index.kept.some(item => item.operation.revision === op.revision) || index.dismissed?.includes(op.revision)) return; if (op.base) parents.set(op.revision, op.base); const entry = op.record === "entry" ? (op.value ?? fallback.value) as SyncEntry | null : null; index.kept.push({ operation: op, lineage: lineage ?? ancestry(op, record(op), parents), entry: entry?.sealed ?? null, blobs: op.record === "entry" && op.value ? (op.value as SyncEntry).chunks.map(chunkId => { const blob = source.get(chunkId); if (!blob) throw new VaultError("invalid"); return blob; }) : [] }); };
     if (!joining || joining.preserve) {
       let priorBlobs: Map<string, SyncBlob> | undefined;
       for (const row of rows) {
@@ -1121,6 +1139,22 @@ export class Sync {
     }
     // A move or a turning on of Cosmic publishes no edit of its own: the round before it settled what was pending, so one found here landed after it and the caller starts again.
     if (this.settled && operations.length) throw new ServiceError("sync_changed", 503);
+    // The choices: what the person changed here, this computer's own record when the sync has none, and that record's removal when it leaves. A round that joins takes them first.
+    if (!joining && !this.settled && this.choices) for (const item of await this.choices.records()) {
+      const old = index.records.find(row => row.operation.id === item.id), held = old?.operation.value ? await this.openChoice(old.operation, key) as object : null;
+      let value: object | null = item.value, time = item.changed;
+      if (this.retiring) { if (!item.own || !held) continue; value = null; time = this.now(); }
+      // A record that left the sync stays out: only its own computer brings it back.
+      else if (!item.always && !held) continue;
+      else if (time !== undefined) { if (held && (isDeepStrictEqual(held, value) || old!.operation.time >= time)) continue; }
+      // Never changed by the person: it goes with the oldest time there is, so it never replaces a choice somebody made.
+      else if (!old) time = 0;
+      else if (!held) time = this.now();
+      else if (item.own && (held as { name: string }).name !== (value as { name: string }).name) { value = { ...held, name: (value as { name: string }).name }; time = this.now(); }
+      else continue;
+      const op = { ...make("settings", item.id, value && { sealed: await encryptJson(key, value, `settings:${item.id}`) }, old), time: time! };
+      operations.push(op); set(op, 0);
+    }
     // A checkpoint record carries the revisions it descends from. A held record that is one of them is superseded silently, a record that is among the held record's own ancestors is ignored, and anything else is concurrent and keeps its loser, exactly as the batches would.
     // An index written before lineage existed knows only the immediate base, and a chain past the cap is cut. The missing steps are looked up in this computer's own published batches (compaction of other writers never removes them) and the kept losers; what they cannot prove stays a conflict, because dropping a revision as an ancestor on a guess could lose a genuine losing head, while a kept duplicate is only restorable noise.
     // Where a walk needs more than the lineage knows it reads published batches of any writer, one at a time and only while the walk needs them: first those this computer had not applied before this round, newest first, then the rest. A batch is read once in the round, and no more than WALK_LIMIT.
@@ -1156,6 +1190,7 @@ export class Sync {
         if (!(fromCheckpoint ? op.base === old.operation.revision || chain.includes(old.operation.revision) : op.base === old.operation.revision)) { if (fromCheckpoint && await proves(old, op.revision)) return false; if (!(fromCheckpoint && await follows(old, chain, op.base))) { const winner = syncWinner(old.operation, op); keep(winner === op ? old.operation : op, winner, winner === op ? old.lineage : chain); if (winner !== op) return true; } }
       }
       if (op.record === "envelope") { if (!same(env.state, op.value)) { env.state = stateInput(op.value); env.version++; } set(op, env.version, chain); return true; }
+      if (op.record === "settings") { await this.validate(op, key); set(op, 0, chain); return true; }
       const entry = await this.validate(op, key);
       if (entry?.kind === "env") {
         for (const other of [...index.records]) { if (other.operation.id === op.id || other.operation.record !== "entry" || !other.operation.value) continue; const theirs = await this.validate(other.operation, key); if (theirs?.kind !== "env" || theirs.title !== entry.title) continue;
@@ -1231,7 +1266,7 @@ export class Sync {
     if (!force && !joining && !dataset && !operations.length && !relays.length && !numbered && !incoming.length && same(index.applied, appliedBefore) && !expired && c.operations < SYNC_CHECKPOINT_OPS && previous?.deviceId === c.deviceId && previous.generationId === c.generationId && fs.existsSync(join(this.root, "index", c.index, "parts.json")) && fs.existsSync(join(this.root, "index", c.index, "versions.json"))) {
       // No snapshot, staging store, index or kept files on an idle pulse.
       c = { ...c, lastSynced, computers, failure: null }; this.check(ticket); atomic(join(this.root, "state.json"), c); this.config = c; this.failure = null;
-      fs.rmSync(join(this.root, "failure.json"), { force: true }); return;
+      fs.rmSync(join(this.root, "failure.json"), { force: true }); await this.adopt(index, key); return;
     }
     for (const row of rows) for (const chunkId of row.chunks) if (!chunks.has(chunkId)) chunks.set(chunkId, { id: chunkId, sealed: await this.vault.store.getChunk(chunkId) });
     const fresh: { op: SyncOperation; path: string }[] = [];
@@ -1281,7 +1316,7 @@ export class Sync {
       for (const row of index.records) if (row.localVersion > 0) await outgoing(row.operation);
       // The kept losing revisions travel with the checkpoint, their blobs published under this writer so compaction of the original writer cannot take them.
       for (const item of index.kept) await outgoing(item.operation, item.blobs);
-      const rowsOut = index.records.filter(row => row.operation.record === "envelope" || row.localVersion > 0 || row.operation.value === null), groups: { records: SyncOperation[]; lineage: Record<string, string[]>; kept: SyncKept[] }[] = [{ records: [], lineage: {}, kept: [] }]; let size = 0;
+      const rowsOut = index.records.filter(row => row.operation.record !== "entry" || row.localVersion > 0 || row.operation.value === null), groups: { records: SyncOperation[]; lineage: Record<string, string[]>; kept: SyncKept[] }[] = [{ records: [], lineage: {}, kept: [] }]; let size = 0;
       const room = (length: number) => { if (size + length > 5 * 1024 * 1024) { groups.push({ records: [], lineage: {}, kept: [] }); size = 0; } size += length; };
       for (const row of rowsOut) { room(Buffer.byteLength(JSON.stringify(row))); groups.at(-1)!.records.push(row.operation); if (row.lineage.length) groups.at(-1)!.lineage[row.operation.id] = row.lineage; }
       for (const item of index.kept) { const head = { operation: item.operation, lineage: item.lineage ?? ancestry(item.operation, undefined, parents) }; room(Buffer.byteLength(JSON.stringify(head))); groups.at(-1)!.kept.push(head); }
@@ -1298,6 +1333,7 @@ export class Sync {
       await this.finish(snapshot, key, ticket, previous, joining?.verify ? { verify: joining.verify, authorize: joining.authorize! } : undefined);
     }
     catch (error) { if (joining?.verify || this.cause(error) === "locked") try { fs.rmSync(path, { recursive: true, force: true }); } catch {} throw error; }
+    await this.adopt(snapshot.index, key);
   }
   private async finish(snapshot: Snapshot, key: CryptoKey, ticket: number, previous: State | null, joining?: { verify: (envelope: VaultState) => Promise<void>; authorize: () => void }) {
     this.checkCopyStop(snapshot.state);
@@ -1446,9 +1482,24 @@ export class Sync {
     try { await this.pulse(); } catch { /* The checkpoint stays due for the next round. */ }
     return { ok: true as const };
   }
+  /** Before this computer leaves or is erased: its own record goes from the sync, as far as the sync answers. */
+  async retire() {
+    if (!this.config || !this.choices) return;
+    this.retiring = true;
+    try { await this.pulse(); } catch {} finally { this.retiring = false; }
+  }
   async leave(remove: boolean) {
-    const c = this.config;
-    if (!c) throw new ServiceError("sync_unconfigured");
+    if (!this.config) throw new ServiceError("sync_unconfigured");
+    // Turning Cosmic off keeps this computer in the sync, through its folder.
+    if (this.config.origin === "quantum" && this.config.folder) return this.depart(remove);
+    await this.retire();
+    // Still leaving: a move's own round must not put the record back.
+    this.retiring = true;
+    try { const result = await this.depart(remove); await this.choices?.forget(); return result; }
+    finally { this.retiring = false; }
+  }
+  private async depart(remove: boolean) {
+    const c = this.config!;
     if (c.origin === "folder") {
       await this.moveLocal(await this.checkLocalTarget(this.home, "move"), () => {}, remove);
       return { ok: true as const };

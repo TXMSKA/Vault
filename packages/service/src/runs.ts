@@ -8,7 +8,7 @@ import { id } from "vault-core";
 import type { AppView, RunChunk, RunCommandState, RunProgress, RunStatus, RunSummary } from "../../client/src/types.ts";
 import { object, text, ServiceError } from "./errors.ts";
 import { Redactor } from "./redact.ts";
-export const RUN_LIMITS = { expiresMs: 10 * 60 * 1000, keepMs: 10 * 60 * 1000, commandMs: 15 * 60 * 1000, outputChars: 1024 * 1024, pageChars: 512 * 1024, commands: 10, args: 64, open: 20, pendingPerApp: 3, kept: 50 };
+export const RUN_LIMITS = { expiresMs: 15 * 60 * 1000, keepMs: 10 * 60 * 1000, commandMs: 15 * 60 * 1000, outputChars: 1024 * 1024, pageChars: 512 * 1024, commands: 10, args: 64, open: 20, pendingPerApp: 3, kept: 50 };
 export type RunLimits = typeof RUN_LIMITS;
 type Command = RunCommandState & { argv: string[]; size: number };
 type Batch = {
@@ -68,13 +68,20 @@ function kill(child: ChildProcess) {
  */
 export class Runs {
   batches = new Map<string, Batch>(); now: () => number; limits: RunLimits;
-  constructor(now: () => number, limits: Partial<RunLimits> = {}) { this.now = now; this.limits = { ...RUN_LIMITS, ...limits }; }
+  /** How long a new batch waits: the person's choice, unless the limits name a time. */
+  private lifetime: () => number;
+  constructor(now: () => number, limits: Partial<RunLimits> = {}, lifetime?: () => number) {
+    this.now = now; this.limits = { ...RUN_LIMITS, ...limits };
+    this.lifetime = limits.expiresMs === undefined && lifetime || (() => this.limits.expiresMs);
+  }
   sweep() {
     for (const [key, batch] of this.batches) {
       if (batch.status === "pending" && this.now() >= batch.expiresAt) this.finish(batch, "expired");
       else if (batch.finishedAt !== undefined && this.now() - batch.finishedAt >= this.limits.keepMs) this.batches.delete(key);
     }
   }
+  /** An app that was revoked is gone for good: what it proposed and nobody approved never starts. */
+  drop(appId: string) { this.sweep(); for (const batch of this.batches.values()) if (batch.status === "pending" && batch.app.id === appId) this.finish(batch, "rejected"); }
   /** A batch that waits or runs keeps the service up. */
   busy() { this.sweep(); return [...this.batches.values()].some(batch => batch.status === "pending" || batch.status === "running"); }
   submit(app: AppView, value: unknown) {
@@ -84,7 +91,7 @@ export class Runs {
     const finished = all.filter(batch => batch.finishedAt !== undefined).sort((a, b) => a.finishedAt! - b.finishedAt!);
     for (const old of finished.slice(0, Math.max(0, finished.length - this.limits.kept + 1))) this.batches.delete(old.id);
     const created = this.now(), batch: Batch = {
-      id: randomUUID(), app: { id: app.id, name: app.name }, project: input.project, cwd: input.cwd, env: input.env, status: "pending", createdAt: created, expiresAt: created + this.limits.expiresMs,
+      id: randomUUID(), app: { id: app.id, name: app.name }, project: input.project, cwd: input.cwd, env: input.env, status: "pending", createdAt: created, expiresAt: created + this.lifetime(),
       commands: input.commands.map(argv => ({ argv, status: "waiting", exit: null, truncated: false, size: 0 })), chunks: [], seq: 0, stopping: false,
     };
     this.batches.set(batch.id, batch); return { id: batch.id, expiresAt: iso(batch.expiresAt) };

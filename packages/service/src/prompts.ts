@@ -3,10 +3,10 @@ import { id } from "vault-core";
 import type { AppView, EntryAskKind, Prompt, PromptState, PromptTicket } from "../../client/src/types.ts";
 import { ServiceError } from "./errors.ts";
 import type { Runs } from "./runs.ts";
-export const PROMPT_LIMITS = { total: 50, perApp: 5, expiresMs: 5 * 60 * 1000, keepMs: 2 * 60 * 1000, kept: 200, waitMs: 25000 };
+export const PROMPT_LIMITS = { total: 50, perApp: 5, expiresMs: 15 * 60 * 1000, keepMs: 2 * 60 * 1000, kept: 200, waitMs: 25000 };
 export type PromptLimits = typeof PROMPT_LIMITS;
-/** `unlocked` says whether the key is open now; `start` brings up the Vault app when nobody is there to answer. */
-export type PromptHooks = { unlocked(): boolean; start(): void };
+/** `unlocked` says whether the key is open now, `viewable` whether it is also open to view; `start` brings up the Vault app when nobody is there to answer. */
+export type PromptHooks = { unlocked(): boolean; viewable(): boolean; start(): void; /** Takes the requests that are approved in advance, before anybody is shown them. */ claim?(): void };
 type KeySummary = { entry: string; label: string };
 /** A signing request: the key's name, and for a signature the caller's label and the bytes, held in memory only until it ends. */
 type Signing = { name: string; label?: string; digest?: string; data?: Buffer; result?: unknown; error?: string };
@@ -16,19 +16,32 @@ export type EntryAsk = { kind: EntryAskKind; name: string; note: string; fields:
 export const returnsValues = (kind: EntryAskKind) => kind === "apikey" || kind === "env";
 /** A site's passkey request: what the card shows, what the approval needs, and the CTAP2 answer for the waiting caller, read once. */
 export type PasskeyAsk = { rpId: string; rpName: string; userName: string; create?: { userId: string; displayName: string; targets: { entry: string; title: string; username: string; replaces: boolean }[] }; get?: { clientDataHash: string; accounts: { entry: string; title: string; credentialId: string; userName: string; displayName: string }[] }; result?: unknown; error?: string };
-type Asked = { id: string; kind: "unlock" | "permission" | "key" | "ssh" | "pick" | "signcreate" | "sign" | "passkeycreate" | "passkeyget" | "entryask"; app: { id: string; name: string }; reason: string | null; key?: KeySummary; chosen?: KeySummary; signing?: Signing; passkey?: PasskeyAsk; ask?: EntryAsk; createdAt: number; expiresAt: number; state: PromptState; endedAt?: number; byLock?: boolean };
+/** What an unlock card says the program wants next. The name is the program's word and is never trusted as an entry. */
+export type Wants = { kind: "key"; name: string };
+/** How long the key allowed on an unlock card may still be read without its own card. */
+export const WANTED_MS = 60 * 1000;
+type Asked = { wants?: Wants; id: string; kind: "unlock" | "permission" | "key" | "ssh" | "pick" | "signcreate" | "sign" | "passkeycreate" | "passkeyget" | "entryask"; app: { id: string; name: string }; reason: string | null; key?: KeySummary; chosen?: KeySummary; signing?: Signing; passkey?: PasskeyAsk; ask?: EntryAsk; createdAt: number; expiresAt: number; state: PromptState; endedAt?: number; byLock?: boolean };
 const iso = (time: number) => new Date(time).toISOString();
 /**
  * What waits for a person, in memory only. Unlock, import and key requests are asked here; a run is the pending run of Runs, so it
  * leaves the queue when it is approved, rejected or expires by any route. A prompt names no secret value and never extends the idle time.
  */
 export class Prompts {
+  /** The requests being approved in advance right now: no window, phone or push shows one. */
+  taken = new Set<string>();
   asked = new Map<string, Asked>(); sleepers = new Set<() => void>(); stopped = false; now: () => number; runs: Runs; hooks: PromptHooks; limits: PromptLimits;
   private sshRequests = 0;
+  /** How long a new request waits: the person's choice, unless the limits name a time. */
+  private lifetime: () => number;
   private granting = new Set<string>();
+  /** The one key the person allowed on an unlock card that named it: one app, one name, one read, in memory only. */
+  private wanted: { app: string; name: string; until: number } | null = null;
   /** Picks whose approval is in flight, with the end a lock, an expiry or a dismiss asked for meanwhile: the approval applies it when it finishes. */
   private approving = new Map<string, PromptState | null>();
-  constructor(now: () => number, runs: Runs, hooks: PromptHooks, limits: Partial<PromptLimits> = {}) { this.now = now; this.runs = runs; this.hooks = hooks; this.limits = { ...PROMPT_LIMITS, ...limits }; }
+  constructor(now: () => number, runs: Runs, hooks: PromptHooks, limits: Partial<PromptLimits> = {}, lifetime?: () => number) {
+    this.now = now; this.runs = runs; this.hooks = hooks; this.limits = { ...PROMPT_LIMITS, ...limits };
+    this.lifetime = limits.expiresMs === undefined && lifetime || (() => this.limits.expiresMs);
+  }
   sweep() {
     for (const row of this.asked.values()) {
       if (row.state === "pending" && !this.granting.has(row.id) && this.now() >= row.expiresAt) { if (!this.defer(row, "expired")) this.end(row, "expired"); }
@@ -39,29 +52,31 @@ export class Prompts {
   /** True when the pick is being approved: the first end asked for is kept and applied by `pickEnd`. */
   private defer(row: Asked, state: PromptState) { if (row.kind !== "pick" || !this.approving.has(row.id)) return false; if (this.approving.get(row.id) === null) this.approving.set(row.id, state); return true; }
   /** The pending prompts, oldest first. One unlock opens the vault for every app that waits, so only the oldest unlock prompt is listed; the others end with it. */
-  pending(all = false): Prompt[] {
+  pending(all = false, withTaken = false): Prompt[] {
     this.sweep(); let unlock = false;
     const asked = [...this.asked.values()].filter(row => row.state === "pending" && (all || row.kind !== "unlock" || !unlock && (unlock = true))).map((row): Prompt => {
       const base = { id: row.id, app: { ...row.app }, createdAt: iso(row.createdAt), expiresAt: iso(row.expiresAt) };
-      return row.kind === "unlock" ? { ...base, kind: "unlock", summary: { reason: row.reason } } : row.kind === "key" || row.kind === "ssh" ? { ...base, kind: row.kind, summary: { ...row.key! } } : row.kind === "pick" ? { ...base, kind: "pick", summary: {} } : row.kind === "signcreate" ? { ...base, kind: "signcreate", summary: { name: row.signing!.name } } : row.kind === "sign" ? { ...base, kind: "sign", summary: { name: row.signing!.name, label: row.signing!.label!, digest: row.signing!.digest! } }
+      return row.kind === "unlock" ? { ...base, kind: "unlock", summary: { reason: row.reason, ...row.wants ? { wants: { ...row.wants } } : {} } } : row.kind === "key" || row.kind === "ssh" ? { ...base, kind: row.kind, summary: { ...row.key! } } : row.kind === "pick" ? { ...base, kind: "pick", summary: {} } : row.kind === "signcreate" ? { ...base, kind: "signcreate", summary: { name: row.signing!.name } } : row.kind === "sign" ? { ...base, kind: "sign", summary: { name: row.signing!.name, label: row.signing!.label!, digest: row.signing!.digest! } }
         : row.kind === "passkeycreate" ? { ...base, kind: "passkeycreate", summary: { rpId: row.passkey!.rpId, rpName: row.passkey!.rpName, userName: row.passkey!.userName, targets: row.passkey!.create!.targets.map(target => ({ ...target })) } }
         : row.kind === "passkeyget" ? { ...base, kind: "passkeyget", summary: { rpId: row.passkey!.rpId, rpName: row.passkey!.rpName, accounts: row.passkey!.get!.accounts.map(account => ({ ...account })) } }
         : row.kind === "entryask" ? { ...base, kind: "entryask", summary: { kind: row.ask!.kind, name: row.ask!.name, note: row.ask!.note, fields: [...row.ask!.fields], ...row.ask!.files ? { files: [...row.ask!.files] } : {}, exists: row.ask!.exists } }
         : { ...base, kind: "permission", summary: { permission: "import" } };
     });
     const runs = this.runs.list().filter(run => run.status === "pending").map((run): Prompt => ({ id: run.id, app: { ...run.app }, createdAt: run.createdAt, expiresAt: run.expiresAt, kind: "run", summary: { project: run.project, cwd: run.cwd, commands: run.commands } }));
-    return [...asked, ...runs].sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0);
+    return [...asked, ...runs].filter(prompt => withTaken || !this.taken.has(prompt.id)).sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0);
   }
   /** Refuses with 429 when the queue, or the app's share of it, is full. */
   room(appId: string) {
     const all = this.pending(true);
-    if (all.length >= this.limits.total || all.filter(prompt => prompt.app.id === appId).length >= this.limits.perApp) throw new ServiceError("limited", 429);
+    // The refusal says which queue is full: requests wait long, so the way out is to answer or reject the ones that wait.
+    if (all.filter(prompt => prompt.app.id === appId).length >= this.limits.perApp) throw new ServiceError("limited", 429, { waiting: "app" });
+    if (all.length >= this.limits.total) throw new ServiceError("limited", 429, { waiting: "all" });
   }
   /** Wakes the calls that wait for a new prompt and starts the app when nobody is there. */
-  announce() { this.wake(); this.hooks.start(); }
+  announce() { this.hooks.claim?.(); this.wake(); if (!this.taken.size || this.pending(true).length) this.hooks.start(); }
   private open(app: Asked["app"], kind: Asked["kind"], reason: string | null, answered: boolean, key?: KeySummary, signing?: Signing, passkey?: PasskeyAsk, ask?: EntryAsk): PromptTicket {
     this.sweep(); if (!answered) this.room(app.id);
-    const created = this.now(), row: Asked = { id: randomUUID(), kind, app: { id: app.id, name: app.name }, reason, ...key ? { key } : {}, ...signing ? { signing } : {}, ...passkey ? { passkey } : {}, ...ask ? { ask } : {}, createdAt: created, expiresAt: created + this.limits.expiresMs, state: answered ? "done" : "pending", ...answered ? { endedAt: created } : {} };
+    const created = this.now(), row: Asked = { id: randomUUID(), kind, app: { id: app.id, name: app.name }, reason, ...key ? { key } : {}, ...signing ? { signing } : {}, ...passkey ? { passkey } : {}, ...ask ? { ask } : {}, createdAt: created, expiresAt: created + this.lifetime(), state: answered ? "done" : "pending", ...answered ? { endedAt: created } : {} };
     // Answered prompts stay for their waiters; when there are many, the oldest go first.
     const finished = [...this.asked.values()].filter(old => old.endedAt !== undefined).sort((a, b) => a.endedAt! - b.endedAt!);
     for (const old of finished.slice(0, Math.max(0, finished.length - this.limits.kept + 1))) this.asked.delete(old.id);
@@ -69,12 +84,27 @@ export class Prompts {
     return { id: row.id, expiresAt: iso(row.expiresAt) };
   }
   /** Already answered when the vault is open. */
-  unlock(app: Asked["app"], reason?: string) {
-    this.sweep(); if (this.hooks.unlocked()) return this.open(app, "unlock", reason ?? null, true);
-    // Repeated asks of one app share one pending unlock, as keys and ssh requests do.
+  unlock(app: Asked["app"], reason?: string, wants?: Wants) {
+    this.sweep(); if (this.hooks.viewable()) return this.open(app, "unlock", reason ?? null, true);
+    // Repeated asks of one app share one pending unlock, as keys and ssh requests do. What the card already says stays: it may be on screen.
     const row = [...this.asked.values()].find(row => row.kind === "unlock" && row.state === "pending" && row.app.id === app.id);
     if (row) { this.hooks.start(); return { id: row.id, expiresAt: iso(row.expiresAt) }; }
-    return this.open(app, "unlock", reason ?? null, false);
+    const ticket = this.open(app, "unlock", reason ?? null, false);
+    if (wants) this.asked.get(ticket.id)!.wants = { kind: wants.kind, name: wants.name };
+    return ticket;
+  }
+  /** The pending unlock card that named a key, for the surface that is about to open Vault from it. */
+  wanting(value: unknown) {
+    this.sweep(); const row = typeof value === "string" ? this.asked.get(value.toLowerCase()) : undefined;
+    return row && row.kind === "unlock" && row.state === "pending" && row.wants ? { app: row.app.id, name: row.wants.name, opened: () => row.state === "done" } : null;
+  }
+  /** Keeps the one grant of a card that was shown and approved; a later card replaces an earlier one. */
+  allowWanted(app: string, name: string) { this.wanted = { app, name, until: this.now() + WANTED_MS }; }
+  /** Spends the grant on the first read of that app for that name, whether or not the read can be approved by it. */
+  takeWanted(app: string, name: string) {
+    const wanted = this.wanted;
+    if (!wanted || wanted.app !== app || wanted.name !== name) return false;
+    this.wanted = null; return this.now() < wanted.until;
   }
   /** Already answered when the app holds the permission. */
   permission(app: AppView, held: boolean) { return this.open(app, "permission", null, held); }
@@ -229,7 +259,7 @@ export class Prompts {
    * The ssh card that names none waits for the unlock itself, so a lock is no answer to it. An ssh answer already given is marked as well: it was for the vault as it was open then.
    */
   locked() {
-    this.wipeAsks(); this.sweep();
+    this.wanted = null; this.wipeAsks(); this.sweep();
     for (const row of this.asked.values()) if (row.kind === "ssh" && row.state === "done") row.byLock = true; else if (row.state === "pending" && (row.kind === "pick" || row.kind === "ssh" && row.key!.entry !== "") && !this.defer(row, "cancelled")) { row.byLock = true; this.end(row, "cancelled"); }
     this.wake();
   }

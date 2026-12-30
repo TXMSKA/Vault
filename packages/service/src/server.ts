@@ -9,7 +9,9 @@ import { resolveHome, appIdPattern } from "../../client/src/paths.ts";
 import { prepareHome } from "../../client/src/private.ts";
 import { atomicJson } from "../../client/src/files.ts";
 import type { AppView } from "../../client/src/types.ts";
-import { routes, validateRoutes, validateInput } from "./routes.ts";
+import { allowedBy, routes, servedClosed, takeAllow, takePass, validateRoutes, validateInput } from "./routes.ts";
+import { Advance, choiceOf } from "./advance.ts";
+import type { Subject } from "./advance.ts";
 import type { Context, Route } from "./routes.ts";
 import { acquireLock } from "./lock.ts";
 import { quantumUrl } from "./quantum.ts";
@@ -28,7 +30,7 @@ import { Sync, recoverSync } from "./sync.ts";
 import { sshAgent } from "./ssh-agent.ts";
 import { SshPipe } from "./ssh-pipe.ts";
 import { Erase } from "./erase.ts";
-import { Remote } from "./remote.ts";
+import { describe, Remote } from "./remote.ts";
 import type { RemoteOptions } from "./remote.ts";
 export function respond(response: ServerResponse, status: number, value: unknown, headers: Record<string, string> = {}) {
   response.writeHead(status, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "Content-Type": "application/json; charset=utf-8", ...headers }); response.end(JSON.stringify(value));
@@ -60,24 +62,38 @@ export async function startService(options: ServiceOptions = {}) {
   const table = options.routes ?? routes; validateRoutes(table); prepareHome(home);
   const release = await acquireLock(home), recordPath = join(home, "run", "service.json");
   const logger = createLogger(record => appendFileSync(join(home, "logs", "events.jsonl"), `${JSON.stringify(record)}\n`, { mode: 0o600 }), now);
-  let bootstrap: string, apps: Apps; const settings = new Settings(home);
+  let bootstrap: string, apps: Apps; const settings = new Settings(home, now);
   try { bootstrap = bootstrapKey(home); apps = new Apps(home); await apps.load(); await settings.load(); }
   catch (error) { release(); throw error; }
-  const idleMs = options.idleMs ?? settings.idleMs, vault = new Vault(join(home, "store"), now, idleMs, logger, cosmicOrigin), lifecycle = new Lifecycle(vault.memory, now, options.presenceMs), hello = helloAdapter(home, vault), runs = new Runs(now, options.runs); vault.consoleReadsSecrets = options.consoleReadsSecrets === true;
+  const idleMs = options.idleMs ?? settings.idleMs, vault = new Vault(join(home, "store"), now, idleMs, logger, cosmicOrigin), lifecycle = new Lifecycle(vault.memory, now, options.presenceMs), hello = helloAdapter(home, vault), runs = new Runs(now, options.runs, () => settings.requestMs); vault.consoleReadsSecrets = options.consoleReadsSecrets === true;
   const consoleErase = options.consoleErase ?? process.platform !== "win32";
   const language = () => settings.get().language === "system" ? Intl.DateTimeFormat().resolvedOptions().locale : settings.get().language;
   // What lets the vault open without the master password goes together when its key or owner changes.
   const newSync = () => new Sync(home, vault, now, async () => { await hello.disable(); await remote.dropUnlock(); }, logger, language);
   let sync = newSync();
   const unlocked = () => { try { vault.memory.get(vault.memory.ticket()); return true; } catch { return false; } };
+  // Closed to view, the key answers requests and an app that asks to see is asked for an unlock as if Vault were locked.
+  const viewable = () => unlocked() && !vault.memory.closed;
   const starter = appStarter(home, lifecycle, now);
-  const prompts = new Prompts(now, runs, { unlocked, start: () => { starter.start(); remote.wake(); } }, options.prompts);
-  let remote: Remote; try { remote = new Remote({ apps, vault, prompts, runs, home, now, log: logger, unlocked, serial: run => serial(run), erasing: () => erase.active || !!stopping, unlockedByPhone: () => { scheduleSync(0); checkSync(); } }, options.remote); } catch (error) { release(); throw error; }
+  // What is approved in advance is made after the phones below, which it tells; until then nothing is asked of it.
+  let advance: Advance | undefined;
+  const prompts = new Prompts(now, runs, { unlocked, viewable, start: () => { starter.start(); remote.wake(); }, claim: () => advance?.claim() }, options.prompts, () => settings.requestMs);
+  let remote: Remote; try { remote = new Remote({ apps, vault, prompts, runs, home, now, log: logger, unlocked, serial: run => serial(run), erasing: () => erase.active || !!stopping, unlockedByPhone: () => { lifecycle.proved(); scheduleSync(0); checkSync(); }, standingMs: () => settings.phoneMs, viewable, advance: () => advance!, allowMinutes: () => settings.value.allowMinutes }, options.remote); } catch (error) { release(); throw error; }
+  const advancing = advance = new Advance({ apps, vault, prompts, runs, home, now, log: logger, serial: run => serial(run), describe: prompt => describe(prompt, remote.computer), changed: () => remote.changed(), ended: () => lifecycle.settle(), told: (entry, createdAt, expiresAt) => remote.automatic(entry, createdAt, expiresAt) });
+  apps.lending = lifecycle.kept = () => advancing.alive(); lifecycle.phoneHolds = () => remote.holds(); lifecycle.onClosed = () => advancing.closed();
+  settings.name = remote.computer;
   lifecycle.onGone = app => { if (app === "vault-app") starter.left(prompts.pending().length > 0); };
-  lifecycle.lockWithLastApp = settings.get().lockWithLastApp;
+  lifecycle.lockWithLastApp = settings.get().lockWithLastApp; lifecycle.setApprove(settings.approveMs);
+  // A choice made here or taken from the sync applies at once. A confirmation that already ran out is closed under the old times first, so a longer one never revives it.
+  let appliedIdle = settings.value.idleMinutes;
+  settings.onChange = when => {
+    if (when === "before") { lifecycle.proofValid(); remote.lapse(); return; }
+    if (settings.value.idleMinutes !== appliedIdle) { appliedIdle = settings.value.idleMinutes; vault.memory.setIdle(settings.idleMs); }
+    lifecycle.lockWithLastApp = settings.value.lockWithLastApp; lifecycle.setApprove(settings.approveMs);
+  };
   vault.memory.onOpen = () => {
     if (erase.active) { vault.memory.lock(); return; }
-    prompts.opened(); remote.opened(); void serial(() => erase.active ? Promise.resolve() : vault.picks.recover(apps, vault));
+    prompts.opened(); remote.opened(); void advancing.opened().catch(() => undefined); void serial(() => erase.active ? Promise.resolve() : vault.picks.recover(apps, vault));
   };
   // While a pulse applies remote changes the shared queue is held, so a person's reads and entry writes answer beside it. The pulse waits for them before it replaces the store, and starts over when a write landed after it read the store.
   const beside = new Set(["/v1/status", "/v1/entries", "/v1/entries/get", "/v1/logins", "/v1/logins/all", "/v1/logins/get", "/v1/keys"]), writes = new Set(["/v1/entries", "/v1/entries/remove"]), settled: (() => void)[] = []; let readers = 0;
@@ -85,9 +101,11 @@ export async function startService(options: ServiceOptions = {}) {
   const limits = new Map<string, { start: number; count: number }>(); let port = 0, pending = 0, stopping: Promise<void> | undefined, queue: Promise<unknown> = Promise.resolve();
   const waiting = new Map<string, number>();
   // Recovery of the pick journal runs here, in the queue the routes use, so it never interleaves with a key read, a grant or an approval.
+  // A route's turn in that queue. It can be left while a person answers Windows and taken again after, so nobody else waits for them.
+  const turn = async () => { let leave!: () => void; const before = queue.catch(() => undefined); queue = new Promise<void>(done => { leave = done; }); await before; return leave; };
   const serial = <T>(run: () => Promise<T>) => { const next = queue.catch(() => undefined).then(run); queue = next; return next; };
   const ssh = sshAgent(vault, prompts, serial, logger, () => { lifecycle.check(false); return !stopping && !erase.active; });
-  { const before = vault.memory.onLock; vault.memory.onLock = () => { try { before?.(); } finally { ssh.locked(); prompts.locked(); remote.locked(); void serial(() => erase.active ? Promise.resolve() : vault.dropUnbound()).catch(() => undefined); } }; }
+  { const before = vault.memory.onLock; vault.memory.onLock = () => { try { before?.(); } finally { ssh.locked(); advancing.locked(); prompts.locked(); remote.locked(); void serial(() => erase.active ? Promise.resolve() : vault.dropUnbound()).catch(() => undefined); } }; }
   const standard = "\\\\.\\pipe\\openssh-ssh-agent", testing = process.env.NODE_ENV === "test" || !!process.env.NODE_TEST_CONTEXT;
   const name = process.env.VAULT_SSH_PIPE ?? (testing ? "" : standard);
   const pipe = name && !(testing && name.toLowerCase() === standard) ? new SshPipe(name, (...args) => prompts.sshRequest(() => ssh.request(...args)), home) : undefined;
@@ -104,7 +122,7 @@ export async function startService(options: ServiceOptions = {}) {
   const quiesceForErase = async () => {
     vault.memory.lock(); feed?.abort(); prompts.cancelForErase(); remote.stop();
     for (const controller of inFlight.keys()) controller.abort();
-    await Promise.all([queue.catch(() => undefined), ...inFlight.values(), runs.cancelForErase(), sync.quiesceForErase()]);
+    await Promise.all([queue.catch(() => undefined), ...inFlight.values(), runs.cancelForErase(), sync.quiesceForErase(), advancing.settle()]);
     await remote.settle();
     sync.stop();
     vault.memory.lock();
@@ -112,12 +130,14 @@ export async function startService(options: ServiceOptions = {}) {
   };
   const erase = new Erase(home, now, vault, apps, hello, {
     sync: () => sync, word: () => /^es(?:-|$)/i.test(language()) ? "BORRAR" : "DELETE",
+    // This computer's own record leaves the sync with it, as far as the sync answers in a few seconds.
+    retire: async () => { if (unlocked()) await Promise.race([serial(async () => { if (unlocked()) await sync.retire(); }), new Promise(done => setTimeout(done, 8000).unref())]).catch(() => undefined); },
     quiesce: quiesceForErase,
     resume: () => { prompts.stopped = false; },
     reset: async () => {
       sync = newSync(); bindSync();
       for (const app of apps.list()) if (app.id !== "vault-app") lifecycle.revoke(app.id);
-      prompts.asked.clear(); prompts.stopped = false; runs.batches.clear();
+      prompts.asked.clear(); prompts.stopped = false; runs.batches.clear(); advancing.forget();
       vault.lastRead.clear(); vault.cosmicTicket = null;
       await vault.picks.load(home, () => {});
     },
@@ -139,7 +159,7 @@ export async function startService(options: ServiceOptions = {}) {
     void sync.changes(controller.signal).then(async result => { if (controller.signal.aborted || stopping || !unlocked() || sync.watch()?.datasetId !== result.datasetId) return; feedDue = now() + Math.max(0, result.retryAfter); if (result.reset || result.changed || now() - reconciled >= SYNC_PULSE_MS) await pull(result); else { const run = queue.catch(() => undefined).then(() => { if (!controller.signal.aborted && !stopping && unlocked()) sync.acknowledge(result.datasetId, result.cursor, result.reset); }); queue = run; await run; } feedErrors = 0; }).catch(error => { if (!controller.signal.aborted && !stopping) { sync.feedFailure(error); feedDue = now() + Math.max(Number((error as { retryAfter?: number }).retryAfter) || 0, Math.min(SYNC_PULSE_MS, 1000 * 2 ** Math.min(feedErrors++, 6))); } }).finally(() => { if (feed === controller) feed = null; });
   };
   function bindSync() {
-    sync.quiet = quiet;
+    sync.quiet = quiet; sync.choices = settings;
     sync.onResume = () => { feedErrors = 0; feedDue = now(); scheduleSync(0); checkSync(); };
   }
   bindSync();
@@ -167,7 +187,7 @@ export async function startService(options: ServiceOptions = {}) {
       const route = matchesPath.find(route => route.method === request.method); if (!route) throw new ServiceError("method_not_allowed", 405);
       const eraseRoute = ["/v1/erase", "/v1/erase/approval", "/v1/operations", "/v1/operations/control"].includes(route.path);
       quietAudit = eraseRoute || erase.active;
-      event = ({ "/v1/sync": "sync_status", "/v1/sync/setup": "sync_setup", "/v1/sync/join": "sync_join", "/v1/sync/now": "sync_now", "/v1/sync/conflicts": "sync_conflicts", "/v1/sync/conflicts/restore": "sync_restore", "/v1/sync/conflicts/dismiss": "sync_dismiss", "/v1/sync/leave": "sync_leave", "/v1/apps/register": "app_register", "/v1/apps/{id}/allow": "app_allow", "/v1/apps/{id}/revoke": "app_revoke", "/v1/apps/permissions/import": "app_permission", "/v1/apps/permissions/import/hello": "app_permission", "/v1/unlock": "unlock", "/v1/recover": "recovery", "/v1/create": "create", "/v1/lock": "lock", "/v1/import": "import", "/v1/import/env": "import", "/v1/export": "export", "/v1/restore": "restore", "/v1/export/file": "export", "/v1/entries/reveal": "reveal", "/v1/restore/file": "restore", "/v1/runs": "run_request", "/v1/runs/approve": "run_approve", "/v1/runs/approve/hello": "run_approve", "/v1/runs/reject": "run_reject", "/v1/keys/pick": "pick_request", "/v1/keys/pick/cancel": "pick_cancel", "/v1/keys/pick/approve": "pick_approve", "/v1/keys/pick/approve/hello": "pick_approve", "/v1/apps/permissions/import/request": "permission_request", "/v1/prompts/unlock": "prompt_unlock", "/v1/prompts/dismiss": "prompt_dismiss", "/v1/prompts/approve-all": "prompt_batch", "/v1/remote/pair/start": "remote_pair", "/v1/remote/pair/cancel": "remote_pair", "/v1/remote/phones/remove": "remote_unpair", "/v1/remote/phones/unlock": "remote_unlock_set", "/v1/settings": "settings", "/v1/cosmic/password/status": "cosmic_password_status", "/v1/cosmic/password/read": "cosmic_password_read" } as Record<string, string>)[route.method !== "GET" || route.path.startsWith("/v1/sync") ? route.path : ""] ?? "request";
+      event = ({ "/v1/sync": "sync_status", "/v1/sync/setup": "sync_setup", "/v1/sync/join": "sync_join", "/v1/sync/now": "sync_now", "/v1/sync/conflicts": "sync_conflicts", "/v1/sync/conflicts/restore": "sync_restore", "/v1/sync/conflicts/dismiss": "sync_dismiss", "/v1/sync/leave": "sync_leave", "/v1/apps/register": "app_register", "/v1/apps/{id}/allow": "app_allow", "/v1/apps/{id}/revoke": "app_revoke", "/v1/apps/permissions/import": "app_permission", "/v1/apps/permissions/import/hello": "app_permission", "/v1/unlock": "unlock", "/v1/recover": "recovery", "/v1/create": "create", "/v1/lock": "lock", "/v1/import": "import", "/v1/import/env": "import", "/v1/export": "export", "/v1/restore": "restore", "/v1/export/file": "export", "/v1/entries/reveal": "reveal", "/v1/restore/file": "restore", "/v1/runs": "run_request", "/v1/runs/approve": "run_approve", "/v1/runs/approve/hello": "run_approve", "/v1/runs/reject": "run_reject", "/v1/keys/pick": "pick_request", "/v1/keys/pick/cancel": "pick_cancel", "/v1/keys/pick/approve": "pick_approve", "/v1/keys/pick/approve/hello": "pick_approve", "/v1/apps/permissions/import/request": "permission_request", "/v1/prompts/unlock": "prompt_unlock", "/v1/prompts/dismiss": "prompt_dismiss", "/v1/prompts/approve-all": "prompt_batch", "/v1/remote/pair/start": "remote_pair", "/v1/remote/pair/cancel": "remote_pair", "/v1/remote/phones/remove": "remote_unpair", "/v1/remote/phones/unlock": "remote_unlock_set", "/v1/settings": "settings", "/v1/cosmic/password/status": "cosmic_password_status", "/v1/cosmic/password/read": "cosmic_password_read", "/v1/approvals/all": "approve_all", "/v1/approvals/stop": "approve_all", "/v1/approvals/always/revoke": "approve_always" } as Record<string, string>)[route.method !== "GET" || route.path.startsWith("/v1/sync") ? route.path : ""] ?? "request";
       const authorization = request.headers.authorization ?? "";
       // What comes without a known key shares one limit. An app with its key has its own below, so nothing else on the computer can use it up, and asking whether Vault is there or locking it is never refused.
       const open = route.path === "/v1/health" || route.path === "/v1/lock";
@@ -194,32 +214,55 @@ export async function startService(options: ServiceOptions = {}) {
       if (route.path === "/v1/erase") take(`erase:${route.method}:${app!.id}`, 12);
       if (route.path === "/v1/cosmic/password/status" || route.path === "/v1/cosmic/password/read") { take(`cosmic:${app!.id}`, 60); take("cosmic", 120); }
       const cap = ["/v1/import", "/v1/import/env", "/v1/restore"].includes(route.path) ? 12 * 1024 * 1024 : route.path === "/v1/import/commit" ? 1024 * 1024 : route.path === "/v1/chunks" ? 4 * 1024 * 1024 : route.path === "/v1/entries/ask/answer" ? 3 * 1024 * 1024 : 256 * 1024;
-      const body = await readBody(request, cap); validateInput(route, body, url.searchParams);
-      const execute = async () => {
+      const taken = takePass(route, await readBody(request, cap)), { keep, pass } = taken, { body, allow } = takeAllow(route, taken.body); validateInput(route, body, url.searchParams);
+      // `aside` runs what waits for the person without holding the queue; a route that holds none runs it as it is.
+      const execute = async (aside: <T>(wait: () => Promise<T>) => Promise<T> = wait => wait()) => {
         const hold = !route.path.startsWith("/v1/cosmic/password/");
         authenticate(); guardErase(); lifecycle.check(hold);
+        const refuseClosed = () => { if (vault.memory.closed && !servedClosed(route)) throw new ServiceError("locked", 423); };
+        refuseClosed();
+        // Only the console holds a pass of its own.
+        if (keep && app?.id !== "vault-cli") throw new ServiceError("invalid");
         const detached = new AbortController();
         if (["/v1/sync/quantum/wait", "/v1/export/file", "/v1/entries/reveal", ...WAITS].includes(route.path)) {
           const detach = () => { if (!response.writableEnded) detached.abort(); };
           request.once("aborted", detach); response.once("close", detach);
           if (request.aborted || response.destroyed) detach();
         }
+        // Windows Hello waits for the person, up to two minutes: its window goes when whoever asked goes, or when the work is called off.
+        const asked = new AbortController();
+        if (Object.hasOwn(body as object, "hwnd") || Object.hasOwn(((body as { proof?: unknown }).proof ?? {}) as object, "hwnd")) {
+          const left = () => { if (!response.writableEnded) asked.abort(); };
+          response.once("close", left); detached.signal.addEventListener("abort", left, { once: true });
+          if (response.destroyed || detached.signal.aborted) left();
+        }
         // A route may write its own outcome line (`last`); then neither the generic success line nor the generic error line is added.
         const caller = eraseRoute || route.path.startsWith("/v1/local/") ? `${app?.id}:${createHash("sha256").update(authorization).digest("hex")}` : "";
         const context = { audit: (outcome = "allowed", last = true, name = event) => { if (!quietAudit && !erase.active) logger(name, { actor: app?.id ?? "unknown", source: "loopback", outcome, requestId }); if (last) audited = true; }, caller, app, apps, vault, lifecycle, runs, sync, prompts, settings, remote,
-          erase, sshStatus, hello: { ...hello, ...hello.forRequest(detached.signal) }, body: body as Record<string, unknown>, query: url.searchParams, id: routeId, idleMs: vault.memory.idle ?? idleMs, signal: detached.signal } as Context;
+          erase, advance: advancing, sshStatus, hello: { ...hello, ...hello.forRequest(asked.signal, aside) }, body: body as Record<string, unknown>, query: url.searchParams, id: routeId, idleMs: vault.memory.idle ?? idleMs, signal: detached.signal, keep, pass } as Context;
         const waiter = WAITS.includes(route.path) ? app!.id : undefined;
         if (waiter) { const open = waiting.get(waiter) ?? 0; if (open >= APP_WAITS) throw new ServiceError("busy", 503); waiting.set(waiter, open + 1); }
         let done: (() => void) | undefined;
         if (!eraseRoute && route.path !== "/v1/health" && route.path !== "/v1/apps/present") inFlight.set(detached, new Promise(resolve => { done = resolve; }));
         try {
-          handled = true; const result = await route.handle(context);
+          handled = true;
+          // A choice beyond "once" is checked before anything is approved, and applied after the route's own proof and work.
+          const choice = choiceOf(allow); let subject: Subject | null = null;
+          if (choice) {
+            allowedBy(app!, body as Record<string, unknown>);
+            subject = advancing.subject((body as Record<string, unknown>).requestId ?? (body as Record<string, unknown>).id);
+            await advancing.check(choice, subject);
+          }
+          let result = await route.handle(context);
+          if (choice && !await advancing.grant(choice, subject!)) result = { ...result as object, kept: false };
+          if (context.issued) result = { ...result as object, pass: context.issued };
           guardErase();
           if (route.method === "POST" && ["/v1/create", "/v1/restore", "/v1/restore/file", "/v1/sync/join", "/v1/local/join"].includes(route.path)) {
             try { await erase.forgetCompleted(); } catch { /* The completed operation is still safe to read. */ }
           }
           if (route.path === "/v1/apps/present" && app?.id === "vault-app") starter.connected();
           if (["/v1/unlock", "/v1/unlock/hello", "/v1/recover"].includes(route.path)) scheduleSync(0);
+          else if (route.method === "PUT" && route.path.startsWith("/v1/settings")) scheduleSync(SYNC_WRITE_MS);
           else if (route.method === "POST" && ["/v1/entries", "/v1/entries/remove", "/v1/import", "/v1/import/env", "/v1/restore", "/v1/restore/file", "/v1/sync/conflicts/restore", "/v1/keys/revoke", "/v1/signing/approve"].includes(route.path)) scheduleSync(SYNC_WRITE_MS);
           authenticate();
           if (hold) lifecycle.check(); else lifecycle.requirePresence(app!.id, false);
@@ -228,7 +271,7 @@ export async function startService(options: ServiceOptions = {}) {
             vault.memory.get(vault.cosmicTicket ?? -1);
             if (!vault.memory.touch()) throw new ServiceError("locked", 423);
           }
-          else if (["/v1/entries", "/v1/entries/get", "/v1/logins", "/v1/logins/all", "/v1/logins/get", "/v1/env", "/v1/export", "/v1/keys/read", "/v1/ssh/key"].includes(route.path)) vault.memory.get(vault.memory.ticket());
+          else if (["/v1/entries", "/v1/entries/get", "/v1/logins", "/v1/logins/all", "/v1/logins/get", "/v1/env", "/v1/export", "/v1/keys/read", "/v1/ssh/key"].includes(route.path)) { vault.memory.get(vault.memory.ticket()); refuseClosed(); }
           if (!audited) context.audit();
           const operation = eraseRoute && result && typeof result === "object" && "state" in result ? result as { state: string } : null;
           respond(response, operation && ["running", "approval"].includes(operation.state) ? 202 : 200, result);
@@ -242,8 +285,14 @@ export async function startService(options: ServiceOptions = {}) {
       else if (route.method === "GET" ? (syncQueued > 0 || sync.pulsing > 0) && beside.has(route.path) : sync.pulsing > 0 && route.method === "POST" && writes.has(route.path)) { readers++; try { await execute(); } finally { if (route.method !== "GET") sync.touched++; if (!--readers) settled.splice(0).forEach(done => done()); } }
       else {
         if (pending >= 20) throw new ServiceError("busy", 503); pending++;
-        const enqueued = now(); const run = queue.catch(() => undefined).then(async () => { if (now() - enqueued > 30000 || stopping) throw new ServiceError("busy", 503); await execute(); }); queue = run;
-        try { await run; } finally { pending--; }
+        const enqueued = now(); let leave = await turn();
+        try {
+          if (now() - enqueued > 30000 || stopping) throw new ServiceError("busy", 503);
+          await execute(async wait => {
+            leave();
+            try { return await wait(); } finally { leave = await turn(); if (stopping) throw new ServiceError("unavailable", 503); authenticate(); guardErase(); }
+          });
+        } finally { leave(); pending--; }
       }
     })().catch(error => {
       const mapped = error instanceof ServiceError ? error : error instanceof VaultError ? new ServiceError(error.code, ({ invalid: 400, locked: 423, conflict: 409, unavailable: 503, not_found: 404, limited: 429 })[error.code]) : error instanceof Error && error.message === "locked" ? new ServiceError("locked", 423) : new ServiceError("internal", 500);
@@ -259,7 +308,8 @@ export async function startService(options: ServiceOptions = {}) {
   server.headersTimeout = 10000; server.requestTimeout = 30000; server.maxConnections = 64;
   server.on("clientError", (_error, socket) => { if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); });
   // While an SSH pipe is held the service is the SSH agent, and an agent stays up: a request can come at any time and must reach the person.
-  async function checkLifecycle() { if (!erase.active && !runs.busy() && !agentHeld() && lifecycle.shouldExit()) await shutdown(); }
+  // A request that waits keeps the service up as long as it waits: its asker is still there to hear the answer.
+  async function checkLifecycle() { if (!erase.active && !runs.busy() && !prompts.pending(true).length && !agentHeld() && lifecycle.shouldExit()) await shutdown(); }
   function agentHeld() { return !!pipe || !!own; }
   // A pipe whose helper ended (it crashed, or another program held the name and let it go) is served again, at most every 10 seconds.
   let pipesTried = 0;
@@ -267,12 +317,12 @@ export async function startService(options: ServiceOptions = {}) {
     if (stopping || erase.active || now() - pipesTried < 10000) return;
     if ((pipe && !pipe.listening) || (own && !own.listening)) { pipesTried = now(); void Promise.all([pipe && !pipe.listening ? pipe.start() : undefined, own && !own.listening ? own.start() : undefined]).catch(() => undefined); }
   }
-  const timer = setInterval(() => { checkSync(); keepPipes(); starter.retry(prompts.pending().length > 0); void checkLifecycle().catch(() => { process.exitCode = 1; }); }, 1000); timer.unref();
+  const timer = setInterval(() => { if (!erase.active) advancing.standing(); checkSync(); keepPipes(); starter.retry(prompts.pending().length > 0); void checkLifecycle().catch(() => { process.exitCode = 1; }); }, 1000); timer.unref();
   async function shutdown() {
     if (stopping) return stopping;
     vault.memory.lock(); feed?.abort(); clearInterval(timer); runs.stopAll(); pipe?.close(); own?.close(); prompts.stop(); remote.stop(); sync.stop();
     stopping = (async () => {
-      try { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); await erase.stop(); await queue.catch(() => undefined); await remote.settle(); await vault.picks.settle(); }
+      try { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); await erase.stop(); await queue.catch(() => undefined); await advancing.settle(); await remote.settle(); await vault.picks.settle(); }
       finally { await rm(recordPath, { force: true }); release(); process.off("SIGINT", signal); process.off("SIGTERM", signal); }
     })(); return stopping;
   }
@@ -282,5 +332,5 @@ export async function startService(options: ServiceOptions = {}) {
     await atomicJson(recordPath, { version: 1, pid: process.pid, port, serviceVersion: "0.1.0", startedAt: new Date(now()).toISOString() }); process.on("SIGINT", signal); process.on("SIGTERM", signal);
   } catch (error) { clearInterval(timer); server.close(); server.closeAllConnections(); release(); throw error; }
   await Promise.all([pipe?.start(), own?.start()]);
-  return { home, port, server, vault, apps, lifecycle, runs, get sync() { return sync; }, prompts, settings, remote, serial, checkSync, checkLifecycle, shutdown };
+  return { home, port, server, vault, apps, lifecycle, runs, get sync() { return sync; }, prompts, settings, remote, advance: advancing, serial, checkSync, checkLifecycle, shutdown };
 }

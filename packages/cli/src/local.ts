@@ -7,7 +7,7 @@ import { unlocked } from "./unlock.ts";
 import { proven } from "./proof.ts";
 
 export const localHelp = () => copy(
-  "Folder\n  vault local status: show the vault folder\n  vault local change <folder>: move the vault to another folder\n  vault local default: go back to the default folder\n  vault local retry: try the last folder step again\n  vault local join <folder> [--recovery]: join this computer to the vault in a folder",
+  "Folder\n  vault local status: show the vault folder\n  vault local change <folder>: move the vault to another folder\n  vault local default: go back to the default folder\n  vault local retry: try the last folder step again\n  vault local join <folder> [--recovery]: join this device to the vault in a folder",
   "Carpeta\n  vault local status: consultar la carpeta\n  vault local change <carpeta>: cambiar la carpeta\n  vault local default: usar la carpeta predeterminada\n  vault local retry: volver a intentar\n  vault local join <carpeta> [--recovery]: unir este dispositivo");
 
 export const localMessages: Record<string, [string, string]> = {
@@ -50,7 +50,7 @@ export async function runLocal(api: Client, io: CliIO, action: string, path: str
     const selected = await api.local.inspect(path, "join");
     const secret = await io.ask(recovery ? copy("Recovery key: ", "Clave de recuperación: ") : copy("Master password: ", "Contraseña maestra: "));
     await api.local.join(selected.selection, recovery ? { recovery: secret } : { password: secret });
-    io.write(copy("This computer joined Vault.", "Este dispositivo se unió a Vault."));
+    io.write(copy("This device joined Vault.", "Este dispositivo se unió a Vault."));
     return;
   }
   if (action !== "status") await unlocked(api, io, viaApp, "vault local");

@@ -39,7 +39,7 @@ function deliver(target: string, signal: AbortSignal): Promise<boolean> {
 export async function waitForSignIn<T>(io: CliIO, signIn: string, wait: () => Promise<T>, pasting = !windows): Promise<T> {
   const ended = new AbortController(), line = io.line?.bind(io);
   if (pasting && line && io.isTTY()) {
-    io.write(copy("With the browser on another computer: sign in there, copy the address it ends at (it starts with http://127.0.0.1 and that page does not load) and paste it here, then press Enter.", "Con el navegador en otra computadora: iniciar sesión ahí, copiar la dirección en la que termina (empieza con http://127.0.0.1 y esa página no carga), pegarla aquí y presionar Enter."));
+    io.write(copy("With the browser on another device: sign in there, copy the address it ends at (it starts with http://127.0.0.1 and that page does not load) and paste it here, then press Enter.", "Con el navegador en otro dispositivo: iniciar sesión ahí, copiar la dirección en la que termina (empieza con http://127.0.0.1 y esa página no carga), pegarla aquí y presionar Enter."));
     void (async () => {
       while (!ended.signal.aborted) {
         const pasted = await line(ended.signal);

@@ -23,7 +23,8 @@ export type View = {
   unlocking?: boolean; notice?: { text: string; style: Style; until: number; key?: string };
 };
 
-const SHOW_MS = 20000, NOTICE_MS = 4000, CLIPBOARD_MS = 30000, WIDE = 90;
+export const CLIPBOARD_MS = 30000;
+const SHOW_MS = 20000, NOTICE_MS = 4000, WIDE = 90;
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, " ");
 const length = (text: string) => [...text].length;
 const cut = (text: string, width: number) => { const chars = [...text]; return width <= 0 ? "" : chars.length > width ? `${chars.slice(0, width - 1).join("")}…` : text; };

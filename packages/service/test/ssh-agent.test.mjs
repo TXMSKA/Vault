@@ -66,7 +66,7 @@ if (process.platform === "win32") {
   try {
     process.env.VAULT_SSH_PIPE = pipe;
     await holder.start();
-    service = await startService({ home, now: () => now, prompts: { expiresMs: 5000, waitMs: 100 } });
+    service = await startService({ home, now: () => now, presenceMs: 600000, prompts: { expiresMs: 5000, waitMs: 100 } });
     api = await client("vault-app"); await api.create(password);
     ordinary = await client("nebula"); await assert.rejects(ordinary.sshKey({}), { code: "forbidden" });
     assert.equal((await api.sshStatus()).busy, true);
@@ -105,12 +105,23 @@ if (process.platform === "win32") {
     try { await started.promise; await api.prompts.dismiss(row.id); await failed(pending); }
     finally { pause.resolve(); auth.unlock = unlock; }
     await proving;
+    stage = "always covers the program and its key, not another key";
+    pending = send(packet(rsa, 2)); row = await prompt("ssh");
+    await api.sshApprove(row.id, { password, allow: "always" }); await signature(rsa, 2, pending);
+    await signature(rsa, 2);
+    // Every connection asks to sign other bytes.
+    await signature(rsa, 4);
+    pending = send(packet(ed, 0)); row = await prompt("ssh"); await api.prompts.dismiss(row.id); await failed(pending);
+    // It stands only while the rule does.
+    await api.approvals.revoke((await api.approvals.always()).rules[0].id);
+    pending = send(packet(rsa, 2)); row = await prompt("ssh"); await api.prompts.dismiss(row.id); await failed(pending);
     stage = "approval per key";
     for (const key of [ed, rsa]) {
       const flag = key === ed ? 0 : 2;
       pending = send(packet(key, flag)); row = await prompt("ssh"); assert.equal(row.summary.entry, key.id);
       await api.sshApprove(row.id, { password }); await signature(key, flag, pending);
-      await signature(key, key === ed ? 0 : 4);
+      // The answer covered that connection: the next one with the same program and key asks again.
+      pending = send(packet(key, key === ed ? 0 : 4)); row = await prompt("ssh"); assert.equal(row.summary.entry, key.id); await api.prompts.dismiss(row.id); await failed(pending);
     }
     stage = "second executable";
     const program = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -143,8 +154,8 @@ if (process.platform === "win32") {
     assert.equal((await api.status()).unlocked, true); assert.equal((await api.prompts.list(true)).length, 0);
     stage = "the signing that follows needs no second card";
     await signature(ed, 0); assert.equal((await api.prompts.list(true)).length, 0);
-    await signature(ed, 0); assert.equal((await api.prompts.list(true)).length, 0);
-    // The one answer covers one signing: another key asks as it does with the vault open.
+    // The one answer covers one signing: the next asks as it does with the vault open, for the same key and for another.
+    pending = send(packet(ed, 0)); row = await prompt("ssh"); assert.equal(row.summary.entry, ed.id); await api.prompts.dismiss(row.id); await failed(pending);
     pending = send(packet(rsa, 2)); row = await prompt("ssh"); assert.equal(row.summary.entry, rsa.id); await api.prompts.dismiss(row.id); await failed(pending);
     stage = "the answer lapses";
     await api.lock(); pending = send(Buffer.of(11)); row = await prompt("ssh"); assert.equal(row.summary.entry, "");
@@ -160,17 +171,24 @@ if (process.platform === "win32") {
     stage = "a lock ends the answer";
     await api.lock(); await api.unlock(password); pending = send(packet(ed, 0)); row = await prompt("ssh"); assert.equal(row.summary.entry, ed.id); await api.prompts.dismiss(row.id); await failed(pending);
     stage = "requests that arrive together share one approval";
-    const first = send(packet(rsa, 2)); row = await prompt("ssh"); const second = send(packet(rsa, 2));
+    const first = send(packet(rsa, 2)); row = await prompt("ssh"); const second = send(packet(rsa, 4));
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.deepEqual((await api.prompts.list(true)).filter(item => item.kind === "ssh").map(item => item.id), [row.id]);
-    await api.sshApprove(row.id, { password }); await signature(rsa, 2, first); await signature(rsa, 2, second);
+    await api.sshApprove(row.id, { password }); await signature(rsa, 2, first); await signature(rsa, 4, second);
+    stage = "an answer that came after the server hung up covers the connection that repeats it";
+    const { limits } = service.prompts, usual = limits.expiresMs; limits.expiresMs = 600000;
+    pending = send(packet(ed, 0)); row = await prompt("ssh"); now += 120000;
+    await api.sshApprove(row.id, { password }); await signature(ed, 0, pending);
+    await signature(ed, 0); assert.equal((await api.prompts.list(true)).length, 0);
+    pending = send(packet(ed, 0)); row = await prompt("ssh"); assert.equal(row.summary.entry, ed.id); await api.prompts.dismiss(row.id); await failed(pending);
+    limits.expiresMs = usual;
     stage = "key removed during approval";
     pending = send(packet(ed, 0)); row = await prompt("ssh");
     await api.entries.remove(ed.id, 1); await api.sshApprove(row.id, { password }); await failed(pending);
     stage = "audit";
     const text = await readFile(join(home, "logs", "events.jsonl"), "utf8"), events = text.trim().split("\n").map(line => JSON.parse(line)).filter(row => row.event === "ssh_sign");
-    assert.equal(events.length, 21);
-    assert.equal(events.filter(row => row.fields.outcome === "allowed").length, 8);
+    assert.equal(events.length, 29);
+    assert.equal(events.filter(row => row.fields.outcome === "allowed").length, 10);
     assert.ok(events.every(row => Date.parse(row.time) && row.fields.program && ["allowed", "denied"].includes(row.fields.outcome)));
     assert.ok(events.some(row => row.fields.label === ed.title && row.fields.outcome === "denied"));
     assert.ok(![data.toString("base64"), password, ...[ed, rsa].flatMap(key => [key.privateKey.split("\n")[1], key.fingerprint, key.blob.toString("base64")])].some(value => text.includes(value)));

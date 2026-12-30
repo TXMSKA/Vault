@@ -153,7 +153,7 @@ try {
   result = await run(["ssh", "keys"]); check(result.out.length, 2); ok(result.out.every(line => line.split(" | ").length === 4 && line.includes("SHA256:")));
   result = await run(["ssh", "import", "Synthetic broken", join(scratch, "missing.pem")]); check(result.code, 2);
   await writeFile(join(scratch, "bad.pem"), "not a key"); result = await run(["ssh", "import", "Synthetic broken", join(scratch, "bad.pem")]); check([result.code, result.err[0]], [1, "This is not a valid private key."]);
-  result = await run(["ssh", "hosts", "Synthetic deploy key"]); check([result.code, result.err[0].includes(process.platform === "win32" ? "already this computer's SSH agent" : "not an SSH agent on Linux yet")], [1, true]);
+  result = await run(["ssh", "hosts", "Synthetic deploy key"]); check([result.code, result.err[0].includes(process.platform === "win32" ? "already this device's SSH agent" : "not an SSH agent on Linux yet")], [1, true]);
   result = await run(["ssh", "status"]); check(result.code, 0); ok(result.out[0].includes("SSH agent"));
   check((await run(["ssh"])).code, 2); check((await run(["ssh", "use", "Synthetic deploy key"])).code, 2);
   result = await run(["edit", "Synthetic deploy key", "--secret", "privateKey"], ["x"]); check(result.code, 2);
@@ -181,7 +181,7 @@ try {
   result = await run(["phones", "remove", randomUUID()]); check([result.code, result.err[0]], [1, "Entry or field not found."]);
   check((await run(["phones", "remove"])).code, 2); check((await run(["phones", "bogus"])).code, 2);
   process.env.LC_ALL = "es"; clock.time += 1;
-  result = await run(["phones"]); check(result.out, ["No hay teléfonos vinculados. Para vincular uno: vault phones pair"]); process.env.LC_ALL = "en";
+  result = await run(["phones"]); check(result.out, ["No hay celulares vinculados. Para vincular uno: vault phones pair"]); process.env.LC_ALL = "en";
   // The QR is the app's encoder over the same link, drawn two rows to a line.
   const matrix = encodeQr("https://example.test/#p=abc"); check(qrLines(matrix).length, Math.ceil((matrix.size + 4) / 2));
 
@@ -203,13 +203,13 @@ try {
   result = await run(["settings", "set", "last-app", "false"], [master]); check([result.code, result.asked.length], [0, 1]); check((await owner.settings.get()).lockWithLastApp, false);
   check((await run(["settings", "set", "theme", "dark"])).code, 2);
   if (process.platform !== "win32") { result = await run(["settings", "set", "hello", "on"]); check([result.code, result.err[0].includes("master password only")], [1, true]); }
-  result = await run(["settings", "set", "hello", "off"]); check([result.code, result.out], [0, [process.platform === "win32" ? "Windows Hello does not unlock Vault now." : "Only the master password unlocks Vault on this computer."]]);
+  result = await run(["settings", "set", "hello", "off"]); check([result.code, result.out], [0, [process.platform === "win32" ? "Windows Hello does not unlock Vault now." : "Only the master password unlocks Vault on this device."]]);
   check((await run(["settings", "set", "hello", "maybe"])).code, 2);
   await owner.settings.set({ ...(await owner.settings.get()), language: "es" }); process.env.LC_ALL = "en";
   result = await run(["settings", "set", "idle", "5"]); check(result.out, ["El ajuste idle ahora es 5."]);
-  result = await run(["help"]); ok(result.out[0].includes("Vault\n  vault status: consultar el estado")); ok(result.out[0].includes("vault phones pair: vincular"));
+  result = await run(["help", "--all"]); ok(result.out[0].includes("Vault\n  vault status: consultar el estado")); ok(result.out[0].includes("vault phones pair: vincular"));
   await owner.settings.set({ ...(await owner.settings.get()), language: "system" });
-  result = await run(["help"]); const help = result.out[0];
+  result = await run(["help", "--all"]); const help = result.out[0];
   for (const line of ["vault phones pair:", "vault add <key|card|note|env> <title>", "vault edit <entry>", "vault rm <entry>:", "vault generate [--length 8-64]", "vault ssh status:", "vault ssh add <key> <server> <address> [user]:", "vault keys revoke <entry> <app>:", "vault file get <entry> <name> <destination>:", "vault erase:", "vault update:", "vault sync switch --quantum:", "--prefer file|vault", "vault local status:"]) ok(help.includes(line));
   ok(!/[\u2014\u2013]/.test(help));
   // Every command line of the help has its description.

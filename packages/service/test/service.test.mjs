@@ -610,7 +610,7 @@ Cli B,https://cli-b.example,ub,pb
 
     stage = "expired run";
     const later = await connect({ home: runHome, app: { id: "codex", name: "Codex", kind: "agent" }, tokens: memoryTokens() }); clients.push(later); await owner.apps.allow("codex");
-    const late = await later.runs.submit(ask([[process.execPath, printer, marker("late")]])); shift += 10 * 60 * 1000;
+    const late = await later.runs.submit(ask([[process.execPath, printer, marker("late")]])); shift += 15 * 60 * 1000;
     assert.equal((await later.runs.get(late.id)).status, "expired"); await owner.present(); await rejects(() => owner.runs.approve(late.id, password), "expired");
     await wait(300); await assert.rejects(() => readFile(marker("late")));
     const runLogs = await readFile(join(runHome, "logs", "events.jsonl"), "utf8"), runStore = await tree(join(runHome, "store"));

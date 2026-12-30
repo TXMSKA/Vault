@@ -161,14 +161,17 @@ try {
 
   stage = "approve --all and \"a\" approve only what was printed before the yes";
   {
-    const v = await make("approve"), agent = await as(v.home, "synthetic-agent", "agent"); await v.ui.apps.allow("synthetic-agent");
+    let time = Date.now();
+    const v = await make("approve", true, { now: () => time }), agent = await as(v.home, "synthetic-agent", "agent"); await v.ui.apps.allow("synthetic-agent");
     const env = newEntry("env"); env.title = "synthetic-project"; env.fields = [{ id: "TOKEN", name: "", value: "synthetic-value", secret: true }]; await v.ui.entries.save(env, 0);
     const submit = () => agent.runs.submit({ project: "synthetic-project", commands: [[process.execPath, "-e", "0"]], cwd: scratch, env: {} });
     const runs = [await submit(), await submit()], status = async () => Promise.all(runs.map(async run => (await agent.runs.get(run.id)).status));
     process.env.VAULT_HOME = v.home;
-    const order = (log, count) => { const asked = log.findIndex(line => /^ASK Approve .*shown above/.test(line)); check.ok(asked >= 0, "a yes is asked"); check.equal(log.slice(0, asked).filter(line => line.startsWith("Request ")).length, count); };
+    const order = (log, count) => { const asked = log.findIndex(line => /^ASK (Approve .*shown above|Master password)/.test(line)); check.ok(asked >= 0, "a yes is asked"); check.equal(log.slice(0, asked).filter(line => line.startsWith("Request ")).length, count); };
     await v.ui.lock();
-    let log = []; check.equal(await main(["approve", "--all", "--terminal"], terminal([password, "n"], log)), 1); order(log, 2); check.deepEqual(await status(), ["pending", "pending"]);
+    // With --all the password, asked after the whole list, is the yes; leaving it empty approves nothing.
+    let log = []; check.equal(await main(["approve", "--all", "--terminal"], terminal([""], log)), 1); order(log, 2); check.deepEqual(await status(), ["pending", "pending"]);
+    time += 31000;
     log = []; check.equal(await main(["approve", "--terminal"], terminal(["a", "n"], log)), 1); order(log, 2); check.deepEqual(await status(), ["pending", "pending"]);
     await v.ui.lock();
     log = []; check.equal(await main(["approve", "--all", "--terminal"], terminal([password, "y"], log)), 0); order(log, 2); check.ok((await status()).every(value => value !== "pending"));

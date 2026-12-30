@@ -17,6 +17,7 @@ import { b64u, unb64u } from "../src/protocol/b64u.js";
 import { accessHashOf, deriveKeys, seal, sealUnlock, unseal, unsealUnlock } from "../src/protocol/envelope.js";
 import { ephemeral, importUnlockKey, openBox, sealBox, unlockKeyBytes, unlockShare, unwrapKey, wrapKey } from "../src/protocol/unlock.js";
 import { BATCH_CHALLENGE_PREFIX, UNLOCK_CHALLENGE_PREFIX } from "../src/protocol/labels.js";
+import { allowText } from "../src/advance.ts";
 import { authenticator } from "./phone-fixture.mjs";
 
 // Unlocking a locked Vault from a paired phone, end to end through the relay mock: the real service, a software authenticator with a fixed PRF output, a fake clock and temporary homes.
@@ -78,8 +79,8 @@ async function phoneOn(pairId, S) {
     async asked() { const message = await phone.next(m => m.type === "request" && JSON.parse(m.req).kind === "unlock", "unlock request"); check.equal(message.U, true); return { raw: message.req, ...JSON.parse(message.req) }; },
     request: kind => phone.next(m => !m.U && m.type === "request" && JSON.parse(m.req).kind === kind, `request ${kind}`),
     result: id => phone.next(m => m.type === "result" && m.id === id, `result ${id}`),
-    async answer(ask, { share = phone.share, text = ask.raw, ...options } = {}) {
-      return { type: "unlock", id: ask.id, ...auth.get({ reqJson: ask.raw, challenge: b64u(sha(UNLOCK_CHALLENGE_PREFIX + ask.raw)), ...options }), ...await sealBox(ask.fields.epk, text, share) };
+    async answer(ask, { share = phone.share, text = ask.raw, shown, ...options } = {}) {
+      return { type: "unlock", id: ask.id, ...shown === undefined ? {} : { shown }, ...auth.get({ reqJson: ask.raw, challenge: b64u(sha(UNLOCK_CHALLENGE_PREFIX + ask.raw)), ...options }), ...await sealBox(ask.fields.epk, text, share) };
     },
     async unlock(ask, options) { check.equal(await phone.sendU(await phone.answer(ask, options)), 200); return phone.result(ask.id); },
     approve: req => phone.send({ type: "approval", id: JSON.parse(req.req).id, ...auth.get({ reqJson: req.req }) }),
@@ -161,7 +162,7 @@ try {
   await phone.put(answered);
   check.equal((await phone.result(shown.id)).status, "accepted");
   check.equal(lockedNow(A), false); check.equal((await cli.prompts.wait(first.id)).state, "done");
-  check.equal(service.prompts.pending().length, 0); check.equal((await ui.status()).proofValid, false);
+  check.equal(service.prompts.pending().length, 0); check.equal((await ui.status()).proofValid, true);
   check.equal((await ui.entries.list()).length, 0);
 
   at("a passive reader");
@@ -204,12 +205,95 @@ try {
     await A.ui.lock(); clock.time += 1000; phone.seen.length = 0;
     const ran = await A.agent.runs.submit({ project: "Sprout", cwd: scratch, commands: [[process.execPath, "-v"]], env: {} }), request = await phone.asked();
     check.equal(request.fields.app, "synthetic-agent"); check.equal(request.detail, "synthetic-agent · Sprout");
-    // What Reject turns down is said, and nothing of its commands or folder.
-    check.deepEqual(Object.keys(request.fields).sort(), ["action", "app", "computer", "epk", "waits", "what"]); check.equal(request.fields.waits, "run"); check.equal(request.fields.action, "Run 1 command"); check.equal(request.fields.what, "Sprout");
+    // The whole request travels with the unlock, so the phone can show it under "Vault is locked".
+    check.deepEqual(Object.keys(request.fields).sort(), ["about", "action", "agent", "app", "commands", "computer", "epk", "folder", "project", "waits", "what", "whole"]); check.equal(request.fields.waits, "run"); check.equal(request.fields.action, "Run 1 command"); check.equal(request.fields.what, "Sprout");
+    check.equal(request.fields.whole, "1"); check.equal(request.fields.folder, scratch); check.equal(request.fields.commands.length, 1); check.ok(request.fields.commands[0].endsWith("-v"));
+    // A page from before says nothing about what it drew: the run reaches it apart, as its own request.
     await accepted(A, phone, request);
     const mirrored = await phone.request("run"); check.equal(JSON.parse(mirrored.req).id, ran.id);
     await phone.approve(mirrored); check.equal((await phone.result(ran.id)).status, "accepted");
     check.equal((await until(async () => { const progress = await A.agent.runs.get(ran.id); return ["done", "failed"].includes(progress.status) ? progress : null; }, "run done")).status, "done");
+  }
+
+  at("one answer over the request shown whole");
+  {
+    const locked = async () => { await A.ui.lock(); clock.time += 31000; await phone.drain(); phone.seen.length = 0; };
+    const answer = async request => { check.equal((await phone.unlock(request, { shown: true })).status, "accepted"); check.equal(lockedNow(A), false); };
+    const quiet = async () => { await wait(120); await phone.drain(); check.equal(phone.seen.some(m => !m.U && m.type === "request"), false); };
+    const submit = () => A.agent.runs.submit({ project: "Sprout", cwd: scratch, commands: [[process.execPath, "-v"]], env: {} });
+    const done = id => until(async () => { const progress = await A.agent.runs.get(id); return ["done", "failed"].includes(progress.status) ? progress : null; }, "run done");
+
+    await locked(); const ran = await submit(); await answer(await phone.asked());
+    check.equal((await done(ran.id)).status, "done"); await quiet();
+
+    // A wrong answer grants nothing.
+    await locked(); const held = await submit(), request = await phone.asked();
+    await refused(A, phone, request, "share", { share: randomBytes(32), shown: true }); check.equal((await A.agent.runs.get(held.id)).status, "pending");
+    // Only the word true says the phone drew it.
+    check.equal((await phone.unlock(request, { shown: "true" })).status, "accepted");
+    const own = await phone.request("run"); check.equal(JSON.parse(own.req).id, held.id); check.equal((await A.agent.runs.get(held.id)).status, "pending");
+    await phone.approve(own); check.equal((await phone.result(held.id)).status, "accepted");
+
+    await locked(); const made = await A.agent.signing.create("Widgets"), create = await phone.asked();
+    check.equal(create.fields.whole, "1"); check.equal(create.fields.label, "Widgets"); await answer(create);
+    check.equal((await A.agent.signing.wait(made.id)).state, "done"); await quiet();
+
+    await locked(); const signed = await A.agent.signing.sign("Widgets", "app.zip", Buffer.from("synthetic").toString("base64")), sign = await phone.asked();
+    check.equal(sign.fields.label, "app.zip"); check.equal(sign.fields.sha256.length, 64); await answer(sign);
+    check.equal((await A.agent.signing.wait(signed.id)).state, "done"); await quiet();
+
+    const asker = await A.as("synthetic-asker", "app"); await A.ui.unlock(password); await A.ui.apps.allow("synthetic-asker"); await asker.present();
+    await locked(); await asker.permissions.request(); const permission = await phone.asked();
+    check.equal(permission.fields.waits, "perm"); await answer(permission); check.ok((await asker.apps.self()).permissions.includes("import")); await quiet();
+
+    const key = newEntry("apikey"); key.title = "Synthetic mail key"; key.updatedAt = new Date(clock.time).toISOString();
+    const value = randomBytes(24).toString("base64"); for (const field of key.fields) field.value = ({ key: value, apps: "lyra" })[field.id];
+    await A.ui.entries.save(key, 0);
+    await locked(); const named = await A.lyra.prompts.unlock("reading a key", { kind: "key", name: key.title }), card = await phone.asked();
+    check.equal(card.fields.waits, "key"); check.equal(card.fields.key, key.title); check.equal(card.fields.whole, "1"); check.equal(card.fields.reason, "reading a key");
+    await answer(card); check.equal((await A.lyra.prompts.wait(named.id)).state, "done");
+    check.equal((await A.lyra.keys.read(key.id)).key, value);
+
+    // Too long for a message: only what names it travels, and saying it was shown grants nothing.
+    await locked(); const long = await A.agent.runs.submit({ project: "Sprout", cwd: scratch, commands: [[process.execPath, "-e", "x".repeat(8000), "y".repeat(8000), "z".repeat(8000)]], env: {} }), short = await phone.asked();
+    check.deepEqual(Object.keys(short.fields).sort(), ["action", "app", "computer", "epk", "waits", "what"]); await answer(short);
+    check.equal((await A.agent.runs.get(long.id)).status, "pending"); await A.ui.runs.reject(long.id);
+
+    // A grant that fails leaves the request waiting and the vault open.
+    const environment = A.service.vault.environment;
+    await locked(); const failing = await submit(), third = await phone.asked();
+    A.service.vault.environment = async () => { throw new Error("synthetic"); };
+    try { await answer(third); } finally { A.service.vault.environment = environment; }
+    check.equal((await A.agent.runs.get(failing.id)).status, "pending"); await A.ui.runs.reject(failing.id);
+  }
+
+  at("a choice with the unlock, and an unlock of a vault closed to view");
+  {
+    const locked = async () => { await A.ui.lock(); clock.time += 31000; await phone.drain(); phone.seen.length = 0; };
+    const submit = () => A.agent.runs.submit({ project: "Sprout", cwd: scratch, commands: [[process.execPath, "-v"]], env: {} });
+    const answer = async (request, allow, signed = allow) => {
+      const message = await phone.answer(request, { shown: true, challenge: b64u(sha(UNLOCK_CHALLENGE_PREFIX + allowText(request.raw, signed))) });
+      check.equal(await phone.sendU({ ...message, ...allow === undefined ? {} : { allow } }), 200); return phone.result(request.id);
+    };
+    await locked(); await A.lyra.prompts.unlock("reading a key", { kind: "key", name: "Synthetic" });
+    const named = await phone.asked(); check.equal(named.fields.once, "1");
+    check.equal((await answer(named, "all:120")).status, "rejected"); check.equal(lockedNow(A), true);
+    check.equal((await answer(named)).status, "accepted");
+    await locked(); const held = await submit(), request = await phone.asked();
+    // Other minutes than the signed ones, or a choice that was not signed, open nothing.
+    for (const [allow, signed] of [["all:1440", "all:120"], ["all:120", "once"], [undefined, "all:120"], ["all:9999", "once"]]) {
+      check.equal((await answer(request, allow, signed)).status, "rejected"); check.equal(lockedNow(A), true);
+    }
+    check.equal((await answer(request, "all:120")).status, "accepted"); check.equal(lockedNow(A), false);
+    check.equal((await A.ui.status()).approveAll.until, new Date(clock.time + 120 * 60000).toISOString());
+    await until(async () => { const progress = await A.agent.runs.get(held.id); return ["done", "failed"].includes(progress.status); }, "the held run");
+    // Closed to view, what "everything" answers still runs, and the phone opens it again as it opens a locked one.
+    clock.time += IDLE + 1000; A.service.lifecycle.check(); check.equal((await A.ui.status()).serving, true);
+    await phone.drain(); phone.seen.length = 0;
+    await A.cli.prompts.unlock("vault keys"); const again = await phone.asked();
+    check.equal((await answer(again)).status, "accepted");
+    check.equal((await A.ui.status()).unlocked, true); check.equal((await A.ui.status()).serving, undefined);
+    await A.ui.approvals.stop(); check.equal((await A.ui.status()).approveAll, undefined);
   }
 
   at("what waits, of every kind");
@@ -237,7 +321,7 @@ try {
   at("expired");
   {
     const { request } = await ask(A, phone);
-    clock.time += 5 * 60 * 1000 + 1000;
+    clock.time += 15 * 60 * 1000 + 1000;
     const result = await phone.result(request.id); check.equal(result.status, "rejected"); check.equal(result.reason, "expired");
     // Nothing waits, so nothing is read from the relay: the late answer is turned down with the next request.
     const idle = wire.calls; check.equal(await phone.sendU(await phone.answer(request)), 200); await wait(150); check.equal(wire.calls, idle);

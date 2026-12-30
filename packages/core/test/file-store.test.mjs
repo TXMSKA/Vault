@@ -154,6 +154,44 @@ try {
       assert.equal(reads, 52); assert.equal(deletes, 52); assert.deepEqual(await fs.readdir(release), []); checks += 4;
     }
   }
+  timing("rows kept in memory are never stale");
+  {
+    const kept = join(scratch, "kept"), mine = new FileVaultStore(kept), other = new FileVaultStore(kept);
+    const payload = () => ({ iv: randomBytes(12).toString("base64"), data: randomBytes(48).toString("base64") });
+    const ids = [randomUUID(), randomUUID(), randomUUID()].sort();
+    for (const id of ids) await other.save(id, payload(), 0, []);
+    const file = id => join(kept, `entry-${id}.json`);
+    let reads = 0;
+    const counted = operation => withFs("open", (original, path, ...args) => { if (path.includes("entry-") && !path.includes(".tmp-")) reads++; return original(path, ...args); }, operation);
+    // Just written: read every time, since another write in the same tick of the clock would look the same.
+    await counted(async () => { await mine.entries(); await mine.entries(); }); assert.equal(reads, 6); checks++;
+    // Seen from later, the files are settled: listing opens none of them, and what comes out is a copy.
+    const real = Date.now; Date.now = () => real() + 60000;
+    try {
+      const first = await mine.entries(); reads = 0;
+      first[0].sealed.data = "changed by a caller"; first[0].chunks.push("x");
+      const second = await counted(() => mine.entries());
+      assert.equal(reads, 0); assert.deepEqual(second.map(row => row.id), ids); assert.notEqual(second[0].sealed.data, first[0].sealed.data); assert.deepEqual(second[0].chunks, []); checks += 4;
+      // Another store saves over one: only that file is read again.
+      const changed = payload(); await other.save(ids[0], changed, 1, []); reads = 0;
+      const third = await counted(() => mine.entries()); assert.equal(third[0].sealed.data, changed.data); assert.equal(third[0].version, 2); assert.equal(reads, 1); checks += 3;
+      // Rewritten in place, the same length, with its old date put back.
+      await new Promise(done => setTimeout(done, 50));
+      const before = await fs.stat(file(ids[1])), row = JSON.parse(await fs.readFile(file(ids[1]), "utf8")), swapped = payload();
+      row.value.sealed = swapped; await fs.writeFile(file(ids[1]), JSON.stringify(row)); await fs.utimes(file(ids[1]), before.atime, before.mtime);
+      assert.equal((await fs.stat(file(ids[1]))).size, before.size); assert.equal((await mine.entries())[1].sealed.data, swapped.data); checks += 2;
+      // Replaced by a file renamed over it, then removed, both from outside.
+      const renamed = payload(); row.value.sealed = renamed; await fs.writeFile(join(kept, "outside"), JSON.stringify(row)); await fs.rename(join(kept, "outside"), file(ids[1]));
+      assert.equal((await mine.entries())[1].sealed.data, renamed.data); checks++;
+      await fs.unlink(file(ids[2])); assert.deepEqual((await mine.entries()).map(entry => entry.id), ids.slice(0, 2)); checks++;
+      // A damaged file is refused as it always was, and whole again it is read again.
+      await new Promise(done => setTimeout(done, 50));
+      const whole = await fs.readFile(file(ids[0]), "utf8"); await fs.writeFile(file(ids[0]), whole.slice(0, -2) + "  ");
+      await assert.rejects(() => mine.entries(), code("unavailable")); await fs.writeFile(file(ids[0]), whole);
+      assert.equal((await mine.entries())[0].sealed.data, changed.data); checks += 2;
+      await mine.remove(ids[0], 2); assert.deepEqual((await mine.entries()).map(entry => entry.id), [ids[1]]); assert.deepEqual((await other.entries()).map(entry => entry.id), [ids[1]]); checks += 2;
+    } finally { Date.now = real; }
+  }
   console.log(`Vault file store: ${checks} checks passed.`);
 } catch (error) {
   console.error(`Vault file store failed at ${stage}: ${error instanceof VaultError ? error.code : error?.name === "AssertionError" ? "assertion" : "unavailable"}.`);

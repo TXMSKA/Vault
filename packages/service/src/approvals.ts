@@ -6,7 +6,7 @@ import type { Vault } from "./vault.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Runs } from "./runs.ts";
 /** What the approvals need: the same parts of the service whether the person answers on the computer (a route) or from a phone (remote.ts). */
-export type Deps = { apps: Apps; vault: Vault; prompts: Prompts; runs: Runs };
+export type Deps = { automatic?: boolean; temporary?: () => boolean; apps: Apps; vault: Vault; prompts: Prompts; runs: Runs };
 /** The person's proof, given before the approval does its work. A phone approval has already verified its passkey assertion, so its proof is none. */
 export type Proof = () => Promise<unknown>;
 export const noProof: Proof = async () => undefined;
@@ -36,8 +36,11 @@ export async function approveRun(c: Deps, app: AppView, batchId: unknown, proof:
   const batch = c.runs.pending(batchId), ticket = c.vault.memory.ticket(); await proof();
   let values: Record<string, string>;
   try { values = await c.vault.environment(app, batch.project); }
-  catch (error) { if (error instanceof ServiceError && ["not_found", "conflict"].includes(error.code)) c.runs.fail(batch.id, error.code); throw error; }
-  c.vault.memory.get(ticket); c.runs.start(batch.id, values); return { ok: true };
+  catch (error) { if (!c.automatic && error instanceof ServiceError && ["not_found", "conflict"].includes(error.code)) c.runs.fail(batch.id, error.code); throw error; }
+  c.vault.memory.get(ticket);
+  // The grant can end while the environment is being read. Leave the request for the person.
+  if (c.temporary && !c.temporary()) throw new ServiceError("not_pending", 409);
+  c.runs.start(batch.id, values); return { ok: true };
 }
 export async function approveKey(c: Deps, id: unknown, proof: Proof) {
   const prompt = c.prompts.keyPending(id), ticket = c.vault.memory.ticket(); await proof(); c.prompts.keyPending(prompt.id);
@@ -47,22 +50,42 @@ export async function approveKey(c: Deps, id: unknown, proof: Proof) {
   catch (error) { if (error instanceof ServiceError && error.code === "not_pending") c.prompts.keyRevoked(app.id, entry); throw error; }
   c.vault.memory.get(ticket); c.prompts.keyPending(prompt.id);
   // A permission the app already held (a pick may have granted it) is never taken back by this approval.
-  const permission = `key:${entry.toLowerCase()}` as const, had = c.apps.list().find(row => row.id === app.id)?.permissions.includes(permission) ?? false; await c.apps.grant(app.id, permission);
+  const permission = `key:${entry.toLowerCase()}` as const, had = c.apps.list().find(row => row.id === app.id)?.permissions.includes(permission) ?? false; await c.apps.grant(app.id, permission, c.temporary);
   try { c.prompts.keyGranted(prompt.id); } catch (error) { if (!had) await c.apps.revoke(app.id, permission); throw error; } return { ok: true };
 }
 export async function approveSsh(c: Deps, id: unknown, proof: Proof) {
   const prompt = c.prompts.sshPending(id), shut = prompt.key!.entry === "";
-  // The card that unlocks and connects (no key named) is answered by the person's proof, which opens the vault, so the key is taken after it. A phone's approval opens nothing: it needs the vault open.
-  if (shut) await proof();
-  if (shut && proof === noProof) { try { c.vault.key(false); } catch { throw new ServiceError("locked", 423); } }
-  const { ticket } = c.vault.key(false);
-  if (!shut) await proof();
-  c.vault.check(ticket); c.prompts.sshGranted(prompt.id); return { ok: true };
+  // A password or Hello opens the vault on the way, so the key is looked at after it. A phone's approval opens nothing: it needs the vault open.
+  const ticket = c.vault.memory.ticket(); await proof();
+  try { c.vault.check(ticket); } catch { throw new ServiceError("locked", 423); }
+  if (!shut) c.prompts.sshPending(prompt.id);
+  c.prompts.sshGranted(prompt.id); return { ok: true };
+}
+/**
+ * The key the person already allowed on the unlock card: the next read of that name, once. It is approved only when exactly one of the entries that list the app
+ * carries the name and it is the one being read; otherwise the read's own card follows.
+ */
+export async function approveWanted(c: Deps, app: AppView, entryId: string, promptId: unknown) {
+  const keys = await c.vault.keyList(app), asked = keys.find(key => key.id.toLowerCase() === entryId.toLowerCase());
+  if (!asked || !c.prompts.takeWanted(app.id, asked.label) || keys.filter(key => key.label === asked.label).length !== 1) return false;
+  await approveKey(c, promptId, noProof); return true;
+}
+/** What a phone's verified answer approves: the same core as the approve route of that kind, with no proof of its own. `app` is the desktop app, which a run is read as. */
+export async function approveAs(c: Deps, kind: string, id: string, app: AppView | undefined, choice?: string) {
+  switch (kind) {
+    case "run": if (!app) throw new ServiceError("not_found", 404); return approveRun(c, app, id, noProof);
+    case "ssh": return approveSsh(c, id, noProof);
+    case "key": return approveKey(c, id, noProof);
+    case "permission": { const prompt = c.prompts.asked.get(id.toLowerCase()); if (!prompt) throw new ServiceError("not_found", 404); return grantImport(c, prompt.app.id, id, noProof); }
+    case "signcreate": case "sign": return approveSigning(c, id, noProof);
+    case "passkeycreate": case "passkeyget": return approvePasskey(c, id, choice, noProof);
+    default: throw new ServiceError("invalid");
+  }
 }
 /** The import permission for `target`, after the proof; with a `requestId` the permission prompt that asked for it is the one answered. */
 export async function grantImport(c: Deps, target: string, requestId: string | undefined, proof: Proof) {
   const ticket = c.vault.memory.ticket(); await proof(); c.vault.memory.get(ticket);
-  const grant = async () => { const app = await c.apps.grant(target, "import"); c.prompts.granted(target); return app; };
+  const grant = async () => { const app = await c.apps.grant(target, "import", c.temporary); c.prompts.granted(target); return app; };
   return requestId === undefined ? grant() : c.prompts.grantPermission(requestId, target, grant);
 }
 /** The most requests one "Approve all" answers. */

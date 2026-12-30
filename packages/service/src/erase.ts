@@ -22,6 +22,7 @@ type Challenge = { preview: ErasePreview; caller: string; signature: string; tic
 type Hooks = {
   sync(): Sync;
   quiesce(): Promise<void>;
+  retire?(): Promise<void>;
   resume(): void;
   reset(): Promise<void>;
   word(): ErasePreview["word"];
@@ -88,6 +89,8 @@ async function erasePrivate(home: string) {
   await eraseFiles(home, withTemp("remote-unlock\\.json"));
   // The phones paired with this vault, sealed with its key, a write of them that a crash left behind, and stores set aside after a key change.
   await eraseFiles(home, withTemp("remote\\.sealed(?:\\.stale-\\d{1,16})?"));
+  // The "Always this request" rules, sealed with the vault key.
+  await eraseFiles(home, withTemp("approvals\\.sealed"));
 }
 
 export class Erase {
@@ -133,7 +136,7 @@ export class Erase {
     if (this.active || ticket !== this.vault.memory.ticket() || chain !== this.hooks.sync().quantum.authRevision()) throw stale();
     if (!facts.created) throw new ServiceError("not_found", 404);
     let unlocked = false;
-    try { this.vault.memory.get(ticket); unlocked = true; } catch { /* Counts are hidden while locked. */ }
+    try { this.vault.memory.get(ticket); unlocked = !this.vault.memory.closed; } catch { /* Counts are hidden while locked. */ }
     const preview: ErasePreview = {
       challenge: randomUUID(), expiresAt: this.now() + expiry, word: this.hooks.word(), entries: unlocked ? facts.entries : null,
       hello: facts.hello, apps: this.apps.list().filter(app => app.status === "granted").map(({ id, name }) => ({ id, name })),
@@ -163,6 +166,10 @@ export class Erase {
     try {
       this.save({ version: 1, id, phase: "prepared", folder: null, result });
       this.phase("quiescing");
+      // Leaving the sync runs a last round of it, which rewrites the store: what was shown is checked before it, and compared again as that round left it.
+      if ((await this.facts()).signature !== challenge.signature) throw stale();
+      await this.hooks.retire?.();
+      challenge.signature = (await this.facts()).signature;
       await this.hooks.quiesce();
       const facts = await this.facts(), location = await this.hooks.sync().eraseLocation();
       if (this.stopping || facts.signature !== challenge.signature || JSON.stringify(location) !== JSON.stringify(challenge.preview.local)) throw stale();

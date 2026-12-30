@@ -116,9 +116,9 @@ try {
       // A card that went away while the list was read is reported on its own line; the rest are approved, and the exit code says one failed.
       now += 31000; lines.length = 0; answers.push(password); await ui.prompts.dismiss(d2.id);
       check.equal(await main(["approve", "--all"], tty), 0); check.deepEqual(await pendingIds(), []);
-      // The menu: "y" for the first (its own proof), "a" for the rest with one password, as the menu says.
+      // The menu: "y" for the first with the password, and that confirmation stands for "a", the rest, in the same process.
       const e1 = await agent.runs.submit(ask([quiet])), e2 = await agent.runs.submit(ask([quiet])), e3 = await agent.runs.submit(ask([quiet]));
-      lines.length = 0; answers.push("y", password, "a", "y"); unlocks = 0; check.equal(await main(["approve"], tty), 0); check.equal(unlocks, 2); check.deepEqual(await pendingIds(), []);
+      lines.length = 0; answers.push("y", password, "a", "y"); unlocks = 0; check.equal(await main(["approve"], tty), 0); check.equal(unlocks, 1); check.deepEqual(await pendingIds(), []);
       check.equal(lines.filter(line => line.startsWith("Approved.")).length, 3);
       // "n" turns a request down; an agent without a terminal cannot ask.
       const f1 = await agent.runs.submit(ask([quiet])); lines.length = 0; answers.push("n"); check.equal(await main(["approve"], tty), 0); check.deepEqual(await pendingIds(), []); check.equal((await agent.runs.get(f1.id)).status, "rejected");

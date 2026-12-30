@@ -31,6 +31,8 @@ const clock = () => { const c = { time: 1000000 }; c.now = () => c.time; return 
 const iso = time => new Date(time).toISOString();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const defaults = { idleMinutes: 5, lockWithLastApp: true, language: "system", theme: "system" };
+// The four choices of an answer, which also carries the times and the computers.
+const four = ({ idleMinutes, lockWithLastApp, language, theme }) => ({ idleMinutes, lockWithLastApp, language, theme });
 const open = service => { try { service.vault.memory.get(service.vault.memory.ticket()); return true; } catch { return false; } };
 // What an app or the CLI could be shown is kept to prove that no value reaches it.
 const note = value => { seen.push(JSON.stringify(value)); return value; };
@@ -88,34 +90,34 @@ try {
     const c = clock(), { home, service } = await begin("settings", c);
     const ui = await as(home, "vault-app"), cli = await as(home, "vault-cli"), plain = await joined(home, ui, "synthetic-app"), agent = await joined(home, ui, "synthetic-agent", "agent");
     // Nothing is written until the first change, and the running service starts on the five minutes the defaults name.
-    check.deepEqual(await ui.settings.get(), defaults); check.deepEqual(await cli.settings.get(), defaults); check.equal((await ui.status()).idleMs, 300000);
+    check.deepEqual(four(await ui.settings.get()), defaults); check.deepEqual(four(await cli.settings.get()), defaults); check.equal((await ui.status()).idleMs, 300000);
     await assert.rejects(() => stat(join(home, "settings.json"))); checks++;
     await rejects(() => plain.settings.get(), "forbidden"); await rejects(() => plain.settings.set(defaults), "forbidden"); await rejects(() => agent.settings.get(), "forbidden");
     const auth = `Bearer ${ui.token()}`, put = body => probe(service, "/v1/settings", { method: "PUT", auth, body });
-    for (const bad of [{}, { ...defaults, extra: 1 }, { idleMinutes: 5, lockWithLastApp: true, language: "system" }, { ...defaults, idleMinutes: 2 }, { ...defaults, idleMinutes: "5" }, { ...defaults, idleMinutes: 5.5 }, { ...defaults, idleMinutes: null }, { ...defaults, lockWithLastApp: "true" }, { ...defaults, lockWithLastApp: 1 }, { ...defaults, language: "fr" }, { ...defaults, language: "" }, { ...defaults, theme: "blue" }, { ...defaults, theme: ["dark"] }, [], "dark"]) check.equal((await put(bad)).status, 400);
+    for (const bad of [{}, { ...defaults, extra: 1 }, { idleMinutes: 5, lockWithLastApp: true, language: "system" }, { ...defaults, idleMinutes: 0 }, { ...defaults, idleMinutes: 1441 }, { ...defaults, idleMinutes: "5" }, { ...defaults, idleMinutes: 5.5 }, { ...defaults, idleMinutes: null }, { ...defaults, lockWithLastApp: "true" }, { ...defaults, lockWithLastApp: 1 }, { ...defaults, language: "fr" }, { ...defaults, language: "" }, { ...defaults, theme: "blue" }, { ...defaults, theme: ["dark"] }, [], "dark"]) check.equal((await put(bad)).status, 400);
     check.equal((await probe(service, "/v1/settings?extra=1", { auth })).status, 400); check.equal((await probe(service, "/v1/settings", { method: "POST", auth, body: defaults })).status, 405);
     for (const bad of [{ ...defaults, theme: "blue" }, { ...defaults, extra: 1 }, { theme: "dark" }, null]) await rejects(() => ui.settings.set(bad), "invalid");
-    await assert.rejects(() => stat(join(home, "settings.json"))); check.deepEqual(await ui.settings.get(), defaults); checks++;
+    await assert.rejects(() => stat(join(home, "settings.json"))); check.deepEqual(four(await ui.settings.get()), defaults); checks++;
     // A shorter idle time applies to the key already in memory at once, and the whole choice is stored.
     await ui.create(password); c.time += 100000; check.equal((await ui.status()).unlocked, true);
     const chosen = { idleMinutes: 1, lockWithLastApp: false, language: "es", theme: "dark" };
-    check.deepEqual(await ui.settings.set(chosen), chosen); check.deepEqual(await cli.settings.get(), chosen);
+    check.deepEqual(four(await ui.settings.set(chosen)), chosen); check.deepEqual(four(await cli.settings.get()), chosen);
     check.equal(service.vault.memory.idle, 60000); check.equal((await ui.status()).idleMs, 60000); check.equal((await ui.status()).unlocked, false);
-    check.deepEqual(JSON.parse(await readFile(join(home, "settings.json"), "utf8")), chosen); check.deepEqual((await readdir(home)).filter(name => name.includes(".tmp")), []);
+    check.deepEqual(four(JSON.parse(await readFile(join(home, "settings.json"), "utf8"))), chosen); check.deepEqual((await readdir(home)).filter(name => name.includes(".tmp")), []);
     await ui.unlock(password); c.time += 59000; check.equal((await ui.status()).unlocked, true); c.time += 1000; check.equal((await ui.status()).unlocked, false);
     // A new process reads the choices back: its idle time and its last-app rule are the stored ones.
     for (const api of [ui, cli, plain]) await api.close();
     await service.shutdown();
     const again = await begin("settings", c), ui2 = await as(home, "vault-app");
-    check.deepEqual(await ui2.settings.get(), chosen); check.equal(again.service.vault.memory.idle, 60000); check.equal(again.service.lifecycle.lockWithLastApp, false); check.equal((await ui2.status()).idleMs, 60000);
+    check.deepEqual(four(await ui2.settings.get()), chosen); check.equal(again.service.vault.memory.idle, 60000); check.equal(again.service.lifecycle.lockWithLastApp, false); check.equal((await ui2.status()).idleMs, 60000);
     check.equal((await readFile(join(home, "logs", "events.jsonl"), "utf8")).includes('"event":"settings"'), true);
     // A file that is missing the keys, holds a wrong value, an extra key, no JSON or too much means the defaults, and the next change replaces it.
-    const junk = { "settings-value": JSON.stringify({ ...defaults, idleMinutes: 2 }), "settings-extra": JSON.stringify({ ...defaults, extra: 1 }), "settings-partial": JSON.stringify({ idleMinutes: 15 }), "settings-text": "not json", "settings-large": JSON.stringify({ ...defaults, theme: "dark" }) + " ".repeat(5000) };
+    const junk = { "settings-value": JSON.stringify({ ...defaults, idleMinutes: 0 }), "settings-extra": JSON.stringify({ ...defaults, extra: 1 }), "settings-partial": JSON.stringify({ idleMinutes: 15 }), "settings-text": "not json", "settings-large": JSON.stringify({ ...defaults, theme: "dark" }) + " ".repeat(40000) };
     for (const [name, content] of Object.entries(junk)) {
       await mkdir(join(scratch, name)); await writeFile(join(scratch, name, "settings.json"), content);
-      const broken = await begin(name, c); check.deepEqual(broken.service.settings.get(), defaults); check.equal(broken.service.vault.memory.idle, 300000);
+      const broken = await begin(name, c); check.deepEqual(four(broken.service.settings.get()), defaults); check.equal(broken.service.vault.memory.idle, 300000);
     }
-    const repaired = join(scratch, "settings-text"), mender = await as(repaired, "vault-app"); await mender.settings.set(chosen); check.deepEqual(JSON.parse(await readFile(join(repaired, "settings.json"), "utf8")), chosen);
+    const repaired = join(scratch, "settings-text"), mender = await as(repaired, "vault-app"); await mender.settings.set(chosen); check.deepEqual(four(JSON.parse(await readFile(join(repaired, "settings.json"), "utf8"))), chosen);
   }
 
   stage = "lock with the last app";
@@ -130,7 +132,7 @@ try {
     // False keeps it open with nobody there, until the idle time runs out.
     const third = await as(home, "vault-app"); check.equal((await third.status()).unlocked, true);
     c.time += 299000; check.equal((await third.status()).unlocked, true); c.time += 1000; check.equal((await third.status()).unlocked, false);
-    await third.settings.set(defaults); await third.unlock(password); await third.close(); check.equal(open(service), false);
+    await third.unlock(password); await third.settings.set(defaults); await third.close(); check.equal(open(service), false);
     // Prompts and their polling never count as use of the key.
     const fourth = await as(home, "vault-app"), asker = await joined(home, fourth, "synthetic-app"); await fourth.unlock(password); c.time += 200000;
     await asker.permissions.request(); await asker.prompts.unlock("synthetic reason"); service.prompts.limits.waitMs = 100; note(await fourth.prompts.list());
@@ -144,7 +146,7 @@ try {
     const ui = await as(home, "vault-app"), cli = await as(home, "vault-cli");
     const asker = await joined(home, ui, "synthetic-app"), other = await joined(home, ui, "other-app"), third = await joined(home, ui, "third-app"), fourth = await joined(home, ui, "fourth-app"), agent = await joined(home, ui, "claude-code", "agent");
     const askerAuth = `Bearer ${asker.token()}`, queue = async () => { S.prompts.limits.waitMs = 300; try { return note(await ui.prompts.list()); } finally { S.prompts.limits.waitMs = 5000; } };
-    check.deepEqual({ total: PROMPT_LIMITS.total, perApp: PROMPT_LIMITS.perApp, expiresMs: PROMPT_LIMITS.expiresMs, waitMs: PROMPT_LIMITS.waitMs, guard: START_GUARD_MS }, { total: 50, perApp: 5, expiresMs: 300000, waitMs: 25000, guard: 30000 });
+    check.deepEqual({ total: PROMPT_LIMITS.total, perApp: PROMPT_LIMITS.perApp, expiresMs: PROMPT_LIMITS.expiresMs, waitMs: PROMPT_LIMITS.waitMs, guard: START_GUARD_MS }, { total: 50, perApp: 5, expiresMs: 900000, waitMs: 25000, guard: 30000 });
     const project = newEntry("env"); project.title = "synthetic-project"; project.fields = [{ id: "SYNTHETIC_PROJECT_VALUE", name: "Synthetic variable", secret: true, value: canary }];
     await ui.create(password); await ui.entries.save(project, 0); await ui.lock();
     for (const api of [asker, agent]) await rejects(() => api.prompts.list(), "forbidden"); await cli.prompts.list();
@@ -203,7 +205,7 @@ try {
     const run2 = await agent.runs.submit(ask([quiet])); check.deepEqual((await queue()).map(p => p.id), [run2.id]); await ui.runs.reject(run2.id); check.deepEqual(await queue(), []);
     const run3 = await agent.runs.submit(ask([quiet])); check.deepEqual(await ui.prompts.dismiss(run3.id), { ok: true }); check.equal((await agent.runs.get(run3.id)).status, "rejected"); check.deepEqual(await queue(), []);
     await ui.lock(); const run4 = await agent.runs.submit(ask([quiet])), mixed = await asker.prompts.unlock("between"); check.deepEqual((await queue()).map(p => p.id).sort(), [run4.id, mixed.id].sort());
-    c.time += 10 * 60 * 1000; check.deepEqual(await queue(), []); check.equal((await agent.runs.get(run4.id)).status, "expired"); check.deepEqual(await asker.prompts.wait(mixed.id), { state: "expired" });
+    c.time += 15 * 60 * 1000; check.deepEqual(await queue(), []); check.equal((await agent.runs.get(run4.id)).status, "expired"); check.deepEqual(await asker.prompts.wait(mixed.id), { state: "expired" });
 
     stage = "prompt queue: permissions";
     const wanting = await asker.permissions.request(); check.match(wanting.id, uuid);
@@ -330,9 +332,13 @@ try {
     for (const args of [["status", "--terminal"], ["lock", "--terminal"], ["unlock", "--terminal", "--terminal"], ["sync", "status", "--terminal"], ["settings", "--terminal"], ["install", "--terminal"], ["apps", "--terminal"]]) { reset(); check.equal(await main(args, io), 2); }
     // Turning the prompt down, or letting it lapse, ends the command with its own message.
     await ui.lock(); reset(); app = answer("unlock", prompt => ui.prompts.dismiss(prompt.id)); check.equal(await main(["unlock"], io), 1); await app; check.deepEqual(errors, [window, "Cancelled. Nothing was changed."]);
-    reset(); app = answer("unlock", async () => { c.time += 300000; }); check.equal(await main(["unlock"], io), 1); await app; check.deepEqual(errors, [window, "Nobody unlocked Vault in time. Try again."]);
+    reset(); app = answer("unlock", async () => { c.time += 900000; }); check.equal(await main(["unlock"], io), 1); await app; check.deepEqual(errors, [window, "Nobody unlocked Vault in time. Try again."]);
     // Approvals happen in the window, with or without a terminal; --terminal keeps today's flow.
-    for (const [language, line] of [["en", "Approvals happen in Vault's window."], ["es", "Las aprobaciones se hacen en la ventana de Vault."]]) { process.env.LC_ALL = language; for (const channel of [io, quietIo]) { reset(); check.equal(await main(["approve"], channel), 0); check.deepEqual(output, [line]); check.deepEqual(asked, []); } }
+    // A person's terminal brings the window up (never a real one here); a program reads the line it always read.
+    const brought = [], person = { ...io, openApp: async app => { brought.push(app); return true; } };
+    for (const [language, opened, line] of [["en", "The requests are in Vault's window.", "Approvals happen in Vault's window."], ["es", "Los pedidos están en la ventana de Vault.", "Las aprobaciones se hacen en la ventana de Vault."]]) { process.env.LC_ALL = language; for (const [channel, said] of [[person, opened], [{ ...quietIo, openApp: person.openApp }, line]]) { reset(); check.equal(await main(["approve"], channel), 0); check.deepEqual(output, [said]); check.deepEqual(asked, []); } }
+    check.deepEqual(brought, [process.execPath, process.execPath]);
+    process.env.LC_ALL = "en"; reset(); check.equal(await main(["approve"], { ...person, openApp: async () => false }), 1); check.equal(errors[0].includes("vault approve --terminal"), true);
     process.env.LC_ALL = "en"; await ui.unlock(password); reset(); check.equal(await main(["approve", "--terminal"], io), 0); check.deepEqual(output, ["No requests are waiting."]);
     reset(); check.equal(await main(["approve", "--terminal"], quietIo), 1); check.equal(errors[0].includes("A terminal is required"), true);
     // A run waits in the window whether a person or an agent typed it; after "--" the flag belongs to the command.
@@ -348,14 +354,14 @@ try {
     reset(); check.equal(await main(["approve"], quietIo), 1); check.equal(errors[0].includes("A terminal is required"), true); await install(process.execPath);
     // Settings, in both languages: the three that apply on separate lines (Vault has one theme, so the stored theme is neither listed nor set), a change at a time, nothing outside the listed values.
     reset(); check.equal(await main(["settings"], io), 0);
-    check.deepEqual(output.slice(0, 3).map(line => line.split(" | ").slice(0, 2).join(" | ")), ["idleMinutes | 5", "lockWithLastApp | true", "language | system"]); check.equal(output.length === 3 || output.length === 4 && output[3].startsWith("hello | "), true);
-    check.equal(output[0].includes("(1, 5, 15, 30, 60, 240"), true); check.equal(output[1].includes("lock when the last app closes"), true);
+    check.deepEqual(output.slice(0, 3).map(line => line.split(" | ").slice(0, 2).join(" | ")), ["idleMinutes | 5", "lockWithLastApp | true", "language | system"]); check.equal(output.length === 7 || output.length === 8 && output[7].startsWith("hello | "), true);
+    check.equal(output[0].includes("(1 to 1440"), true); check.equal(output[1].includes("lock when the last app closes"), true);
     reset(); process.env.LC_ALL = "es"; check.equal(await main(["settings"], io), 0); check.equal(output[0].includes("minutos sin uso"), true); check.equal(output[2].includes("idioma"), true);
     reset(); check.equal(await main(["settings", "set", "theme", "dark"], io), 2); process.env.LC_ALL = "en";
     for (const [key, value] of [["idleMinutes", "15"], ["lockWithLastApp", "false"], ["language", "es"]]) { reset(); if (key !== "language") answers.push(password); check.equal(await main(["settings", "set", key, value], io), 0); check.deepEqual(output, [`The setting ${key} is now ${value}.`]); }
-    check.deepEqual(await ui.settings.get(), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "system" }); check.equal(service.vault.memory.idle, 900000); check.equal(service.lifecycle.lockWithLastApp, false);
-    for (const args of [["settings", "set", "idleMinutes", "2"], ["settings", "set", "idleMinutes", "15x"], ["settings", "set", "idleMinutes", ""], ["settings", "set", "bogus", "1"], ["settings", "set", "constructor", "1"], ["settings", "set", "lockWithLastApp", "maybe"], ["settings", "set", "lockWithLastApp", "constructor"], ["settings", "set", "theme", "blue"], ["settings", "set", "language", ""], ["settings", "set"], ["settings", "set", "theme"], ["settings", "get"], ["settings", "set", "theme", "dark", "extra"]]) { reset(); check.equal(await main(args, io), 2); }
-    check.deepEqual(await ui.settings.get(), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "system" });
+    check.deepEqual(four(await ui.settings.get()), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "system" }); check.equal(service.vault.memory.idle, 900000); check.equal(service.lifecycle.lockWithLastApp, false);
+    for (const args of [["settings", "set", "idleMinutes", "0"], ["settings", "set", "idleMinutes", "15x"], ["settings", "set", "idleMinutes", ""], ["settings", "set", "bogus", "1"], ["settings", "set", "constructor", "1"], ["settings", "set", "lockWithLastApp", "maybe"], ["settings", "set", "lockWithLastApp", "constructor"], ["settings", "set", "theme", "blue"], ["settings", "set", "language", ""], ["settings", "set"], ["settings", "set", "theme"], ["settings", "get"], ["settings", "set", "theme", "dark", "extra"]]) { reset(); check.equal(await main(args, io), 2); }
+    check.deepEqual(four(await ui.settings.get()), { idleMinutes: 15, lockWithLastApp: false, language: "es", theme: "system" });
   }
 
   stage = "secret-free records";

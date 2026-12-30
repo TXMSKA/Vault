@@ -57,7 +57,7 @@ export async function runSigning(api: Client, io: CliIO, command: SigningCommand
   }
   if (command.action === "create") {
     const { id } = await api.signing.create(command.name);
-    io.err(noWindow ? copy("Approve the new signing key on a paired phone (vault phones pair).\n", "Aprobar la clave de firma nueva en un teléfono vinculado (vault phones pair).\n") : copy("Approve the new signing key in Vault's window.\n", "Aprobar la clave de firma nueva en la ventana de Vault.\n"));
+    io.err(noWindow ? copy("Approve the new signing key on a paired phone (vault phones pair).\n", "Aprobar la clave de firma nueva en un celular vinculado (vault phones pair).\n") : copy("Approve the new signing key in Vault's window.\n", "Aprobar la clave de firma nueva en la ventana de Vault.\n"));
     const key = await answer(api, id) as SigningPublic;
     io.out(`${JSON.stringify({ id: key.id, name: key.name, publicKey: key.publicKey, fingerprint: key.fingerprint })}\n`); return 0;
   }
@@ -66,7 +66,7 @@ export async function runSigning(api: Client, io: CliIO, command: SigningCommand
     if (!data.length) throw new VaultClientError("invalid");
     if (data.length > SIGN_MAX_BYTES) throw new VaultClientError("too_large");
     const { id } = await api.signing.sign(command.name, command.label!, data.toString("base64"));
-    io.err(noWindow ? copy("Approve the signature on a paired phone (vault phones pair).\n", "Aprobar la firma en un teléfono vinculado (vault phones pair).\n") : copy("Approve the signature in Vault's window.\n", "Aprobar la firma en la ventana de Vault.\n"));
+    io.err(noWindow ? copy("Approve the signature on a paired phone (vault phones pair).\n", "Aprobar la firma en un celular vinculado (vault phones pair).\n") : copy("Approve the signature in Vault's window.\n", "Aprobar la firma en la ventana de Vault.\n"));
     io.out(`${await answer(api, id) as string}\n`); return 0;
   } finally { data.fill(0); }
 }

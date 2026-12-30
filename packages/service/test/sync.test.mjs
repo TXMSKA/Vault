@@ -40,6 +40,8 @@ try {
   await mkdir(join(measured.home, "sync", "outbox", randomUUID(), "snapshot"), { recursive: true });
   await measured.service.sync.setup(measuredFolder); await measuredPeer.service.sync.join(measuredFolder, password, false);
   assert.deepEqual(await readdir(join(measured.home, "sync", "outbox")), []); regression(1);
+  // The first round after a join takes in the settings the other computer published with it; the measurement starts on the round after.
+  now++; await measured.service.sync.pulse();
   const measuredStore = join(measured.home, "store"), measuredIndex = join(measured.home, "sync", "index"), measuredKept = join(measured.home, "sync", "kept"), storeInode = (await stat(measuredStore, { bigint: true })).ino, idleFiles = await fingerprints(measuredStore), idleIndexFiles = await fingerprints(measuredIndex), idleIndexInfo = await stat(measuredIndex, { bigint: true }), idleKeptFiles = await fingerprints(measuredKept), idleHeader = await state(measured);
   const measurementRead = FolderTransport.prototype.read, reads = [];
   const measurementChunkRead = measured.service.vault.store.getChunk; let idleChunkReads = 0;
@@ -118,8 +120,9 @@ try {
   const c = await make("c"), d = await make("d"); await c.api.sync.join(folder, { recovery: kit.recovery }); await equal(a, c);
   const checkpointRead = FolderTransport.prototype.read; let checkpointReads = 0, batchReads = 0;
   FolderTransport.prototype.read = async function (...args) { if (args[0].includes("/checkpoints/")) checkpointReads++; if (args[0].includes("/batches/")) batchReads++; return checkpointRead.apply(this, args); };
-  try { await d.api.sync.join(folder, { password }); } finally { FolderTransport.prototype.read = checkpointRead; } await equal(a, d); assert.equal(checkpointReads > 0, true); assert.equal(batchReads, 0); checks += 2;
-  const joinedState = await state(d), checkpointNames = (await files(folder)).filter(path => path.includes("checkpoints")); assert.equal(checkpointNames.length >= 4, true); assert.equal(joinedState.sequence, 0); checks += 2; await c.api.close(); await c.service.shutdown(); await d.api.close(); await d.service.shutdown();
+  try { await d.api.sync.join(folder, { password }); } finally { FolderTransport.prototype.read = checkpointRead; } await equal(a, d); assert.equal(checkpointReads > 0, true); assert.equal(batchReads <= 4, true); checks += 2;
+  // The only batches after the checkpoint are the settings each computer published when it arrived; the new one publishes its own.
+  const joinedState = await state(d), checkpointNames = (await files(folder)).filter(path => path.includes("checkpoints")); assert.equal(checkpointNames.length >= 4, true); assert.equal(joinedState.sequence <= 1, true); checks += 2; await c.api.close(); await c.service.shutdown(); await d.api.close(); await d.service.shutdown();
   stage = "join authentication backoff";
   const wrong = await make("wrong"); await reject(() => wrong.api.sync.join(folder, { password: "Synthetic wrong master password" }), "locked"); await reject(() => wrong.api.sync.join(folder, { password }), "limited"); assert.equal((await wrong.api.status()).created, false); now += 1000;
   await reject(() => wrong.api.sync.join(folder, { recovery: "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA" }), "locked"); await reject(() => wrong.api.sync.join(folder, { recovery: kit.recovery }), "limited"); assert.equal((await wrong.api.status()).created, false); now += 2000; await wrong.api.sync.join(folder, { recovery: kit.recovery }); checks += 6; await wrong.api.close(); await wrong.service.shutdown();

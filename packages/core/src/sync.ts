@@ -6,7 +6,9 @@ const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 export const syncPatterns = { writer: new RegExp(`^${uuid}$`), batch: new RegExp(`^(${sequence})-(${uuid})\\.vsync$`), checkpoint: new RegExp(`^(${sequence})-(${uuid})-([1-9][0-9]{0,3})-([1-9][0-9]{0,3})\\.vsync$`), blob: new RegExp(`^(${uuid})\\.vsync$`) };
 export type SyncAddress = { datasetId: string; deviceId: string; generationId: string; type: "batch" | "checkpoint" | "blob" | "envelope"; sequence: number; packageId: string };
 export type SyncEntry = { sealed: Sealed; chunks: string[] };
-export type SyncOperation = { record: "entry" | "envelope"; id: string; revision: string; base: string | null; deviceId: string; time: number; value: SyncEntry | VaultState | null };
+/** The preferences the computers share, or one computer's own choices, sealed with the vault key; the id says which. */
+export type SyncSettings = { sealed: Sealed };
+export type SyncOperation = { record: "entry" | "envelope" | "settings"; id: string; revision: string; base: string | null; deviceId: string; time: number; value: SyncEntry | VaultState | SyncSettings | null };
 export type SyncBatch = { operations: SyncOperation[] };
 // lineage: per record id, the revisions the record descends from, nearest first, so a computer can tell an ancestor of what it holds from a concurrent edit.
 // kept: the writer's kept losing revisions with their own lineage, so a computer recovering from this checkpoint keeps the same restorable heads as one that read every batch.
@@ -20,6 +22,7 @@ export function syncOperation(value: unknown): SyncOperation {
   shape(value, "base,deviceId,id,record,revision,time,value"); const v = value as SyncOperation; id(v.revision); id(v.deviceId); if (v.base !== null) id(v.base); time(v.time);
   if (v.record === "entry") { id(v.id); if (v.value !== null) { shape(v.value, "chunks,sealed"); const entry = v.value as SyncEntry; sealed(entry.sealed, 220000); chunkIds(entry.chunks); } }
   else if (v.record === "envelope" && v.id === "envelope" && v.value !== null) stateInput(v.value);
+  else if (v.record === "settings") { id(v.id); if (v.value !== null) { shape(v.value, "sealed"); sealed((v.value as SyncSettings).sealed, 4096); } }
   else throw new VaultError("invalid"); return v;
 }
 export function syncApplied(value: unknown): Record<string, number> {

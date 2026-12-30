@@ -3,7 +3,7 @@ import { windows } from "./copy.ts";
 /** The words for the codes the newer commands can fail with. Each says what could not be done and what to do next. */
 export const extraMessages: Record<string, [string, string]> = {
   wrong_password: ["That master password is wrong. Nothing was changed.", "Esa contraseña maestra no es correcta. No se cambió nada."],
-  not_ready: ["This phone has not set up unlocking. On the phone, turn on Unlock Vault in Settings and run the command again.", "Este teléfono no tiene el desbloqueo preparado. Activar «Desbloquear Vault» en los Ajustes del teléfono y volver a ejecutar el comando."],
+  not_ready: ["This phone has not set up unlocking. On the phone, turn on Unlock Vault in Settings and run the command again.", "Este celular no tiene el desbloqueo preparado. Activar «Desbloquear Vault» en los Ajustes del celular y volver a ejecutar el comando."],
   password_mismatch: ["The two copies of the new password differ. Nothing was changed.", "Las dos copias de la contraseña nueva no coinciden. No se cambió nada."],
   password_same: ["The new password is the same as the current one. Nothing was changed.", "La contraseña nueva es igual a la actual. No se cambió nada."],
   proof_required: windows
@@ -14,7 +14,7 @@ export const extraMessages: Record<string, [string, string]> = {
   signing_entry: ["Signing keys are made and used by programs that ask Vault, not edited here.", "Las claves de firma las crean y usan los programas que se lo piden a Vault; no se editan aquí."],
   secret_on_line: ["A secret value is not typed in the command, where the shell would keep it. Use --secret <name> to type it hidden.", "Un valor secreto no se escribe en el comando, donde la terminal lo guardaría. Usar --secret <nombre> para escribirlo oculto."],
   file_exists: ["A file already exists at that destination. Nothing was overwritten.", "Ya existe un archivo en ese destino. No se sobrescribió nada."],
-  ssh_native: ["Vault is already this computer's SSH agent, so no server needs to be set.", "Vault ya es el agente SSH de este equipo, así que no hace falta configurar servidores."],
+  ssh_native: ["Vault is already this device's SSH agent, so no server needs to be set.", "Vault ya es el agente SSH de este dispositivo, así que no hace falta configurar servidores."],
   ssh_busy: ["Another program is already the SSH agent and Vault has no channel of its own. Turn the other agent off to use Vault for SSH.", "Otro programa ya hace de agente SSH y Vault no tiene un canal propio. Hay que apagar el otro agente para usar Vault con SSH."],
   ssh_passphrase: ["The key has a passphrase. Run the command again with --passphrase.", "La clave tiene una frase de contraseña. Volver a ejecutar el comando con --passphrase."],
   ssh_wrong: ["The passphrase of the key is incorrect.", "La frase de contraseña de la clave es incorrecta."],

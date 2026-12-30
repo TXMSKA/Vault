@@ -21,11 +21,13 @@ import type { Prompts } from "./prompts.ts";
 import type { Remote } from "./remote.ts";
 import type { Settings } from "./settings.ts";
 import type { Erase } from "./erase.ts";
+import type { Advance } from "./advance.ts";
 import type { EraseAction } from "../../client/src/types.ts";
 import { appIdPattern } from "../../client/src/paths.ts";
 import { isReason } from "../../client/src/prompts.ts";
+import { isConfirmMinutes, isSettingsChange } from "../../client/src/settings.ts";
 import type { ImportChoice, ImportFormat, ImportMapping, ImportResolution, ImportSource } from "../../client/src/types.ts";
-export type Context = { app?: AppView; caller: string; apps: Apps; vault: Vault; lifecycle: Lifecycle; runs: Runs; sync: Sync; prompts: Prompts; settings: Settings; remote: Remote; sshStatus(retry: boolean): Promise<{ busy: boolean; own: string | null }>; erase: Erase; audit(outcome?: string, last?: boolean, event?: string): void; hello: ReturnType<typeof helloAdapter>; body: Record<string, unknown>; query: URLSearchParams; id?: string; idleMs: number; signal?: AbortSignal };
+export type Context = { app?: AppView; caller: string; apps: Apps; vault: Vault; lifecycle: Lifecycle; runs: Runs; sync: Sync; prompts: Prompts; settings: Settings; remote: Remote; advance: Advance; sshStatus(retry: boolean): Promise<{ busy: boolean; own: string | null }>; erase: Erase; audit(outcome?: string, last?: boolean, event?: string): void; hello: ReturnType<typeof helloAdapter>; body: Record<string, unknown>; query: URLSearchParams; id?: string; idleMs: number; signal?: AbortSignal; /** A console's presence and pass, and the pass its proof earned. */ keep?: string; pass?: string; issued?: string };
 export type Route = { method: string; path: string; access: "public" | "bootstrap" | "granted" | "manage" | "run"; keys: string; query?: string; handle(c: Context): unknown | Promise<unknown> };
 const password = (value: unknown) => { const result = text(value, 128); if (result.length < 15) throw new ServiceError("invalid"); return result; };
 const active = (c: Context) => c.lifecycle.requirePresence(c.app!.id);
@@ -91,8 +93,12 @@ function askFiles(value: unknown, count: number): Attachment[] {
 }
 const proposer = (c: Context) => { if (!isAgent(c.app!) && !c.app!.kinds.includes("env")) throw new ServiceError("not_found", 404); };
 /** The proof of an approval: the person's own (Windows Hello or password) by vault-app is recorded, so the next approvals of the sitting need none; with neither given, a proof recorded earlier must still stand. */
-const proven = (c: Context, proof: () => Promise<unknown>) => async () => { await proof(); if (c.app!.id === "vault-app") c.lifecycle.proved(); };
-const standing = (c: Context) => async () => { if (c.app!.id !== "vault-app" || !c.lifecycle.proofValid()) throw new ServiceError("proof_required", 403); };
+const proven = (c: Context, proof: () => Promise<unknown>) => async () => { await proof(); if (c.app!.id === "vault-app") c.lifecycle.proved(); else if (c.app!.id === "vault-cli" && c.keep) c.issued = c.lifecycle.issuePass(c.keep); };
+const standing = (c: Context) => async () => {
+  // A console answers only with the pass it was given; the app's confirmation is the app's alone.
+  if (c.app!.id === "vault-cli" && c.keep && c.pass && c.lifecycle.usePass(c.keep, c.pass)) return;
+  if (c.app!.id !== "vault-app" || !c.lifecycle.proofValid()) throw new ServiceError("proof_required", 403);
+};
 const asProof = (c: Context, given: boolean, proof: () => Promise<unknown>) => given ? proven(c, proof) : standing(c);
 const locked = (error: unknown) => error instanceof Error && error.message === "locked";
 async function waiting(c: Context) {
@@ -118,6 +124,31 @@ const approveKey = (c: Context, proof: () => Promise<unknown>) => approvals.appr
 // "Approve all": one proof (the password, Windows Hello, or the standing proof of the desktop app's sitting) for a list of waiting requests, each then approved by the core of its own route.
 // A manager asks for it, never an agent; SSH and signing are answered only by vault-app. Each card writes its own line, as its own route does.
 const BATCH_EVENTS = { run: "run_approve", permission: "app_permission", key: "request", ssh: "request", signing: "request" } as const;
+// Unlocking from a card that named a key: `prompt` says the person saw it there, so the next read of that key needs no card of its own. Only the desktop app draws that card.
+async function unlock(c: Context, open: () => Promise<unknown>) {
+  active(c);
+  if (Object.hasOwn(c.body, "prompt")) onlyApp(c);
+  const wanted = Object.hasOwn(c.body, "prompt") ? c.prompts.wanting(c.body.prompt) : null;
+  await open(); if (wanted?.opened()) c.prompts.allowWanted(wanted.app, wanted.name);
+  if (c.app!.id === "vault-app") c.lifecycle.proved(); return { ok: true };
+}
+/** A read that only needs the permission the person just gave on the unlock card is approved by that, through the same core and audit line as its own card. */
+async function readKey(c: Context) {
+  const entry = id(c.body.id);
+  try { return await c.vault.keyRead(c.app!, entry, c.prompts); }
+  catch (error) {
+    const prompt = error instanceof ServiceError && error.code === "key_approval_required" ? error.fields?.prompt : undefined;
+    if (prompt === undefined || !await approvals.approveWanted(c, c.app!, entry, prompt)) throw error;
+    c.audit("allowed", false, "request");
+    return c.vault.keyRead(c.apps.list().find(row => row.id === c.app!.id)!, entry, c.prompts);
+  }
+}
+/** What an unlock card may say the program wants next: a key, by the name the program knows it as, held to the rules of a reason. */
+const wants = (value: unknown) => {
+  if (value === undefined) return undefined;
+  const given = object(value, "kind,name"); if (given.kind !== "key" || !isReason(given.name)) throw new ServiceError("invalid");
+  return { kind: "key" as const, name: given.name };
+};
 async function approveAll(c: Context) {
   owner(c); active(c);
   const hello = Object.hasOwn(c.body, "hwnd"), given = hello || Object.hasOwn(c.body, "password"); if (hello) onlyApp(c);
@@ -189,6 +220,10 @@ const owner = (c: Context) => { if (!manages(c.app!)) throw new ServiceError("fo
  */
 async function consoleProof(c: Context) {
   if (c.app!.id !== "vault-cli") { if (Object.hasOwn(c.body, "proof")) throw new ServiceError("invalid"); return; }
+  await personProof(c);
+}
+/** The person's proof carried by a request: the master password, or Windows Hello over the window named. */
+async function personProof(c: Context) {
   if (!Object.hasOwn(c.body, "proof")) throw new ServiceError("proof_required", 403);
   const proof = c.body.proof, hello = !!proof && typeof proof === "object" && Object.hasOwn(proof, "hwnd");
   const input = object(proof, hello ? "hwnd" : "masterPassword"), memory = new VaultMemory(c.vault.now, null);
@@ -206,6 +241,83 @@ async function consoleProof(c: Context) {
   } finally { c.signal?.removeEventListener("abort", lock); lock(); }
 }
 /** The same proof for what opens, moves or rewrites where this vault goes; on a computer with no vault yet there is nothing to prove against. */
+/**
+ * A longer confirmation or request asks for the person's proof from the app and the console alike, and "never" for the master password itself.
+ * `console` is what only the console has to prove besides: a longer idle time, or no lock when the last app closes.
+ */
+async function settingsProof(c: Context, times: "no" | "longer" | "never", console: boolean) {
+  if (times === "no" && !console) { if (Object.hasOwn(c.body, "proof")) throw new ServiceError("invalid"); return; }
+  // With no vault yet there is nothing to prove against.
+  if (!console && !(await c.vault.store.envelope()).state) return;
+  if (times === "never" && !Object.hasOwn(Object(c.body.proof), "masterPassword")) throw new ServiceError("proof_required", 403);
+  await personProof(c);
+}
+/** The four choices, with any of the times and, when something is loosened, the proof. */
+const SETTINGS_KEYS = ["approveMinutes", "phoneMinutes", "requestMinutes", "allowMinutes"].reduce<string[][]>((sets, key) => [...sets, ...sets.map(set => [...set, key])], [[]])
+  .flatMap(times => [[], ["proof"]].map(proof => ["idleMinutes", "language", "lockWithLastApp", "theme", ...times, ...proof].sort().join())).join("|");
+async function changeSettings(c: Context) {
+  const { proof: _proof, ...given } = c.body; if (!isSettingsChange(given)) throw new ServiceError("invalid");
+  const before = c.settings.get(), weakens = given.idleMinutes > before.idleMinutes || before.lockWithLastApp && !given.lockWithLastApp;
+  await settingsProof(c, c.settings.loosens(given), c.app!.id === "vault-cli" && weakens);
+  const next = await c.settings.save(given); c.vault.memory.setIdle(c.settings.idleMs); c.lifecycle.lockWithLastApp = next.lockWithLastApp; return next;
+}
+async function changeComputer(c: Context) {
+  const minutes = c.body.approveMinutes; if (!isConfirmMinutes(minutes)) throw new ServiceError("invalid");
+  const computer = id(c.body.id);
+  await settingsProof(c, c.settings.loosens({ approveMinutes: minutes }, computer), false);
+  return c.settings.setComputer(computer, minutes);
+}
+/**
+ * What answers while Vault is closed to view: what raises, shows, answers and serves requests, the sync that keeps running, and what a locked Vault needs to be
+ * opened, locked or erased. Every other route answers `locked`.
+ */
+export const CLOSED_ROUTES = new Set([
+  "GET /v1/health", "POST /v1/apps/register", "GET /v1/status", "POST /v1/apps/present", "POST /v1/apps/leave", "GET /v1/apps/self", "GET /v1/settings",
+  "POST /v1/unlock", "POST /v1/unlock/hello", "POST /v1/recover", "POST /v1/lock",
+  "GET /v1/prompts", "GET /v1/prompts/wait", "POST /v1/prompts/unlock", "POST /v1/prompts/approve-all", "POST /v1/prompts/dismiss",
+  "POST /v1/runs", "GET /v1/runs/get", "GET /v1/runs", "POST /v1/runs/approve", "POST /v1/runs/approve/hello", "POST /v1/runs/reject",
+  "GET /v1/keys", "POST /v1/keys/read", "POST /v1/keys/approve", "POST /v1/keys/approve/hello",
+  "POST /v1/ssh/status", "POST /v1/ssh/approve",
+  "POST /v1/signing/create", "POST /v1/signing/sign", "GET /v1/signing/wait", "GET /v1/signing/public", "POST /v1/signing/approve",
+  "POST /v1/apps/permissions/import/request", "POST /v1/apps/permissions/import", "POST /v1/apps/permissions/import/hello",
+  "GET /v1/sync", "POST /v1/sync/now", "POST /v1/sync/quantum/wait",
+  "GET /v1/erase", "POST /v1/erase", "GET /v1/erase/approval", "GET /v1/operations", "POST /v1/operations/control",
+  "POST /v1/approvals/stop",
+]);
+export const servedClosed = (route: Route) => CLOSED_ROUTES.has(`${route.method} ${route.path}`);
+/** The approve routes a console may carry its pass on: `keep` names its own presence, and `pass` is what an earlier proof there was given. */
+const PASS_ROUTES = new Set(["/v1/runs/approve", "/v1/runs/approve/hello", "/v1/keys/approve", "/v1/keys/approve/hello", "/v1/apps/permissions/import", "/v1/apps/permissions/import/hello", "/v1/prompts/approve-all"]);
+export function takePass(route: Route, body: unknown): { body: unknown; keep?: string; pass?: string } {
+  if (!PASS_ROUTES.has(route.path) || !body || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "keep")) return { body };
+  const { keep, pass, ...rest } = body as Record<string, unknown>;
+  if (pass !== undefined && (typeof pass !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(pass))) throw new ServiceError("invalid");
+  return { body: rest, keep: id(keep), ...pass === undefined ? {} : { pass } };
+}
+/** The approve routes that take a choice beyond "once": one request at a time, never "Approve all", a passkey or a pick. */
+const ALLOW_ROUTES = new Set(["/v1/runs/approve", "/v1/runs/approve/hello", "/v1/keys/approve", "/v1/keys/approve/hello", "/v1/ssh/approve", "/v1/signing/approve", "/v1/apps/permissions/import", "/v1/apps/permissions/import/hello"]);
+export function takeAllow(route: Route, body: unknown): { body: unknown; allow?: unknown } {
+  if (!ALLOW_ROUTES.has(route.path) || !body || typeof body !== "object" || Array.isArray(body) || !Object.hasOwn(body, "allow")) return { body };
+  const { allow, ...rest } = body as Record<string, unknown>;
+  return { body: rest, allow };
+}
+/**
+ * A choice beyond "once" takes a proof given with it: the password or Windows Hello in Vault's app, the password typed in the console. A standing
+ * confirmation or a console's pass is never enough, and no other program may ask.
+ */
+export function allowedBy(app: AppView, body: Record<string, unknown>) {
+  if (app.id !== "vault-app" && app.id !== "vault-cli") throw new ServiceError("forbidden", 403);
+  if (!Object.hasOwn(body, "password") && !(app.id === "vault-app" && Object.hasOwn(body, "hwnd"))) throw new ServiceError("proof_required", 403);
+  // The permission route names no request unless it answers one.
+  if (Object.hasOwn(body, "app") && !Object.hasOwn(body, "requestId")) throw new ServiceError("invalid");
+}
+/** "Everything" from Ajustes: its duration and the person's proof; a request's own choice travels with its approval instead. */
+async function allowAll(c: Context) {
+  onlyApp(c); active(c);
+  const minutes = c.body.minutes;
+  if (minutes !== null && !(Number.isInteger(minutes) && (minutes as number) >= 1 && (minutes as number) <= 1440)) throw new ServiceError("invalid");
+  await proven(c, () => Object.hasOwn(c.body, "hwnd") ? c.hello.unlock(windowHandle(c.body.hwnd)) : c.vault.auth.unlock(text(c.body.password, 128)))();
+  c.advance.start(minutes as number | null); return { ok: true };
+}
 async function vaultProof(c: Context) { if (c.app!.id === "vault-cli" && !(await c.vault.store.envelope()).state) return; await consoleProof(c); }
 async function exportFile(c: Context) {
   quiet(c);
@@ -305,11 +417,11 @@ export const routes: Route[] = [
   { method: "POST", path: "/v1/sync/leave", access: "manage", keys: "remove|proof,remove", handle: async c => { if (typeof c.body.remove !== "boolean") throw new ServiceError("invalid"); await consoleProof(c); return c.sync.leave(c.body.remove); } },
   { method: "GET", path: "/v1/health", access: "public", keys: "", handle: () => ({ ok: true, pid: process.pid, serviceVersion: "0.1.0" }) },
   { method: "POST", path: "/v1/apps/register", access: "bootstrap", keys: "id,kind,name", handle: c => c.apps.register(c.body) },
-  { method: "GET", path: "/v1/status", access: "granted", keys: "", handle: async c => { c.lifecycle.check(); let unlocked = false; try { c.vault.memory.get(c.vault.memory.ticket()); unlocked = true; } catch {} return { created: !!(await c.vault.store.envelope()).state, unlocked, present: c.lifecycle.presences.size, idleMs: c.idleMs, ...c.app!.id === "vault-app" ? { proofValid: unlocked && c.lifecycle.proofValid() } : {}, ...manages(c.app!) ? { hello: { available: c.hello.availableNow(), enabled: await c.hello.enabled() }, phoneUnlock: await c.remote.phoneUnlock() } : {} }; } },
+  { method: "GET", path: "/v1/status", access: "granted", keys: "", handle: async c => { c.lifecycle.check(); let unlocked = false; try { c.vault.memory.get(c.vault.memory.ticket()); unlocked = true; } catch {} const serving = unlocked && c.vault.memory.closed, proofValid = unlocked && c.lifecycle.proofValid(), all = c.advance.standing(); return { created: !!(await c.vault.store.envelope()).state, unlocked: unlocked && !serving, ...serving ? { serving } : {}, present: c.lifecycle.presences.size, idleMs: c.idleMs, ...c.app!.id === "vault-app" ? { proofValid } : {}, ...manages(c.app!) ? { hello: { available: c.hello.availableNow(), enabled: await c.hello.enabled() }, phoneUnlock: await c.remote.phoneUnlock(), ...all ? { approveAll: { until: all.until === null ? null : new Date(all.until).toISOString() } } : {} } : {} }; } },
   { method: "POST", path: "/v1/apps/present", access: "granted", keys: "session|requestOnly,session", handle: c => { if (c.body.requestOnly !== undefined && typeof c.body.requestOnly !== "boolean") throw new ServiceError("invalid"); c.lifecycle.present(c.app!.id, id(c.body.session), c.body.requestOnly === true && c.app!.id === "vault-app"); return { ok: true }; } },
   { method: "POST", path: "/v1/apps/leave", access: "granted", keys: "session", handle: c => { c.lifecycle.leave(c.app!.id, id(c.body.session)); return { ok: true }; } },
   { method: "POST", path: "/v1/create", access: "manage", keys: "password", handle: c => { active(c); return c.vault.create(password(c.body.password)); } },
-  { method: "POST", path: "/v1/unlock", access: "granted", keys: "password", handle: async c => { active(c); await c.vault.auth.unlock(text(c.body.password, 128)); if (c.app!.id === "vault-app") c.lifecycle.proved(); return { ok: true }; } },
+  { method: "POST", path: "/v1/unlock", access: "granted", keys: "password|password,prompt", handle: c => unlock(c, () => c.vault.auth.unlock(text(c.body.password, 128))) },
   /**
    * The master password changes by the current one and the new one typed twice: no Windows Hello, no standing proof, and no console proof beside it, because the current password is the proof.
    * Only the wrapping of the vault key changes (see changePassword); Windows Hello keeps working because its wrapped key is tied to the new envelope, and the vault stays as unlocked as it was.
@@ -328,9 +440,15 @@ export const routes: Route[] = [
   } },
   { method: "POST", path: "/v1/recover", access: "manage", keys: "password,recovery", handle: async c => { active(c); const result = await c.vault.auth.recover(text(c.body.recovery, 128), password(c.body.password)); await c.hello.disable(); await c.remote.dropUnlock(); return { recovery: result.recovery }; } },
   { method: "POST", path: "/v1/unlock/hello/enable", access: "manage", keys: "password", handle: async c => { active(c); await c.hello.enable(text(c.body.password, 128)); return { ok: true }; } },
-  { method: "POST", path: "/v1/unlock/hello", access: "granted", keys: "hwnd", handle: async c => { active(c); await c.hello.unlock(windowHandle(c.body.hwnd)); if (c.app!.id === "vault-app") c.lifecycle.proved(); return { ok: true }; } },
+  { method: "POST", path: "/v1/unlock/hello", access: "granted", keys: "hwnd|hwnd,prompt", handle: c => unlock(c, () => c.hello.unlock(windowHandle(c.body.hwnd))) },
   { method: "POST", path: "/v1/unlock/hello/disable", access: "manage", keys: "|proof", handle: async c => { await consoleProof(c); await c.hello.disable(); return { ok: true }; } },
-  { method: "POST", path: "/v1/lock", access: "granted", keys: "", handle: c => { c.vault.auth.lock(); return { ok: true }; } },
+  // `system` is Windows locking or the computer going to sleep, said by Vault's own programs: while "everything" is approved Vault only closes to view.
+  { method: "POST", path: "/v1/lock", access: "granted", keys: "|system", handle: c => { if (c.body.system !== undefined && c.body.system !== true) throw new ServiceError("invalid"); if (c.body.system && manages(c.app!) && c.advance.keepThroughSystemLock()) return { ok: true, kept: true }; c.vault.auth.lock(); return { ok: true }; } },
+  { method: "POST", path: "/v1/approvals/all", access: "manage", keys: "hwnd,minutes|minutes,password", handle: allowAll },
+  { method: "POST", path: "/v1/approvals/stop", access: "manage", keys: "", handle: c => { owner(c); c.advance.stop(); return { ok: true }; } },
+  { method: "GET", path: "/v1/approvals/automatic", access: "manage", keys: "", handle: c => { owner(c); c.vault.key(); return { entries: c.advance.automatic() }; } },
+  { method: "GET", path: "/v1/approvals/always", access: "manage", keys: "", handle: async c => { owner(c); return { rules: await c.advance.rules() }; } },
+  { method: "POST", path: "/v1/approvals/always/revoke", access: "manage", keys: "id", handle: async c => { owner(c); await c.advance.revoke(id(c.body.id)); return { ok: true }; } },
   { method: "POST", path: "/v1/cosmic/password/status", access: "granted", keys: "email", handle: c => { quiet(c); return c.vault.cosmicPasswordStatus(cosmicEmail(c.body.email)); } },
   { method: "POST", path: "/v1/cosmic/password/read", access: "granted", keys: "email", handle: c => { quiet(c); return c.vault.cosmicPasswordRead(cosmicEmail(c.body.email)); } },
   { method: "POST", path: "/v1/ssh/key", access: "manage", keys: "|privateKey|passphrase,privateKey", handle: c => {
@@ -383,7 +501,7 @@ export const routes: Route[] = [
     return approvePasskey(c, () => Object.hasOwn(c.body, "hwnd") ? c.hello.unlock(windowHandle(c.body.hwnd)) : c.vault.auth.unlock(text(c.body.password, 128)));
   } },
   { method: "GET", path: "/v1/keys", access: "granted", keys: "", handle: c => c.vault.keyList(c.app!) },
-  { method: "POST", path: "/v1/keys/read", access: "granted", keys: "id", handle: c => c.vault.keyRead(c.app!, id(c.body.id), c.prompts) },
+  { method: "POST", path: "/v1/keys/read", access: "granted", keys: "id", handle: readKey },
   { method: "POST", path: "/v1/keys/approve", access: "manage", keys: "id|id,password", handle: c => { active(c); return approveKey(c, asProof(c, Object.hasOwn(c.body, "password"), () => c.vault.auth.unlock(text(c.body.password, 128)))); } },
   { method: "POST", path: "/v1/keys/approve/hello", access: "manage", keys: "hwnd,id", handle: c => { active(c); const hwnd = windowHandle(c.body.hwnd); return approveKey(c, proven(c, () => c.hello.unlock(hwnd))); } },
   { method: "POST", path: "/v1/keys/pick", access: "granted", keys: "", handle: async c => { active(c); if (!keyReader(c.app!)) throw new ServiceError("forbidden", 403); c.vault.key(false); return c.prompts.pick(c.app!); } },
@@ -391,7 +509,7 @@ export const routes: Route[] = [
   { method: "GET", path: "/v1/keys/pick/options", access: "manage", keys: "", query: "id", handle: async c => { onlyApp(c); const prompt = c.prompts.pickPending(c.query.get("id"), 404); return { app: { ...prompt.app }, keys: await c.vault.pickOptions(prompt.app.id) }; } },
   { method: "POST", path: "/v1/keys/pick/approve", access: "manage", keys: "entry,id,label|entry,id,label,password", handle: c => { onlyApp(c); active(c); return approvePick(c, asProof(c, Object.hasOwn(c.body, "password"), () => c.vault.auth.unlock(text(c.body.password, 128)))); } },
   { method: "POST", path: "/v1/keys/pick/approve/hello", access: "manage", keys: "entry,hwnd,id,label", handle: c => { onlyApp(c); active(c); const hwnd = windowHandle(c.body.hwnd); return approvePick(c, proven(c, () => c.hello.unlock(hwnd))); } },
-  { method: "POST", path: "/v1/keys/revoke", access: "manage", keys: "app,entry", handle: async c => { const app = text(c.body.app, 40), entry = id(c.body.entry); if (!appIdPattern.test(app)) throw new ServiceError("invalid"); await c.vault.keyRevoke(c.app!, app, entry); await c.apps.revoke(app, `key:${entry.toLowerCase()}`); c.prompts.keyRevoked(app, entry); return { ok: true }; } },
+  { method: "POST", path: "/v1/keys/revoke", access: "manage", keys: "app,entry", handle: async c => { const app = text(c.body.app, 40), entry = id(c.body.entry); if (!appIdPattern.test(app)) throw new ServiceError("invalid"); await c.vault.keyRevoke(c.app!, app, entry); await c.apps.revoke(app, `key:${entry.toLowerCase()}`); c.prompts.keyRevoked(app, entry); await c.advance.drop(app, entry); return { ok: true }; } },
   { method: "GET", path: "/v1/keys/usage", access: "manage", keys: "", handle: c => c.vault.keyUsage() },
   { method: "GET", path: "/v1/logins", access: "granted", keys: "", query: "origin", handle: c => c.vault.list(c.app!, text(c.query.get("origin"))) },
   { method: "GET", path: "/v1/logins/all", access: "granted", keys: "", handle: c => c.vault.summaries(c.app!) },
@@ -417,7 +535,7 @@ export const routes: Route[] = [
     // A share turned off through Edit takes its approval with it, so turning it on again asks the person again. Only the app that manages the vault changes a share.
     const before = await c.vault.sharedWith(c.app!, c.body.entry), result = await c.vault.save(c.app!, c.body.entry, c.body.expected);
     const after = new Set(manages(c.app!) ? await c.vault.sharedWith(c.app!, c.body.entry, false) : before), entry = (c.body.entry as { id: string }).id;
-    for (const app of before) if (!after.has(app)) { await c.apps.revoke(app, `key:${entry.toLowerCase()}`); c.prompts.keyRevoked(app, entry); }
+    for (const app of before) if (!after.has(app)) { await c.apps.revoke(app, `key:${entry.toLowerCase()}`); c.prompts.keyRevoked(app, entry); await c.advance.drop(app, entry); }
     return result;
   } },
   { method: "POST", path: "/v1/entries/remove", access: "granted", keys: "expected,id|expected,id,proof", handle: async c => { await consoleProof(c); return c.vault.remove(c.app!, c.body.id, c.body.expected); } },
@@ -445,11 +563,10 @@ export const routes: Route[] = [
   { method: "POST", path: "/v1/apps/permissions/import/request", access: "granted", keys: "", handle: c => { active(c); return c.prompts.permission(c.app!, manages(c.app!) || c.app!.permissions.includes("import")); } },
   { method: "GET", path: "/v1/settings", access: "manage", keys: "", handle: c => c.settings.get() },
   // The choices apply to the running service at once: the idle time to the key in memory, the last-app rule to the presences.
-  { method: "PUT", path: "/v1/settings", access: "manage", keys: "idleMinutes,language,lockWithLastApp,theme|idleMinutes,language,lockWithLastApp,proof,theme", handle: async c => {
-    // From the console, a longer time before Vault locks, or no lock when the last app closes, needs the person's proof; a shorter time and a stricter lock never do.
-    const { proof, ...given } = c.body, before = c.settings.get(), weakens = typeof given.idleMinutes === "number" && given.idleMinutes > before.idleMinutes || before.lockWithLastApp && given.lockWithLastApp === false;
-    if (c.app!.id === "vault-cli" && weakens) await consoleProof(c); else if (proof !== undefined) throw new ServiceError("invalid");
-    const next = await c.settings.save(given); c.vault.memory.setIdle(c.settings.idleMs); c.lifecycle.lockWithLastApp = next.lockWithLastApp; return next; } },
+  // From the console, a longer time before Vault locks, or no lock when the last app closes, needs the person's proof; a shorter time and a stricter lock never do.
+  { method: "PUT", path: "/v1/settings", access: "manage", keys: SETTINGS_KEYS, handle: changeSettings },
+  // How long the confirmation of one computer of the sync lasts, this one included.
+  { method: "PUT", path: "/v1/settings/computers", access: "manage", keys: "approveMinutes,id|approveMinutes,id,proof", handle: changeComputer },
   { method: "GET", path: "/v1/prompts", access: "manage", keys: "", query: "|wait", handle: c => {
     owner(c); const wait = c.query.get("wait");
     if (wait === null) return c.prompts.poll();
@@ -457,7 +574,7 @@ export const routes: Route[] = [
     return c.prompts.immediate();
   } },
   { method: "GET", path: "/v1/prompts/wait", access: "granted", keys: "", query: "id", handle: c => c.prompts.wait(c.app!, c.query.get("id")) },
-  { method: "POST", path: "/v1/prompts/unlock", access: "granted", keys: "|reason", handle: c => { active(c); return c.prompts.unlock(c.app!, reason(c.body.reason)); } },
+  { method: "POST", path: "/v1/prompts/unlock", access: "granted", keys: "|reason|reason,wants|wants", handle: c => { active(c); return c.prompts.unlock(c.app!, reason(c.body.reason), wants(c.body.wants)); } },
   { method: "POST", path: "/v1/prompts/approve-all", access: "manage", keys: "ids|hwnd,ids|ids,password", handle: approveAll },
   { method: "POST", path: "/v1/prompts/dismiss", access: "manage", keys: "id", handle: c => { owner(c); c.prompts.dismiss(c.body.id); return { ok: true }; } },
   // Phone approval: the app pairs phones and lists them; the poller and the approvals run in remote.ts.
@@ -470,7 +587,7 @@ export const routes: Route[] = [
   { method: "POST", path: "/v1/remote/phones/unlock", access: "manage", keys: "id|id,password", handle: c => { owner(c); active(c); return Object.hasOwn(c.body, "password") ? c.remote.unlockOn(c.body.id, text(c.body.password, 128)) : c.remote.unlockOff(c.body.id); } },
   // Allowing an app gives it the person's vault: the console shows the person's proof first, so a program on this account cannot allow itself.
   { method: "POST", path: "/v1/apps/{id}/allow", access: "manage", keys: "|proof", handle: async c => { await consoleProof(c); return c.apps.setStatus(c.id!, "granted"); } },
-  { method: "POST", path: "/v1/apps/{id}/revoke", access: "manage", keys: "", handle: async c => { const app = await c.apps.setStatus(c.id!, "revoked"); c.lifecycle.revoke(app.id); return app; } },
+  { method: "POST", path: "/v1/apps/{id}/revoke", access: "manage", keys: "", handle: async c => { const app = await c.apps.setStatus(c.id!, "revoked"); c.lifecycle.revoke(app.id); c.runs.drop(app.id); await c.advance.drop(app.id); return app; } },
 ];
 export function validateRoutes(table: Route[]) {
   const seen = new Set();

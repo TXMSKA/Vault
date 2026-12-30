@@ -232,10 +232,12 @@ try {
     // A single request's assertion does not stand for a list either.
     check.equal(await phone.send({ type: "approval-batch", ids: [idOf(reqA), idOf(reqB)], ...phone.auth.get({ reqJson: reqA.req }) }), 200);
     for (const req of [reqA, reqB]) check.equal((await phone.result(idOf(req))).reason, "client-data");
-    // A run is never part of it (its commands are read on the phone's own card first): it is refused on its own and the rest are approved.
-    check.equal(await batch([reqA, reqRun, reqB, reqKey]), 200);
-    check.equal((await phone.result(idOf(reqRun))).reason, "invalid"); for (const req of [reqA, reqB, reqKey]) check.equal((await phone.result(idOf(req))).status, "accepted");
-    check.deepEqual([state(mkA.id), state(mkB.id)], ["done", "done"]); check.equal((await agent.runs.get(run.id)).status, "pending");
+    // A run goes with the rest, its commands being on that list in full; one whose project is missing is refused on its own and says so to the phone.
+    const lost = await agent.runs.submit({ project: "Nowhere", cwd: scratch, commands: [[process.execPath, "-v"]], env: {} }), reqLost = await phone.requestFor(lost.id);
+    check.equal(JSON.parse(reqLost.req).fields.apart, "1"); check.equal(JSON.parse(reqRun.req).fields.apart, undefined);
+    check.equal(await batch([reqA, reqRun, reqB, reqKey, reqLost]), 200);
+    check.equal((await phone.result(idOf(reqLost))).reason, "invalid"); for (const req of [reqA, reqRun, reqB, reqKey]) check.equal((await phone.result(idOf(req))).status, "accepted");
+    check.deepEqual([state(mkA.id), state(mkB.id)], ["done", "done"]); check.notEqual((await agent.runs.get(run.id)).status, "pending"); check.equal((await agent.runs.get(lost.id)).status, "pending");
     check.equal(typeof (await lyra.keys.read(second.id)).key, "string");
     // The same message again: every request already answered says so, and nothing is approved twice.
     check.equal(await batch([reqA, reqB, reqKey], { counter: 0 }), 200); for (const req of [reqA, reqB, reqKey]) check.equal((await phone.result(idOf(req))).reason, "replay");
@@ -246,7 +248,7 @@ try {
     check.equal(await phone.send({ type: "approval-batch", ids: [idOf(reqC), randomBytes(16).toString("hex")], ...phone.auth.get({ reqJson: "{}" }) }), 200);
     await wait(150); check.equal(state(lone.id), "pending");
     check.equal(await phone.approve(reqC), 200); check.equal((await phone.result(lone.id)).status, "accepted");
-    await ui.prompts.dismiss(run.id);
+    await ui.prompts.dismiss(lost.id);
   }
 
   stage = "every rejection reason";
@@ -264,10 +266,10 @@ try {
     check.equal(await phone.approve(req, { counter: 100 }), 200); check.equal((await phone.result(t.id)).status, "accepted");
     check.equal(await phone.approve(req, { counter: 101 }), 200); check.equal((await phone.result(t.id)).reason, "replay");
     // expired: the clock passes the request's own expiry before the phone answers.
-    const late = await submit(), lateReq = await phone.request("run"); clock.time += 11 * 60000;
+    const late = await submit(), lateReq = await phone.request("run"); clock.time += 16 * 60000;
     check.equal(await phone.approve(lateReq, { counter: 102 }), 200); const lateResult = await phone.result(late.id); check.equal(lateResult.reason, "expired");
   }
-  const awake = async () => { try { service.vault.memory.get(service.vault.memory.ticket()); } catch { service.lifecycle.check(); await cli.unlock(password); } };
+  const awake = async () => { try { service.vault.memory.get(service.vault.memory.ticket()); if (!service.vault.memory.closed) return; } catch {} service.lifecycle.check(); await cli.unlock(password); };
   const quick = (commands = [[process.execPath, "-v"]]) => agent.runs.submit({ project: "Sprout", cwd: scratch, commands, env: {} });
 
   stage = "what the phone signs is whole";
@@ -379,7 +381,7 @@ try {
   {
     const one = await agent.runs.submit({ project: "Sprout", cwd: scratch, commands: [[process.execPath, "-v"]], env: {} }); await phone.request("run"); await ui.runs.reject(one.id);
     const result = await phone.result(one.id); check.equal(result.status, "rejected"); check.equal(result.reason, "replay"); check.equal("ended" in result, false);
-    const two = await agent.runs.submit({ project: "Sprout", cwd: scratch, commands: [[process.execPath, "-v"]], env: {} }); await phone.request("run"); clock.time += 11 * 60000;
+    const two = await agent.runs.submit({ project: "Sprout", cwd: scratch, commands: [[process.execPath, "-v"]], env: {} }); await phone.request("run"); clock.time += 16 * 60000;
     check.equal((await phone.result(two.id)).reason, "expired");
   }
 
@@ -448,7 +450,7 @@ try {
       const first = await N.agent.signing.create("Notify A"); await phone.requestFor(first.id);
       await until(() => push.got.length === 1, "push");
       const sent = push.got[0];
-      check.equal(sent.headers.urgency, "high"); check.ok(Number(sent.headers.ttl) > 0 && Number(sent.headers.ttl) <= 600); check.match(sent.headers.topic, /^[A-Za-z0-9_-]{32}$/);
+      check.equal(sent.headers.urgency, "high"); check.ok(Number(sent.headers.ttl) > 0 && Number(sent.headers.ttl) <= 900); check.match(sent.headers.topic, /^[A-Za-z0-9_-]{32}$/);
       check.equal(readVapid(sent.headers.authorization).claims.aud, push.origin);
       // It names the computer and nothing of the request.
       check.deepEqual(JSON.parse(sub.decrypt(sent.body).toString()), { v: 1, computer: "Test PC", pair: phone.pairId });
@@ -536,6 +538,73 @@ try {
     check.deepEqual(await C.ui.remote.phones(), []);
     const names = await readdir(C.home); check.equal(names.includes("remote.sealed"), false); check.equal(names.filter(name => /^remote\.sealed\.stale-\d+$/.test(name)).length, 1);
     await pairQr(C.ui, "After the key change"); check.equal((await C.ui.remote.phones()).length, 1);
+  }
+  stage = "a standing approval";
+  {
+    const V = await begin("standing"), { phone } = await pairQr(V.ui, "Standing phone"), MINUTE = 60000;
+    const set = async (change, proof) => V.ui.settings.set({ ...await V.ui.settings.get(), ...change }, proof);
+    // The computer's own confirmation is what keeps Vault open past the idle time, so it stands until a lock here; the phone's lasts its own 15 minutes.
+    await set({ requestMinutes: 1440, approveMinutes: null, phoneMinutes: 15 }, { masterPassword: password }); await V.ui.unlock(password);
+    const ask = async name => { const card = await V.agent.signing.create(name); return { card, req: await phone.requestFor(card.id) }; };
+    const pending = async id => (await V.ui.prompts.list()).some(prompt => prompt.id === id);
+    let grant;
+    const held = (to, { id, req }, extra = {}) => to.send({ type: "approval", id, standing: true, grant, digest: b64u(sha(req)), ...extra });
+    const one = await ask("Standing one");
+    const id = entry => entry.card.id, message = entry => ({ id: entry.card.id, req: entry.req.req });
+    await held(phone, message(one), { grant: "AAAAAAAAAAAAAAAA" });
+    check.equal((await phone.result(id(one))).reason, "proof"); check.equal(await pending(id(one)), true);
+    await phone.approve(one.req);
+    const accepted = await phone.result(id(one)); check.equal(accepted.status, "accepted"); check.equal(accepted.standingFor, 15 * MINUTE); grant = accepted.grant;
+    stage = "altered, from another phone, replayed";
+    const two = await ask("Standing two");
+    await held(phone, message(two), { digest: b64u(sha(one.req.req)) }); check.equal((await phone.result(id(two))).reason, "proof");
+    const { phone: other } = await pairQr(V.ui, "Other phone");
+    const seen = await other.requestFor(id(two));
+    await held(other, { id: id(two), req: seen.req }); check.equal((await other.result(id(two))).reason, "proof"); check.equal(await pending(id(two)), true);
+    clock.time += 15 * MINUTE - 1;
+    await held(phone, message(two)); check.equal((await phone.result(id(two))).status, "accepted"); check.equal(await pending(id(two)), false);
+    stage = "at its last millisecond and after";
+    const three = await ask("Standing three");
+    // Sent again with something waiting, which is when the relay is read.
+    await held(phone, message(two)); check.equal((await phone.result(id(two))).reason, "replay"); clock.time += 1;
+    await held(phone, message(three)); check.equal((await phone.result(id(three))).reason, "proof"); check.equal(await pending(id(three)), true);
+    // The same request is then approved with the fingerprint, with nothing sent again.
+    await phone.approve(three.req);
+    const again = await phone.result(id(three)); check.equal(again.status, "accepted"); grant = again.grant;
+    stage = "the clock turned back";
+    // Opened again first: a computer closed to view locks for good when its own confirmation falls to the same clock.
+    await V.ui.unlock(password);
+    const four = await ask("Standing four"); clock.time -= 6000;
+    await held(phone, message(four)); check.equal((await phone.result(id(four))).reason, "proof"); clock.time += 6000;
+    stage = "a shorter time applies to what stands";
+    await phone.approve(four.req); grant = (await phone.result(id(four))).grant;
+    await set({ phoneMinutes: 0 }, undefined);
+    const five = await ask("Standing five");
+    await held(phone, message(five)); check.equal((await phone.result(id(five))).reason, "proof");
+    await assert.rejects(() => set({ phoneMinutes: 60 }, undefined), error => error.code === "proof_required"); checks++;
+    await set({ phoneMinutes: 60 }, { masterPassword: password });
+    await held(phone, message(five)); check.equal((await phone.result(id(five))).reason, "proof");
+    stage = "a batch, and a lock";
+    await phone.approve(five.req); grant = (await phone.result(id(five))).grant;
+    const six = await ask("Standing six"), seven = await ask("Standing seven"), texts = [six.req.req, seven.req.req];
+    await phone.send({ type: "approval-batch", ids: [id(six), id(seven)], standing: true, grant, digest: b64u(sha(BATCH_CHALLENGE_PREFIX + texts.join("\n"))) });
+    check.equal((await phone.result(id(six))).status, "accepted"); check.equal((await phone.result(id(seven))).status, "accepted");
+    stage = "sent again while it waits";
+    const eight = await ask("Standing eight");
+    clock.time += 8 * MINUTE;
+    check.equal((await phone.requestFor(id(eight))).req, eight.req.req);
+    stage = "gone while locked";
+    await V.ui.lock(); clock.time += 31000;
+    await V.ui.signing.approve(id(eight), { password });
+    check.equal((await phone.result(id(eight))).reason, "replay");
+    stage = "after a lock";
+    const nine = await ask("Standing nine");
+    await held(phone, message(nine)); check.equal((await phone.result(id(nine))).reason, "proof");
+    stage = "after unlinking";
+    await phone.approve(nine.req); grant = (await phone.result(id(nine))).grant;
+    const ten = await ask("Standing ten"), linked = (await V.ui.remote.phones()).find(row => row.name === "Standing phone");
+    await V.ui.remote.phoneRemove(linked.id);
+    await held(phone, message(ten)); await wait(100); check.equal(await pending(id(ten)), true);
   }
   console.log(`Vault remote tests passed (${checks} checks).`);
 } catch (error) {
