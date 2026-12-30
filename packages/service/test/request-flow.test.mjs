@@ -182,16 +182,16 @@ try {
     check.deepEqual(await ui.sshApprove(row.id, { password }), { ok: true }); signed(await request);
     check.equal((await ui.prompts.list(true)).length, 0);
 
-    // The grant is recorded as the person approves: a request that was held up in the queue behind that approval is let through, and asks nothing more.
-    stage = "ssh grant recorded on approval";
+    // An answer covers the requests that wait on its card: one still held up in the queue when the person approves gets a card of its own, and signs with its own answer.
+    stage = "ssh request held up behind an approval";
     await ui.lock(); await ui.unlock(password); request = sign();
     const second = await pending(ui, "ssh"), vault = service.vault, rows = vault.rows, entered = Promise.withResolvers(), gate = Promise.withResolvers(); let hold = false;
     vault.rows = async (...args) => { if (hold) { hold = false; entered.resolve(); await gate.promise; } return rows.apply(vault, args); };
     try {
       hold = true; const late = sign(); await entered.promise;
       service.prompts.sshGranted(second.id); await wait(150); gate.resolve();
-      const outcome = await Promise.race([Promise.all([request, late]), wait(4000).then(() => "stuck")]);
-      check.ok(outcome !== "stuck"); signed(outcome[0]); signed(outcome[1]);
+      signed(await request); const own = await pending(ui, "ssh"); check.equal(own.id === second.id, false);
+      check.deepEqual(await ui.sshApprove(own.id, { password }), { ok: true }); signed(await late);
       check.equal((await ui.prompts.list(true)).filter(prompt => prompt.kind === "ssh").length, 0);
     } finally { vault.rows = rows; gate.resolve(); }
 
