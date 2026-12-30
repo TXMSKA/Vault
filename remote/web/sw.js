@@ -1,16 +1,17 @@
 // The offline copy of the app, and the notifications of requests that wait. A module worker: it shares the app's modules.
 import { kvGet, kvSet } from './core.js';
-import { t } from './i18n.js';
+import { t } from './i18n.js?v=15';
 import { shown } from './text.js';
 import { renewPush, tellPush } from './push.js';
 
-const CACHE = 'vault-shell-v14';
+const CACHE = 'vault-shell-v18';
 const SHELL = [
   '/',
   '/index.html',
-  '/app.js?v=11',
+  '/app.js?v=15',
   '/auth.js',
   '/push.js',
+  '/qr-read.js',
   '/store.js',
   '/text.js',
   '/config.js',
@@ -22,20 +23,22 @@ const SHELL = [
   '/protocol/code.js',
   '/protocol/spake2.js',
   '/protocol/unlock.js',
-  '/ui.js',
-  '/i18n.js',
+  '/ui.js?v=15',
+  '/i18n.js?v=15',
   '/icons.js',
   '/fonts/inter.woff2',
   '/fonts/space-grotesk.woff2',
   '/fonts/jetbrains-mono.woff2',
   '/assets/vault-icon.svg',
   '/assets/cosmic-mark-small.svg',
-  '/style.css?v=11',
+  '/style.css?v=15',
   '/manifest.webmanifest',
   '/icon-192.png',
   '/icon-512.png',
   '/icon-maskable-512.png',
   '/apple-touch-icon.png',
+  '/favicon-192.png',
+  '/favicon.ico',
 ];
 
 self.addEventListener('install', (event) => {
@@ -90,7 +93,7 @@ self.addEventListener('push', (event) => {
     // The name this phone keeps for that computer, and one notification for each computer.
     let pair; try { pair = ((await kvGet('pairs')) || []).find((p) => p.pairId === from); } catch { /* the name it says */ }
     const computer = shown(((pair && pair.name) || said || 'Vault').slice(0, 60));
-    await self.registration.showNotification('Vault', { body: t('pushWaits', computer), tag: 'vault-' + (from || computer), renotify: true, icon: '/icon-192.png' });
+    await self.registration.showNotification('Vault', { body: t(data && data.ended === true ? 'pushEnded' : 'pushWaits', computer), tag: 'vault-' + (from || computer), renotify: true, icon: '/icon-192.png' });
   })());
 });
 

@@ -1,16 +1,18 @@
 // Vault phone app: remote approval with a WebAuthn passkey. WebCrypto only, no dependencies.
 import {
   b64u, unb64u, sha256, utf8, sendMsg, recvMsgs, relay, RelayError,
-  normalizeCode, isCode, parseLinkFragment, kvGet, kvSet, kvDel, kvMove, kvChange, parseRequest, pairKeys, sendUnlockMsg,
+  normalizeCode, isCode, parseLinkFragment, kvGet, kvSet, kvDel, kvMove, kvChange, parseRequest, pairKeys, sendUnlockMsg, answerWithin,
 } from './core.js';
-import * as ui from './ui.js';
-import { t, dateText } from './i18n.js';
+import * as ui from './ui.js?v=15';
+import { t, dateText } from './i18n.js?v=15';
+import { shown } from './text.js';
 import { BATCH_CHALLENGE_PREFIX, PAIR_CHALLENGE_PREFIX } from './protocol/labels.js';
 import { slotIdentity, splitCode } from './protocol/code.js';
 import * as spake2 from './protocol/spake2.js';
 import { prfSalt, unlockShare, sealBox, unlockChallenge } from './protocol/unlock.js';
 import { createAuth } from './auth.js';
 import { choiceAt, newPush, renewPush, tellPush } from './push.js';
+import { readQr } from './qr-read.js';
 import { readStore, pairRecord, PAIR_KEYS } from './store.js';
 import { QUANTUM_API, ACCOUNT_SITE } from './config.js';
 import { versionLabel } from './version.js';
@@ -24,27 +26,33 @@ const APPROVAL_TIMEOUT_MS = 20000;
 const UNREACHABLE_MS = 75000;
 const HISTORY_MAX = 200;
 const BATCH_MAX = 50; // the most one assertion covers, as the Vault takes
+const RESULT_MS = 2500; // a result closes by itself
+const GUARD_MS = 600; // taps meant for the screen before do nothing
+const LIVELY_MS = 10000; // after an answer the next request, or what came of it, is asked for at the fast pace
+const SCAN_MS = 200;
+const SCAN_PX = 640;
 
 const root = document.getElementById('root');
 const layer = document.getElementById('layer');
 const appEl = document.getElementById('app');
+const sayEl = document.getElementById('say');
 const $ = (id) => document.querySelector('[data-testid="' + id + '"]');
 
 // ---------- state ----------
-let view = 'welcome';        // welcome pair scan code confirm paired list review focus result history settings removed unsupported
+let view = 'welcome';        // welcome pair confirm paired list review focus result history settings removed unsupported
 let tab = 'requests';
-let sheet = null;            // { kind: 'unpair', pairId } | { kind: 'install' } | { kind: 'unlock', pairId } | { kind: 'notify' }
+let sheet = null;            // { kind: 'unpair', pairId } | { kind: 'device', pairId } | { kind: 'install', before }
 let session = null;          // the Cosmic session, as auth.js keeps it
 // The paired computers: what storage keeps (store.js) and, in memory only, how each one is doing.
 let pairs = [];
 let link = null;             // pending link: { pairId, accessToken, encKey, unlockKey } (S never kept)
-let lastPaired = '';         // the name of the computer just paired
-let offerFor = '';           // its pairId, while unlocking is still to be offered for it
+let pairedId = '';           // the computer just paired
 let queue = [];              // pending requests of every computer, oldest first
 let entries = [];
 let histFilter = 'all';
 let focusKey = null;
-let reviewing = null;        // Approve all: { pairId, keys, seq }, exactly the requests shown for review
+let reviewing = null;        // View all: { keys, seq, off }, exactly the requests shown, of every computer, `off` being the ones left unticked
+let listOrder = [];          // the keys as the list on screen has them: what arrives goes after them
 let reviewSeq = 0;
 let reviewNote = '';
 let busy = false;
@@ -56,19 +64,35 @@ let signNote = '';
 let signingIn = false;
 let notifyNote = '';
 let push = null;             // the notification subscription and its keys (push.js), { off: true } once turned off
-let resultState = null;      // { kind, r, reason, at }
+let resultState = null;      // { kind, r, reason, how, left, from }: `left` is what remains of the time before it closes
+let resultTimer = null;
+let codeText = '';           // the code typed on the pair screen, kept through a redraw
+let pairSeq = 0;             // a code answered after the pair screen was left is dropped
+let codeRun = null;          // the code being checked: { code, seq }
+let sentCode = '';           // the code sent last from this screen
+let guardUntil = 0;          // until then Approve, Reject and the bulk buttons do nothing
+let bulkUntil = 0;           // the same for the bulk buttons alone, when what they cover changed under a finger
+let drawnBulk = '';          // what the bulk buttons drawn last cover
+let drawnShape = null;       // which request screen was drawn last
+let livelyUntil = 0;         // until then the relay is asked at the fast pace
+let byTap = false;           // the screen about to be drawn was asked for by a tap on it
+const stayed = new Set();    // requests gone back from: not opened by themselves again
 let lastResult = null;
 let pairing = false;
 let fast = false;
 let pollTimer = null;
 let deferredPrompt = null;
 let lastFocusEl = null;
+let lastFocusMark = '';      // how to find it again when the screen was drawn anew under the sheet
+let lostFocus = '';          // a control that had the keyboard and cannot take it for the moment
 let gate = false;            // the request or review screen: it is not all read yet, so Approve waits
 let allAct = '';             // Approve all or Reject all on its way: 'approve' or 'deny' (its button shows the spinner)
-let allPair = '';            // the computer that button belongs to
+let allPair = '';            // the computer of that button ('' for Reject all over several)
 const listNotes = new Map(); // pairId -> what did not go through in its last Approve all or Reject all
 let sendAct = 'approve';     // the answer on its way while busy: 'approve' or 'deny' (its button shows the spinner)
 let shownFocus = null;       // the request the focus screen last drew
+let quiet = false;           // the next drawing is a turn or a new window size: nothing moves
+let shownKind = null;        // the screen last drawn, as motion sees it (a tablet's two panes are the list)
 let focusObs = null;
 const readIds = new Set();   // requests (and reviews) whose content was scrolled to its end
 const seen = new Set();
@@ -91,7 +115,22 @@ Object.defineProperty(window, '__vaultTest', {
 });
 
 const INSTALL_KEY = 'vault-install-shown';
-const NOTIFY_KEY = 'vault-notify-asked';
+// The layout follows the screen, not only the window: a keyboard that opens on a tablet takes height from the window and must change nothing.
+// `wide` is a tablet either way (from 700 px of window, an iPad mini upright being 744), or a computer's window; `low` is a phone on its side.
+function layout() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const tabletScreen = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) >= 600;
+  const wide = w >= (tabletScreen ? 700 : 768) && (tabletScreen || h > 480);
+  return { wide, low: !wide && w > h && h <= 480 };
+}
+const isTablet = () => document.body.classList.contains('wide');
+const isLow = () => document.body.classList.contains('low');
+const guarded = () => performance.now() < guardUntil;
+const bulkGuarded = () => guarded() || performance.now() < bulkUntil;
+const holdAnswers = () => { guardUntil = performance.now() + GUARD_MS; };
+const stalled = () => offline() || unreachable();
+// The next request to show by itself: oldest first, unlock first (the queue is sorted so), never one gone back from.
+const nextUp = () => queue.find((r) => !stayed.has(r.key)) || null;
 const flag = (key) => { try { return !!localStorage.getItem(key); } catch { return true; } };
 const setFlag = (key) => { try { localStorage.setItem(key, String(Date.now())); } catch { /* ignore */ } };
 // 'ios' | 'android' | '': which steps the install sheet gives (unknown shows both).
@@ -104,6 +143,69 @@ function installPlatform() {
 const standalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
 const focused = () => queue.find((r) => r.key === focusKey) || null;
 const reviewed = () => (reviewing ? reviewing.keys.map((k) => queue.find((r) => r.key === k)).filter(Boolean) : []);
+const reviewedPairs = () => [...new Set(reviewed().map((r) => r.pairId))];
+// What a computer said stands after this phone proved itself to it, kept in memory only. The computer checks it by its own clock; here it only draws
+// the button and chooses what to send first.
+const standingOf = (p) => (p && p.standing && performance.now() < p.standing.until ? p.standing : null);
+function setStanding(p, m) {
+  const had = !!standingOf(p);
+  p.standing = typeof m.standingFor === 'number' && m.standingFor > 0 && typeof m.grant === 'string' ? { grant: m.grant, until: performance.now() + m.standingFor } : null;
+  if (had !== !!standingOf(p) && (view === 'focus' || view === 'review')) syncApprove();
+}
+const digestOf = async (text) => b64u(await sha256(utf8(text)));
+// The choice made for the request on screen. It is never kept: every request starts at "once".
+let pick = null;
+const allowOf = (r) => (pick && r && pick.key === r.key ? pick.value : 'once');
+function choose(value) {
+  const r = focused();
+  if (!r || busy || sheet?.kind !== 'allow' || sheet.pairId !== r.key) { closeSheet(); return; }
+  pick = { key: r.key, value };
+  byTap = true;
+  closeSheet();
+  render();
+}
+const ALLOW_DEFAULT = 480;
+// "Everything" as that computer last said it: what is left runs on this phone's own clock, and the time shown is the wall's.
+function setAll(p, m) {
+  if (typeof m.allowMinutes === 'number' && Number.isInteger(m.allowMinutes) && m.allowMinutes >= 1 && m.allowMinutes <= 1440) p.allowMinutes = m.allowMinutes;
+  const left = m.approveAll && m.approveAll.left, next = !m.approveAll || (left !== null && !(left > 0)) ? null : left === null ? { until: null, ends: Infinity } : { until: Date.now() + left, ends: performance.now() + left };
+  const was = p.all || null;
+  p.all = next;
+  if (!was !== !next || was && next && (was.until === null) !== (next.until === null) || was && next && Math.abs(was.until - next.until) > 30000) redrawList();
+}
+// Stopping takes power away, so it asks for nothing; the line stays until the message left this phone.
+async function stopAll(p) {
+  if (!p) return;
+  try { await sendMsg(p, { type: 'approve-all-stop' }); p.all = null; listNotes.delete(p.pairId); }
+  catch { listNotes.set(p.pairId, 'offline'); }
+  redrawList();
+}
+// Approved by the computer without asking: it goes into the history, and its card, if it was on its way, goes.
+function autoApproved(p, m) {
+  const r = typeof m.req === 'string' && parseFor(p, m.req);
+  if (!r || entries.some((h) => h.outcome === 'auto' && h.id === r.id && h.pairId === p.pairId)) return;
+  const held = queue.find((q) => q.key === r.key);
+  seen.add(r.key);
+  addHistory(r, 'auto', Number.isFinite(m.at) ? m.at : Date.now());
+  // The one this phone is answering ends by its own result.
+  if (held) setEnded(held);
+  if (held && !(busy && view === 'focus' && focusKey === r.key)) {
+    removeRequest(held);
+    if (view === 'focus' && focusKey === r.key) { focusKey = null; focusNote = ''; view = 'list'; render(); return; }
+    redrawRequests();
+  } else if (view === 'history') render();
+}
+// The rows of the list, in the order they are drawn: a list drawn anew goes by computer and then by age; while it is on screen, what arrives goes at
+// the end, so that no row moves from under a finger.
+function listRows(fresh) {
+  if (fresh) listOrder = [];
+  const at = new Map(listOrder.map((key, i) => [key, i]));
+  const known = queue.filter((r) => at.has(r.key)).sort((a, b) => at.get(a.key) - at.get(b.key));
+  const rest = queue.filter((r) => !at.has(r.key));
+  const items = known.length ? [...known, ...rest] : live().flatMap((p) => rest.filter((r) => r.pairId === p.pairId));
+  listOrder = items.map((r) => r.key);
+  return items;
+}
 
 // A plain label for this phone, shown in the Vault's list of paired phones and in the Cosmic account. No identifier: the platform family only.
 function deviceName() {
@@ -133,10 +235,10 @@ const keepPending = (r) => kvChange('pending', (held) => [...listOf(held).filter
 const dropPending = (gone) => (gone.length ? kvChange('pending', (held) => listOf(held).filter((q) => !gone.some((r) => q.raw === r.raw && q.pairId === r.pairId))).catch(() => {}) : undefined);
 // What another open copy of the app changed meanwhile: its pairings, its answers and its history are taken when this one comes back to the front.
 async function takeStored() {
-  if (busy || pairing) return;
+  if (busy || pairing || checkingCode()) return;
   try {
     const [heldPairs, heldPending, heldHistory, heldPush] = await Promise.all(['pairs', 'pending', 'history', 'push'].map(kvGet)), heldEnded = listOf(await kvGet('ended'));
-    if (busy || pairing || !Array.isArray(heldPairs)) return;
+    if (busy || pairing || checkingCode() || !Array.isArray(heldPairs)) return;
     const kept = readStore({ pairs: heldPairs, pending: heldPending, history: heldHistory });
     const waits = new Set(kept.pending.map((q) => q.pairId + ':' + q.raw)), before = pairs.map((p) => p.pairId).join() + '|' + queue.map((r) => r.key).join();
     pairs = kept.pairs.map((record) => pairOf(record.pairId) || asPair(record));
@@ -178,11 +280,11 @@ function setEnded(r) {
   ended = add(ended);
   kvChange('ended', add).catch(() => {});
 }
-function addHistory(r, outcome) {
+function addHistory(r, outcome, at = Date.now()) {
   setEnded(r);
   const commands = r.kind === 'run' && r.fields && r.fields.commands;
   const cmd = commands && commands.length ? commands[0].slice(0, 200) : '';
-  const entry = { id: r.id, pairId: r.pairId, kind: r.kind, title: r.title, sub: r.sub, ...cmd ? { cmd } : {}, ...commands ? { count: commands.length } : {}, ...r.fields && r.fields.passkey ? { passkey: r.fields.passkey } : {}, outcome, at: Date.now() };
+  const entry = { id: r.id, pairId: r.pairId, kind: r.kind, title: r.title, sub: r.sub, ...cmd ? { cmd } : {}, ...commands ? { count: commands.length } : {}, ...r.fields && r.fields.passkey ? { passkey: r.fields.passkey } : {}, outcome, at };
   const add = (list) => [entry, ...listOf(list)].slice(0, HISTORY_MAX);
   entries = add(entries);
   kvChange('history', add).catch(() => {});
@@ -203,52 +305,65 @@ function whenDone(a, fn) { if (!a) { fn(); return; } a.finished.then(fn, fn); }
 function ghostOf(el) {
   const g = el.cloneNode(true);
   for (const n of [g, ...g.querySelectorAll('*')]) {
-    for (const at of ['data-testid', 'data-act', 'id', 'data-exp', 'data-id']) n.removeAttribute(at);
+    for (const at of ['data-testid', 'data-act', 'data-exp', 'data-id']) n.removeAttribute(at);
     if (n.tagName === 'VIDEO') n.removeAttribute('src');
   }
   g.setAttribute('aria-hidden', 'true');
   g.inert = true;
   g.style.pointerEvents = 'none';
+  // A copy put back in the page would play its entrance again, over the screen that comes: it shows what was seen, as it was.
+  for (const n of [g, ...g.querySelectorAll('*')]) if (!n.closest('.auto, .spin')) n.style.animation = 'none';
   return g;
 }
 const TAB_VIEWS = new Set(['list', 'history', 'settings']);
 let shownView = null;
 let lastBadgeN = null;
+// Where one screen gives way to another. Beside the list, "View all" comes over the right pane only.
 function transitionKind(prev, next) {
   if (!prev || prev === next) return null;
   if (TAB_VIEWS.has(prev) && TAB_VIEWS.has(next)) return 'tabs';
-  if (prev === 'list' && (next === 'focus' || next === 'review')) return 'push';
-  if ((prev === 'focus' || prev === 'review') && next === 'list') return 'pop';
+  if (next === 'split-review') return prev === 'list' ? 'over' : 'fade';
+  if (prev === 'split-review') return next === 'list' ? 'back' : 'fade';
+  if (isTablet()) return 'fade';
+  if (prev === 'result' && next === 'focus') return 'next';
+  if (prev === 'focus' && next === 'review') return 'push';
+  if (prev === 'review' && (next === 'focus' || next === 'list')) return 'pop';
+  // with the rail on the low screen the list and the request are not the same width, so they cross instead of sliding
+  if (!isLow() && prev === 'list' && (next === 'focus' || next === 'review')) return 'push';
+  if (!isLow() && prev === 'focus' && next === 'list') return 'pop';
   return 'fade';
 }
+const ROW_OUT_MS = 130;
 function snapRows() {
-  const list = root.querySelector('.list[data-testid="request-list"]');
+  const list = root.querySelector('[data-testid="request-list"]');
   if (!list) return null;
   const lr = list.getBoundingClientRect();
   const m = new Map();
-  for (const el of list.querySelectorAll('.mrow[data-id]')) {
+  for (const el of list.querySelectorAll('.rq[data-id]')) {
     const r = el.getBoundingClientRect();
-    m.set(el.dataset.id, { top: r.top, rel: r.top - lr.top, h: r.height, bt: getComputedStyle(el).borderTopWidth, node: el, ghost: null });
+    m.set(el.dataset.id, { top: r.top, rel: r.top - lr.top, h: r.height, node: el, ghost: null });
   }
   for (const o of m.values()) o.ghost = ghostOf(o.node);
   m.listH = lr.height;
   return m;
 }
 function playRows(before) {
-  const list = root.querySelector('.list[data-testid="request-list"]');
+  const list = root.querySelector('[data-testid="request-list"]');
   if (!before || !list || reduce()) return;
   const ids = new Set();
-  for (const el of list.querySelectorAll('.mrow[data-id]')) {
-    ids.add(el.dataset.id);
+  const rows = [...list.querySelectorAll('.rq[data-id]')];
+  for (const el of rows) ids.add(el.dataset.id);
+  // An ended row is gone from sight before the others close over where it was, so that none is drawn over another.
+  const gone = [...before.keys()].some((id) => !ids.has(id));
+  const delay = gone ? ROW_OUT_MS : 0;
+  for (const el of rows) {
     const o = before.get(el.dataset.id);
-    if (!o) anim(el, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE_OUT });
+    if (!o) anim(el, [{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, delay, easing: EASE_OUT, fill: 'backwards' });
     else {
       const dy = o.top - el.getBoundingClientRect().top;
-      if (Math.abs(dy) > 1) anim(el, [{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], { duration: 240, easing: EASE_OUT });
+      if (Math.abs(dy) > 1) anim(el, [{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], { duration: 220, delay, easing: EASE_OUT, fill: 'backwards' });
     }
   }
-  const nh = list.getBoundingClientRect().height;
-  if (Math.abs(nh - before.listH) > 1) anim(list, [{ height: before.listH + 'px' }, { height: nh + 'px' }], { duration: 240, easing: EASE_OUT });
   for (const [id, o] of before) {
     if (ids.has(id)) continue;
     const g = o.ghost;
@@ -257,44 +372,99 @@ function playRows(before) {
     g.style.top = (o.rel - list.clientTop) + 'px';
     g.style.width = list.clientWidth + 'px';
     g.style.height = o.h + 'px';
-    g.style.borderTopWidth = o.bt;
     list.appendChild(g);
-    whenDone(anim(g, [{ opacity: 1 }, { opacity: 0 }], { duration: 160, easing: EASE_IN, fill: 'forwards' }), () => g.remove());
+    whenDone(anim(g, [{ opacity: 1 }, { opacity: 0 }], { duration: ROW_OUT_MS, easing: EASE_IN, fill: 'forwards' }), () => g.remove());
   }
 }
-function playScreen(kind, screen, ghost) {
-  if (!screen) return;
-  const rm = reduce();
-  if (ghost) { ghost.style.position = 'absolute'; ghost.style.left = ghost.style.top = ghost.style.right = ghost.style.bottom = '0px'; }
-  const done = () => { if (ghost) ghost.remove(); screen.style.zIndex = ''; screen.style.background = ''; };
-  if (!kind) return;
-  if (rm || kind === 'fade' || !ghost) { whenDone(anim(screen, [{ opacity: 0 }, { opacity: 1 }], { duration: rm ? 120 : 160, easing: 'ease-out' }), done); return; }
-  if (kind === 'push') {
-    screen.style.zIndex = '1'; screen.style.background = 'var(--surface)';
-    ghost.style.zIndex = '0';
-    root.appendChild(ghost);
-    anim(ghost, [{ transform: 'none', opacity: 1 }, { transform: 'translateX(-18%)', opacity: 0.4 }], { duration: 260, easing: EASE_OUT, fill: 'forwards' });
-    whenDone(anim(screen, [{ transform: 'translateX(100%)' }, { transform: 'none' }], { duration: 260, easing: EASE_OUT }), done);
-  } else if (kind === 'pop') {
-    ghost.style.zIndex = '2'; ghost.style.background = 'var(--surface)';
-    root.appendChild(ghost);
-    anim(screen, [{ transform: 'translateX(-18%)', opacity: 0.4 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: EASE_OUT });
-    whenDone(anim(ghost, [{ transform: 'none' }, { transform: 'translateX(100%)' }], { duration: 220, easing: EASE_IN, fill: 'forwards' }), done);
-  } else { // tabs: cross-fade, no slide
-    screen.style.zIndex = '1'; screen.style.background = 'var(--surface)';
-    ghost.style.zIndex = '0';
-    root.appendChild(ghost);
-    whenDone(anim(screen, [{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' }), done);
+// Only transform and opacity move. Entrances take up to 240 ms, what leaves about a fifth less.
+const MOTION_MS = { push: 240, pop: 200, next: 240, over: 240, back: 190, tabs: 180, fade: 160 };
+// The transition on screen: what is needed to carry it on when the same screen is drawn again in the middle of it.
+let motion = null;
+// The leaving screen is drawn where it was, scrolled as it was, so that nothing jumps in the first frame.
+function leavingOf(el) {
+  if (!el) return null;
+  const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+  const x = style.transform === 'none' ? 0 : new DOMMatrixReadOnly(style.transform).m41;
+  return { node: ghostOf(el), left: rect.left - x, top: rect.top, width: rect.width, height: rect.height,
+    from: { transform: style.transform, opacity: Number(style.opacity) }, scrolls: [...el.querySelectorAll('.scroll,.fx,.chips')].map((n) => [n.scrollTop, n.scrollLeft]) };
+}
+function placeGhost(screen, old) {
+  const host = screen.parentElement, box = host.getBoundingClientRect(), g = old.node;
+  Object.assign(g.style, { position: 'absolute', margin: '0', left: (old.left - box.left) + 'px', top: (old.top - box.top) + 'px', width: old.width + 'px', height: old.height + 'px', right: 'auto', bottom: 'auto' });
+  host.appendChild(g);
+  [...g.querySelectorAll('.scroll,.fx,.chips')].forEach((n, i) => { if (old.scrolls[i]) [n.scrollTop, n.scrollLeft] = old.scrolls[i]; });
+  return g;
+}
+// Everything of a screen but the sections, which beside the list sit inside a pane.
+const underDock = (el) => [...el.children].flatMap((c) => (c.classList.contains('dock') ? [] : c.querySelector('.dock') ? underDock(c) : [c]));
+// Plays `kind` from `elapsed` ms in; returns how long it still lasts.
+function playScreen(kind, screen, old, elapsed = 0) {
+  if (!screen || !kind) return 0;
+  const rm = reduce(), split = kind === 'over' || kind === 'back';
+  if (rm && !split) kind = 'fade';
+  const ms = rm ? 120 : MOTION_MS[kind];
+  const ghost = old ? placeGhost(screen, old) : null;
+  const running = [];
+  const play = (el, frames, opts) => { const a = anim(el, frames, { duration: ms, easing: EASE_OUT, ...opts }); if (a) { a.currentTime = elapsed; running.push(a); } };
+  const solid = (el, z) => { el.style.zIndex = z; el.style.backgroundColor = 'var(--ground)'; };
+  const from = old ? old.from : { transform: 'none', opacity: 1 };
+  const still = { transform: 'none', opacity: 1 };
+  if (rm && kind === 'back' && ghost) {
+    solid(ghost, '2');
+    play(ghost, [{ opacity: 1 }, { opacity: 0 }], { easing: 'ease-out', fill: 'forwards' });
+  } else if (rm) {
+    solid(screen, '1');
+    if (ghost) ghost.style.zIndex = '0';
+    play(screen, [{ opacity: 0 }, { opacity: 1 }], { easing: 'ease-out' });
   }
+  else if (kind === 'push' && ghost) {
+    solid(screen, '1'); ghost.style.zIndex = '0';
+    play(screen, [{ transform: 'translateX(100%)' }, { transform: 'none' }]);
+    play(ghost, [from, { transform: 'translateX(-18%)', opacity: 0.4 }], { fill: 'forwards' });
+  } else if (kind === 'pop' && ghost) {
+    solid(ghost, '2');
+    play(screen, [{ transform: 'translateX(-18%)', opacity: 0.4 }, still]);
+    play(ghost, [from, { transform: 'translateX(100%)', opacity: 1 }], { fill: 'forwards' });
+  } else if (kind === 'next' && ghost) {
+    solid(screen, '1'); solid(ghost, '0');
+    play(screen, [{ transform: 'translateX(100%)' }, { transform: 'none' }]);
+    play(ghost, [from, { transform: 'translateX(-100%)', opacity: 0.4 }], { fill: 'forwards' });
+  } else if (kind === 'over' && ghost) {
+    solid(screen, '1'); ghost.style.zIndex = '0';
+    play(screen, [{ transform: 'translateX(16px)', opacity: 0 }, still]);
+  } else if (kind === 'back' && ghost) {
+    solid(ghost, '2');
+    play(ghost, [from, { transform: 'translateX(16px)', opacity: 0 }], { fill: 'forwards' });
+  } else if (kind === 'tabs' && ghost) {
+    // the sections stay put; only what is under them changes
+    screen.style.zIndex = '1'; ghost.style.zIndex = '0';
+    const dock = ghost.querySelector('.dock');
+    if (dock) dock.style.visibility = 'hidden';
+    for (const c of underDock(screen)) play(c, [{ opacity: 0 }, { opacity: 1 }], { easing: 'ease-out' });
+    for (const c of ghost.children) play(c, [{ opacity: 1 }, { opacity: 0 }], { easing: 'ease-out', fill: 'forwards' });
+  } else {
+    if (ghost) { screen.style.zIndex = '1'; ghost.style.zIndex = '0'; screen.style.backgroundColor = 'var(--ground)'; }
+    play(screen, [{ opacity: 0 }, { opacity: 1 }], { easing: 'ease-out' });
+  }
+  const last = running[running.length - 1];
+  whenDone(last, () => { if (ghost) ghost.remove(); screen.style.zIndex = ''; screen.style.backgroundColor = ''; });
+  return Math.max(0, ms - elapsed);
+}
+// The marker of the section slides along the rail from the one left behind.
+function slideMarker(from) {
+  const on = root.querySelector('.dk.on');
+  if (!from || !on || reduce()) return;
+  const to = on.getBoundingClientRect(), dx = from.left - to.left, dy = from.top - to.top;
+  if (dx || dy) anim(on, [{ transform: 'translate(' + dx + 'px,' + dy + 'px)' }, { transform: 'none' }], { duration: 200, easing: EASE_OUT, pseudoElement: '::before' });
 }
 function pulseBadge() {
   const bd = root.querySelector('.badge');
-  if (!root.querySelector('.tabs')) return;
+  if (!root.querySelector('.dock')) return;
   const n = bd ? (parseInt(bd.textContent, 10) || 0) : 0;
   if (bd && lastBadgeN !== null && n !== lastBadgeN && !reduce()) {
     anim(bd, lastBadgeN === 0
       ? [{ transform: 'scale(0.5)', opacity: 0 }, { transform: 'none', opacity: 1 }]
-      : [{ transform: 'scale(1)' }, { transform: 'scale(1.3)', offset: 0.4 }, { transform: 'scale(1)' }], { duration: lastBadgeN === 0 ? 200 : 260, easing: EASE_OUT });
+      : [{ transform: 'scale(1)' }, { transform: 'scale(1.3)', offset: 0.4 }, { transform: 'scale(1)' }], { duration: lastBadgeN === 0 ? 200 : 240, easing: EASE_OUT });
   }
   lastBadgeN = n;
 }
@@ -309,87 +479,192 @@ function pairState(p) {
 }
 const listGroups = () => live().map((p) => {
   const st = pairState(p);
-  return { pairId: p.pairId, name: p.name, state: st.state, dot: st.dot, batch: batchable(p.pairId).length, act: allPair === p.pairId ? allAct : '', note: listNotes.get(p.pairId) || '' };
+  return { pairId: p.pairId, name: p.name, state: st.state, dot: st.dot, note: listNotes.get(p.pairId) || '', all: p.all || null };
 });
+// What Settings, a computer's sheet and the paired screen say of one computer.
+const computerView = (p) => ({ pairId: p.pairId, name: p.name, ...pairState(p), pairedOn: p.pairedAt ? dateText(p.pairedAt, false) : '', unlock: unlockState(p), unlockNote: p.unlockNote || '', unlockBusy: !!p.unlockBusy });
 function notifyState() {
   if (installPlatform() === 'ios' && !standalone()) return 'home';
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported';
   if (Notification.permission === 'denied') return 'blocked';
   return push && push.endpoint && Notification.permission === 'granted' ? 'on' : 'off';
 }
+// Which screen is drawn. On a tablet, requests waiting are shown beside their list, as the request view; with none, the list is alone.
+function settleView() {
+  if (view === 'review' && !reviewed().length) { reviewing = null; view = 'list'; }
+  if (isTablet()) {
+    if (view === 'list' && queue.length && live().length && !stalled()) view = 'focus';
+    else if (view === 'focus' && stalled()) view = 'list';
+  }
+  if (view === 'focus' && !focused()) {
+    if (isTablet() && queue.length && !stalled()) { focusKey = queue[0].key; focusNote = ''; retryLabel = false; }
+    else view = 'list';
+  }
+  if (view === 'paired' && !pairOf(pairedId)) view = 'list';
+}
+// A request screen that appears or changes without the person's own tap on it holds the answers for a moment.
+function guardShape() {
+  const shape = view === 'focus' ? 'r:' + focusKey : view === 'review' ? 'review:' + reviewing.seq : view;
+  // Their own tap for this screen ends the wait left by the one before; otherwise a screen they did not ask for starts it.
+  if (byTap) guardUntil = 0;
+  else if (shape !== drawnShape && (/^r(eview)?:/.test(shape) || /^(r:|review:|result$)/.test(drawnShape || ''))) holdAnswers();
+  drawnShape = shape;
+  byTap = false;
+}
+// Reject all has no proof: when a request leaves the ones listed under it, the rows move and it covers another set, so the buttons wait a moment.
+function guardBulk(listed) {
+  const bulk = listed ? reviewed().map((r) => r.key).join() : '';
+  if (listed && shownView === 'review' && bulk !== drawnBulk) bulkUntil = performance.now() + GUARD_MS;
+  drawnBulk = bulk;
+}
+// The same control in a screen drawn again, as a selector: its test id and what tells it from its neighbours. '' for anything else.
+const markOf = (el) => (el && el.dataset && el.dataset.testid ? ['testid', 'id', 'pair', 'tab', 'f'].map((k) => (el.dataset[k] === undefined ? '' : '[data-' + k + '="' + CSS.escape(el.dataset[k]) + '"]')).join('') : '');
+// Said to a screen reader when the screen changes by itself.
+const say = (...parts) => { sayEl.textContent = shown(parts.filter(Boolean).join('. ')); };
 function render() {
-  stopScan();
   if (focusObs) { focusObs.disconnect(); focusObs = null; }
+  settleView();
+  if (view !== 'pair') stopScan();
+  if (view !== 'result') { clearTimeout(resultTimer); resultTimer = null; }
+  guardShape();
+  const entering = shownView !== view;
+  // Beside the list the request and the list are one screen; "View all" takes the place of the request only.
+  const cur = isTablet() && view === 'focus' ? 'list' : isTablet() && view === 'review' ? 'split-review' : view;
+  const beside = (k) => k === 'list' || k === 'split-review';
+  const rowsNow = () => listRows(!(beside(cur) && beside(shownKind)));
+  if (view === 'pair' && entering) { codeText = ''; codeNote = ''; sentCode = ''; camFailed = false; pairSeq++; }
   let html;
   const now = Date.now();
-  if (view === 'review' && reviewed().length < 2) { reviewing = null; view = 'list'; }
   switch (view) {
     case 'welcome': html = ui.welcome({ note: signNote, busy: signingIn }); break;
-    case 'pair': html = ui.pairChoice(); break;
-    case 'scan': html = ui.scan(); break;
-    case 'code': html = ui.codeScreen(codeNote); break;
+    case 'pair': html = ui.pair(); break;
     case 'confirm': html = ui.confirm({ note: confirmNote, busy: pairing }); break;
-    case 'paired': html = ui.paired(lastPaired); break;
+    case 'paired': {
+      const p = pairOf(pairedId);
+      html = ui.paired(p.name, { ...computerView(p), notify: notifyState(), notifyNote, canInstall: !!deferredPrompt });
+      break;
+    }
     case 'list': {
       const first = live()[0], name = first ? first.name : 'Vault';
       html = offline() ? ui.stateScreen('offline', { name: live().length > 1 ? t('nComputers', live().length) : name, tabN: queue.length })
-        : unreachable() ? ui.stateScreen('unreachable', { name, lastSeen: Math.max(...live().map((p) => p.lastSeen)), tabN: queue.length, unlocks: live().some((p) => p.unlock === 'on') })
-          : ui.list(queue, listGroups(), now, queue.length, busy);
+        : unreachable() ? ui.stateScreen('unreachable', { name, lastSeen: Math.max(...live().map((p) => p.lastSeen)), tabN: queue.length })
+          : ui.list(rowsNow(), listGroups(), now, queue.length);
       break;
     }
     case 'review': {
-      const p = pairOf(reviewing.pairId);
-      html = ui.review(reviewed(), { name: p ? p.name : 'Vault', note: reviewNote, busy, sending: busy && allAct === 'approve' });
+      const ids = reviewedPairs(), p = ids.length === 1 && pairOf(ids[0]);
+      const computers = ids.length > 1 ? ids.map((id) => ({ pairId: id, name: pairOf(id).name, items: reviewed().filter((r) => r.pairId === id), standing: !!standingOf(pairOf(id)), gate: !groupRead(id) })) : [];
+      html = ui.review(reviewed(), { name: p && live().length > 1 ? p.name : '', computers, off: reviewing.off, note: reviewNote, busy, sending: busy ? allAct : '', sendingPair: allPair, gate, standing: !!standingOf(p) });
+      if (isTablet()) html = ui.tablet(ui.list(rowsNow(), listGroups(), now, queue.length, focusKey), html);
       break;
     }
     case 'focus': {
       const r = focused();
-      if (!r) { view = 'list'; return render(); }
-      html = ui.focus(r, { n: queue.length, idx: queue.indexOf(r), note: focusNote, busy, retry: retryLabel, act: sendAct });
+      html = ui.focus(r, { n: queue.length, idx: queue.indexOf(r), note: focusNote, busy, retry: retryLabel, act: sendAct, many: live().length > 1, all: batchableAll().length >= 2, standing: !!standingOf(pairOf(r.pairId)), allow: allowOf(r) });
+      if (isTablet()) html = ui.tablet(ui.list(rowsNow(), listGroups(), now, queue.length, focusKey), html);
       break;
     }
-    case 'result': html = ui.result(resultState.kind, resultState.r, resultState); break;
+    case 'result': html = ui.result(resultState.kind, resultState.r, { ...resultState, next: !!nextUp() }); break;
     case 'history': html = ui.history(entries, histFilter, now, queue.length); break;
     case 'settings':
       html = ui.settings({
-        email: session ? session.email : '', computers: pairs.map((p) => ({ pairId: p.pairId, name: p.name, ...pairState(p), pairedOn: p.pairedAt ? dateText(p.pairedAt, false) : '', unlock: unlockState(p), unlockNote: p.unlockNote || '', unlockBusy: !!p.unlockBusy })),
-        notify: notifyState(), notifyNote, standalone: standalone(), version: 'Vault ' + versionLabel(), tabN: queue.length,
+        email: session ? session.email : '', computers: pairs.map(computerView),
+        notify: notifyState(), notifyNote, install: !standalone() && (!!deferredPrompt || installPlatform() === 'ios'), version: 'Vault ' + versionLabel(), tabN: queue.length,
       });
       break;
-    case 'removed': html = ui.stateScreen('removed', { name: pairs.length === 1 ? pairs[0].name : t('nComputers', pairs.length) }); break;
+    case 'removed': html = ui.stateScreen('removed', { name: pairs.length === 1 ? pairs[0].name : t('nComputers', pairs.length), tabN: queue.length }); break;
     default: html = ui.unsupported();
   }
-  const kind = transitionKind(shownView, view);
+  guardBulk(view === 'review');
+  const still = quiet;
+  quiet = false;
+  const kind = still ? null : transitionKind(shownKind, cur);
   const old = root.firstElementChild;
-  const ghost = old && (kind === 'push' || kind === 'pop' || kind === 'tabs') && !reduce() ? ghostOf(old) : null;
-  const rows = view === 'list' && shownView === 'list' ? snapRows() : null;
-  const empty = shownView === view && view === 'list' && !rows;
+  const split = kind === 'over' || kind === 'back';
+  // the same screen drawn again in the middle of its transition carries it on
+  const carried = !kind && !still && motion && motion.cur === cur && performance.now() - motion.at < motion.ms ? motion : null;
+  const leaving = kind ? leavingOf(split ? old?.querySelector('.pane.r > .screen') : old) : null;
+  const marker = kind === 'tabs' && (isTablet() || isLow()) ? root.querySelector('.dk.on')?.getBoundingClientRect() : null;
+  const rows = !still && cur === 'list' && shownKind === 'list' ? snapRows() : null;
+  const empty = shownKind === cur && view === 'list' && !rows;
   // A redraw of the same request or review (another request came or went) keeps where the person had scrolled to; a redraw that reflows content
   // not yet read goes back to its top (measureRead).
   const here = view === 'focus' ? focusKey : view === 'review' ? 'review:' + reviewing.seq : null;
-  const oldFx = here && shownView === view && shownFocus === here ? root.querySelector('.fx') : null;
+  const oldFx = here && !entering && shownFocus === here ? root.querySelector('.fx') : null;
   const keepTop = oldFx ? oldFx.scrollTop : 0;
-  const oldList = view === shownView && (view === 'settings' || view === 'list') ? root.querySelector('.scroll') : null;
+  const listed = (k) => k === 'list' || k === 'split-review';
+  const oldList = (cur === shownKind && cur === 'settings') || (listed(cur) && listed(shownKind)) ? root.querySelector('.scroll') : null;
   const listTop = oldList ? oldList.scrollTop : 0;
+  // The control that had the keyboard keeps it, also when it cannot take it until a later redraw (it was disabled meanwhile).
+  const held = shownKind !== cur ? '' : root.contains(document.activeElement) ? markOf(document.activeElement) : document.activeElement === document.body ? lostFocus : '';
   shownView = view;
+  shownKind = cur;
   shownFocus = here;
   root.innerHTML = html;
+  if (!entering && (view === 'paired' || view === 'result' || view === 'welcome')) root.firstElementChild.classList.add('still');
   if (keepTop) { const fx = root.querySelector('.fx'); if (fx) fx.scrollTop = keepTop; }
   if (listTop) { const sc = root.querySelector('.scroll'); if (sc) sc.scrollTop = listTop; }
-  playScreen(kind, root.firstElementChild, ghost);
+  lostFocus = '';
+  if (held) { const el = root.querySelector(held); if (el) el.focus({ preventScroll: true }); if (!el || document.activeElement !== el) lostFocus = held; }
+  const screenEl = (part) => (part === 'over' || part === 'back' ? root.querySelector('.pane.r > .screen') : root.firstElementChild);
+  if (kind) {
+    const lasts = playScreen(kind, screenEl(kind), leaving);
+    motion = { kind, old: leaving, cur, at: performance.now(), ms: lasts };
+    // the wait before a screen nobody asked for takes an answer starts when the motion ends
+    if (guarded()) guardUntil += lasts;
+  } else if (carried) playScreen(carried.kind, screenEl(carried.kind), carried.old, performance.now() - carried.at);
+  else motion = null;
+  slideMarker(marker);
   playRows(rows);
-  if (empty && !reduce()) anim(root.querySelector('.emptyin'), [{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+  if (empty && !still && !reduce()) anim(root.querySelector('.emptyin'), [{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
   pulseBadge();
-  if (view === 'code') { const f = root.querySelector('.field'); if (f) f.focus(); updateCodeButton(); }
+  if (view === 'pair') restorePair(entering);
   if (view === 'history') { markChips(); requestAnimationFrame(markChips); }
+  markFades(); requestAnimationFrame(markFades);
+  if (view === 'result' && entering) say(ui.resultTitle(resultState.kind, resultState.r, resultState.how), resultState.reason || resultState.r.comp);
   if (view === 'focus' || view === 'review') setupRead();
-  if (view === 'scan') startScan();
+  if (view === 'result') runResult();
 }
+
+// ---------- results ----------
+// A result that closes by itself waits RESULT_MS of the page being seen; the fill of its button says how much of that has passed.
+function runResult() {
+  if (view !== 'result' || !resultState || !ui.closesAlone(resultState.kind)) return;
+  if (!resultTimer && !document.hidden) { resultState.from = performance.now(); resultTimer = setTimeout(closeResult, resultState.left); }
+  const button = $('result-done');
+  if (!button) return;
+  const spent = RESULT_MS - resultState.left + (resultTimer ? performance.now() - resultState.from : 0);
+  const fill = button.querySelector('i');
+  if (fill) fill.style.animationDelay = '-' + Math.round(spent) + 'ms';
+  button.classList.toggle('hold', document.hidden);
+}
+function holdResult() {
+  if (!resultTimer) return;
+  clearTimeout(resultTimer); resultTimer = null;
+  resultState.left = Math.max(0, resultState.left - (performance.now() - resultState.from));
+}
+// Then the next request that waits, or the list.
+function closeResult() {
+  clearTimeout(resultTimer); resultTimer = null;
+  resultState = null; focusKey = null; tab = 'requests';
+  const next = nextUp();
+  if (next) focusKey = next.key;
+  if (next && !isTablet() && session && !link && live().length && !stalled()) { focusNote = ''; retryLabel = false; view = 'focus'; render(); sayRequest(); schedulePoll(0); }
+  else route();
+}
+// What arrives while a result is up changes what its button says.
+function refreshNext() {
+  const label = view === 'result' && resultState && ui.closesAlone(resultState.kind) && $('result-done')?.querySelector('span');
+  if (label) label.textContent = t(nextUp() ? 'nextRequest' : 'done');
+}
+
 // ---------- reading the request ----------
 // The area under the header scrolls as one: the card with every command (or, in a review, every card), then any notice. Approve waits until the end
 // of that content was read (scrolled into view within 2 px); content that fits is not held. Reject is never held.
 let measured = { id: null, box: '' }; // what was read and its size at the last check
 const readKey = () => (view === 'review' ? reviewing && 'review:' + reviewing.seq : focused() && focusKey);
+// Over several computers each group has its own button, which waits until that group was seen to its end.
+const groupRead = (pairId) => !!reviewing && (readIds.has('review:' + reviewing.seq + ':' + pairId) || !gate);
 function measureRead() {
   const id = readKey();
   const fx = root.querySelector('.fx'), card = root.querySelector('.fx > .ib, .fx > .rvlist');
@@ -403,6 +678,9 @@ function measureRead() {
   const needs = bottom > fx.clientHeight + 2;
   if (needs && fx.scrollTop + fx.clientHeight >= bottom - 2) readIds.add(id);
   gate = needs && !readIds.has(id);
+  if (view !== 'review') return;
+  const edge = fx.getBoundingClientRect().bottom + 2;
+  for (const group of fx.querySelectorAll('[data-group]')) if (group.getBoundingClientRect().bottom <= edge) readIds.add(id + ':' + group.dataset.group);
 }
 // A button's inside is redrawn only when it changes (this runs on every scroll; a redraw would restart the spinner).
 const drawn = new WeakMap();
@@ -410,15 +688,19 @@ function setInner(el, html) { if (drawn.get(el) !== html) { el.innerHTML = html;
 function syncApprove() {
   const hint = $('scroll-hint');
   if (view === 'review') {
-    const b = $('review-approve');
-    if (!b) return;
-    b.disabled = busy || gate;
+    for (const b of root.querySelectorAll('[data-act="review-approve"]')) {
+      const pairId = b.dataset.pair, mine = tickedNow().filter((r) => !pairId || r.pairId === pairId), p = pairOf(pairId || (mine[0] && mine[0].pairId));
+      const waits = pairId ? !groupRead(pairId) : gate, sending = busy && allAct === 'approve' && (!pairId || allPair === pairId);
+      setInner(b, ui.reviewInner(mine.length, sending, waits, { standing: !!standingOf(p), name: pairId && p ? p.name : '' }));
+      b.disabled = busy || waits || !mine.length;
+    }
+    if (!$('review-reject')) return;
   } else {
     const r = focused();
     const ap = $('approve'), dn = $('deny');
     if (!r || !ap) return;
     const sending = busy && focusNote === 'Sending' ? sendAct : '';
-    setInner(ap, ui.approveInner(r, { sending: sending === 'approve', retry: retryLabel }));
+    setInner(ap, ui.approveInner(r, { sending: sending === 'approve', retry: retryLabel, standing: !!standingOf(pairOf(r.pairId)), allow: allowOf(r) }));
     ap.disabled = busy || gate;
     if (dn) { setInner(dn, ui.denyInner(r, { sending: sending === 'deny' })); dn.disabled = busy; }
   }
@@ -438,78 +720,92 @@ function setupRead() {
 }
 
 function renderSheet() {
+  if (sheet && sheet.kind === 'device' && !pairOf(sheet.pairId)) sheet = null;
+  // The choices belong to one request: they close with it.
+  if (sheet && sheet.kind === 'allow' && !(view === 'focus' && focused() && focused().key === sheet.pairId)) sheet = null;
+  const inside = layer.contains(document.activeElement) ? markOf(document.activeElement) : '';
   if (!sheet) {
     const gone = layer.firstElementChild;
     layer.innerHTML = '';
     if (gone) closeGhost(gone);
     root.inert = false;
-    if (lastFocusEl && document.contains(lastFocusEl)) { try { lastFocusEl.focus(); } catch { /* ignore */ } }
-    lastFocusEl = null;
+    const back = lastFocusEl && document.contains(lastFocusEl) ? lastFocusEl : lastFocusMark && root.querySelector(lastFocusMark);
+    if (back) { try { back.focus(); } catch { /* ignore */ } }
+    lastFocusEl = null; lastFocusMark = '';
     return;
   }
   let html = '';
-  if (sheet.kind === 'unlock') { const p = pairOf(sheet.pairId); html = ui.sheetUnlock(p ? p.name : 'Vault', { note: p ? p.unlockNote : '', busy: !!(p && p.unlockBusy) }); }
+  if (sheet.kind === 'device') html = ui.sheetDevice(computerView(pairOf(sheet.pairId)));
   else if (sheet.kind === 'unpair') html = ui.sheetUnpair((pairOf(sheet.pairId) || { name: 'Vault' }).name);
-  else if (sheet.kind === 'install') html = ui.sheetInstall({ canPrompt: !!deferredPrompt, platform: installPlatform() });
-  else if (sheet.kind === 'notify') html = ui.sheetNotify();
-  if (!lastFocusEl) lastFocusEl = document.activeElement;
+  else if (sheet.kind === 'allow') {
+    const r = focused(), p = pairOf(r.pairId), card = ui.choosable(r);
+    html = ui.sheetAllow({ title: ui.titleOf(card), value: allowOf(r), always: !(card.kind === 'ssh' && !card.fields.target), minutes: (p && p.allowMinutes) || ALLOW_DEFAULT, custom: !!sheet.custom });
+  }
+  else if (sheet.kind === 'install') html = ui.sheetInstall({ canPrompt: !!deferredPrompt, platform: installPlatform(), before: !!sheet.before });
+  if (!lastFocusEl) { lastFocusEl = document.activeElement; lastFocusMark = markOf(lastFocusEl); }
   const wasOpen = !!layer.firstElementChild && !layer.firstElementChild.dataset.leaving;
   layer.innerHTML = html;
   root.inert = true;
   if (!wasOpen) openAnim(layer.firstElementChild);
   const bd = layer.querySelector('.bd');
   if (bd && bd.scrollHeight > bd.clientHeight + 1) bd.nextElementSibling.classList.add('ov');
-  const dlg = layer.querySelector('.sheet');
+  // Drawn again while it is open, the control that had the keyboard keeps it.
+  const dlg = (wasOpen && inside && layer.querySelector(inside)) || layer.querySelector('.sheet');
   if (dlg) dlg.focus({ preventScroll: true });
 }
+const slides = () => !reduce() && !isTablet() && !isLow();
 function openAnim(wrap) {
   if (!wrap) return;
   const sh = wrap.querySelector('.sheet');
-  if (reduce()) { anim(wrap, [{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: 'ease-out' }); return; }
-  anim(wrap, [{ backgroundColor: 'transparent' }], { duration: 250, easing: 'ease-out' });
-  anim(sh, [{ transform: 'translateY(100%)' }, { transform: 'none' }], { duration: 280, easing: EASE_OUT });
+  // A sheet from the foot slides over the page whole; only what darkens the page fades, or the words of both would be read at once.
+  anim(wrap, [{ opacity: 0 }, { opacity: 1 }], { duration: reduce() ? 120 : 200, easing: 'ease-out', ...slides() ? { pseudoElement: '::before' } : {} });
+  if (!reduce()) anim(sh, [{ transform: isTablet() || isLow() ? 'scale(0.96)' : 'translateY(100%)' }, { transform: 'none' }], { duration: 240, easing: EASE_OUT });
 }
 function closeGhost(wrap) {
   const g = ghostOf(wrap);
   g.dataset.leaving = '1';
   layer.appendChild(g);
-  const sh = g.querySelector('.sheet');
   const rm = reduce();
-  if (!rm) anim(sh, [{ transform: 'none' }, { transform: 'translateY(100%)' }], { duration: 200, easing: EASE_IN, fill: 'forwards' });
-  whenDone(anim(g, rm ? [{ opacity: 1 }, { opacity: 0 }] : [{}, { backgroundColor: 'transparent' }], { duration: rm ? 120 : 200, easing: 'ease-in', fill: 'forwards' }), () => g.remove());
+  if (!rm) anim(g.querySelector('.sheet'), [{ transform: 'none' }, { transform: isTablet() || isLow() ? 'scale(0.96)' : 'translateY(100%)' }], { duration: 190, easing: EASE_IN, fill: 'forwards' });
+  whenDone(anim(g, [{ opacity: 1 }, { opacity: 0 }], { duration: rm ? 120 : 190, easing: 'ease-in', fill: 'forwards', ...slides() ? { pseudoElement: '::before' } : {} }), () => g.remove());
 }
-function openSheet(kind, pairId) { sheet = { kind, pairId }; renderSheet(); }
+function openSheet(kind, pairId, before = false) { sheet = { kind, pairId, before }; renderSheet(); }
 function closeSheet() { sheet = null; renderSheet(); }
 
-// The note above the request actions: a plain line, or a notice block for a key such as 'timeout' and 'offline'.
-function showFocusNote(text, err) {
+// The notice above the request actions.
+function showFocusNote(text) {
   const el = $('request-note');
   if (!el) return;
   el.innerHTML = ui.noteHtml(text);
   el.hidden = !text || text === 'Sending'; // the pressed button says Sending itself
-  el.classList.toggle('err', !!text && !!err && !ui.isNotice(text));
-  if (text && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+  if (!el.hidden && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
 }
-// The note of the code screen, and the state of the boxes and the Pair button with it.
-function setCodeState(key) {
-  codeNote = key;
+// The line under the code, and the boxes with it: in error, or read only while the code is checked.
+function paintCode() {
   const el = $('code-note');
-  if (el) {
-    el.innerHTML = ui.codeNoteHtml(key);
-    el.hidden = !key;
-    el.classList.toggle('soft', key === 'checking');
-    el.classList.toggle('err', key !== 'checking');
-  }
-  const f = root.querySelector('.fields');
-  if (f) f.classList.toggle('bad', key === 'invalid');
-  updateCodeButton();
+  if (!el) return;
+  el.innerHTML = ui.codeNoteHtml(codeNote);
+  el.hidden = !codeNote;
+  el.classList.toggle('err', !!codeNote && codeNote !== 'checking');
+  root.querySelector('.fields').classList.toggle('bad', codeNote === 'invalid');
+  for (const f of fieldEls()) f.readOnly = codeNote === 'checking';
 }
+function setCodeState(key) { codeNote = key; paintCode(); }
 
 // ---------- chips ----------
 // The filter chips fade at the right edge while more of them wait off screen.
 function markChips() {
   const c = root.querySelector('.chips');
   if (c) c.classList.toggle('fade', c.scrollWidth - c.clientWidth - c.scrollLeft > 1);
+}
+
+// ---------- fades ----------
+// What scrolls fades at the edge where more of it waits, under the title or above the buttons, and only there.
+function markFades() {
+  for (const s of root.querySelectorAll('.scroll')) {
+    s.classList.toggle('up', s.scrollTop > 1);
+    s.classList.toggle('down', s.scrollHeight - s.clientHeight - s.scrollTop > 1);
+  }
 }
 
 // ---------- link ----------
@@ -548,24 +844,28 @@ function route() {
 function schedulePoll(delay) {
   clearTimeout(pollTimer);
   if (!session || !live().length || document.hidden || pairing) return;
-  pollTimer = setTimeout(pollAll, delay === undefined ? (fast ? FAST_POLL_MS : POLL_MS) : delay);
+  pollTimer = setTimeout(pollAll, delay === undefined ? (fast || lively() ? FAST_POLL_MS : POLL_MS) : delay);
 }
+// A request on screen may be answered on the computer at any moment, and one just answered is followed by its news; an idle page asks slowly.
+const lively = () => performance.now() < livelyUntil || (queue.length > 0 && ['list', 'focus', 'review'].includes(view));
 function pollAll() {
   for (const p of live()) pollPair(p);
   schedulePoll();
 }
-const redrawList = () => { if (view === 'list' || view === 'settings') render(); };
+const redrawList = () => { if (view === 'list' || view === 'settings' || (view === 'focus' && isTablet() && !busy)) render(); };
 async function pollPair(p) {
   if (p.polling || p.removed) return;
   p.polling = true;
   try {
     const msgs = await recvMsgs(p);
     if (!pairs.includes(p)) return;
-    const wasOff = p.offline, first = !p.heard && msgs.length > 0;
+    const wasOff = p.offline, first = !p.heard && msgs.length > 0, wasEmpty = !queue.length;
     p.offline = false;
     if (msgs.length) { p.lastSeen = Date.now(); p.unreachable = false; p.heard = true; }
     for (const m of msgs) await handleMessage(p, m);
     if (!pairs.includes(p)) return;
+    // One request that arrives while the empty list is on screen opens by itself, once all that came with it is in.
+    if (wasEmpty && queue.length === 1) autoOpen();
     // A computer that is answering is told where to send notifications, once each time the app runs.
     if (p.heard && !p.told && push && !p.removed) { p.told = true; tellPush(p, push).then((ok) => { p.told = ok; }); }
     if (wasOff || first) redrawList();
@@ -586,18 +886,21 @@ function markRemoved(p) {
   if (p.removed) return;
   p.removed = true;
   renewAddress();
-  const open = focused(), mine = (open && open.pairId === p.pairId) || (reviewing && reviewing.pairId === p.pairId);
+  const open = focused(), listed = reviewedPairs().includes(p.pairId), mine = (open && open.pairId === p.pairId) || listed;
   dropRequests(p);
-  if (reviewing && reviewing.pairId === p.pairId) reviewing = null;
+  if (listed) reviewing = null;
   if (mine && (view === 'focus' || view === 'review')) { busy = false; view = 'list'; }
   if (!live().length && (view === 'list' || view === 'focus' || view === 'review')) { clearTimeout(pollTimer); view = 'removed'; sheet = null; renderSheet(); render(); }
-  else if (view === 'list' || view === 'settings') render();
+  else if (view === 'list' || view === 'settings' || (view === 'focus' && isTablet())) { render(); if (sheet) renderSheet(); }
 }
 
 async function handleMessage(p, m) {
   if (!m || typeof m !== 'object') return;
-  if (m.type === 'ping') { p.hb = true; if (typeof m.unlock === 'string') setUnlock(p, m.unlock); if (p.unreachable) { p.unreachable = false; redrawList(); } }
+  // A ping says each time whether a confirmation stands; an accepted answer says it at once.
+  if (m.type === 'ping' || (m.type === 'result' && m.status === 'accepted')) setStanding(p, m);
+  if (m.type === 'ping') { setAll(p, m); p.hb = true; if (typeof m.unlock === 'string') setUnlock(p, m.unlock); if (p.unreachable) { p.unreachable = false; redrawList(); } }
   else if (m.type === 'request') await addRequest(p, m.req);
+  else if (m.type === 'auto') autoApproved(p, m);
   else if (m.type === 'removed') markRemoved(p);
   else if (m.type === 'result' && typeof m.id === 'string') {
     const key = keyOf(p.pairId, m.id), w = waiters.get(key);
@@ -615,7 +918,7 @@ const ownAnswer = (m) => m.status === 'accepted' || m.status === 'denied';
 const ownKind = (r, m) => (m.status === 'accepted' ? (r.kind === 'unlock' ? 'unlocked' : ui.answers(r)[0] === 'Allow' ? 'allowed' : 'approved') : (ui.answers(r)[1] === 'Reject' ? 'rejected' : 'denied'));
 /** The end of this phone's own answer to `r`, from the Vault's result message. */
 function settle(r, m) {
-  if (ownAnswer(m)) finish(r, ownKind(r, m));
+  if (ownAnswer(m)) finish(r, ownKind(r, m), { reason: m.reason === 'not_saved' ? ui.reasonText(m.reason) : '' });
   else if (m.reason === 'replay') finish(r, 'answered', { how: endedHow(m) });
   else if (m.reason === 'expired') finish(r, 'expired');
   else finish(r, 'vault', { reason: ui.reasonText(m.reason) });
@@ -677,15 +980,33 @@ async function addRequest(p, raw) {
   sortQueue();
   if (view === 'list' || view === 'history' || view === 'settings') render();
   else if (view === 'focus' || view === 'review') { render(); if (sheet) renderSheet(); }
+  else refreshNext();
 }
+// A single request opens by itself; never over a sheet, another screen or an answer on its way, and not one gone back from. A tablet shows it
+// beside the list anyway.
+function autoOpen() {
+  if (isTablet() || view !== 'list' || sheet || busy || !session || queue.length !== 1 || stalled() || stayed.has(queue[0].key)) return;
+  focusKey = queue[0].key; focusNote = ''; retryLabel = false; view = 'focus';
+  render();
+  sayRequest();
+}
+function sayRequest() { const r = focused(), card = r && (ui.behindLock(r) || r); if (card) say(ui.titleOf(card), ui.who(card)); }
 function removeRequest(r) {
+  if (focusKey === r.key && view === 'focus') fast = false;
+  if (sheet?.kind === 'allow' && sheet.pairId === r.key) closeSheet();
+  if (pick?.key === r.key) pick = null;
   queue = queue.filter((q) => q !== r);
+  waiters.get(r.key)?.(null);
   waiters.delete(r.key); deferred.delete(r.key); readIds.delete(r.key);
   dropPending([r]);
 }
 
 function tick() {
   const now = Date.now();
+  // "Everything" whose time ran out leaves the list without waiting for the computer's next word.
+  for (const p of live()) if (p.all && performance.now() >= p.all.ends) { p.all = null; redrawList(); }
+  // A confirmation that ran out brings the fingerprint back to the button.
+  if ((view === 'focus' || view === 'review') && live().some((p) => p.standing && !standingOf(p))) { for (const p of live()) if (!standingOf(p)) p.standing = null; syncApprove(); }
   for (const r of queue.filter((q) => q.expiresAt <= now)) {
     removeRequest(r);
     addHistory(r, 'expired');
@@ -695,13 +1016,16 @@ function tick() {
   document.querySelectorAll('[data-exp]').forEach((el) => {
     const s = Math.max(0, Math.ceil((+el.dataset.exp - now) / 1000));
     el.textContent = ui.mmss(s);
-    el.classList.toggle('urg', s < 30);
+    el.classList.toggle('urg', s < ui.URGENT_S);
+    el.closest('.rq')?.classList.toggle('urg', s < ui.URGENT_S);
   });
   document.querySelectorAll('[data-left]').forEach((el) => {
     const s = Math.max(0, Math.ceil((+el.dataset.left - now) / 1000));
-    const sp = el.querySelector('span');
-    if (sp) sp.textContent = t('left', ui.mmss(s));
-    el.classList.toggle('urg', s < 60);
+    const hero = el.closest('.hero'), arc = hero.querySelector('.r1');
+    el.innerHTML = ui.leftHtml(s);
+    el.classList.toggle('hrs', s >= 3600);
+    hero.classList.toggle('urg', s < ui.URGENT_S);
+    arc.setAttribute('stroke-dashoffset', ui.ringOffset(s, +arc.dataset.total));
   });
   let changed = false;
   for (const p of live()) if (p.hb && !p.offline && !p.unreachable && now - p.lastSeen > UNREACHABLE_MS) { p.unreachable = true; changed = true; }
@@ -715,8 +1039,10 @@ function finish(r, kind, { reason = '', history: log = true, how = '' } = {}) {
     if (h) addHistory(r, h);
   }
   busy = false; retryLabel = false; focusNote = '';
+  livelyUntil = performance.now() + LIVELY_MS;
   lastResult = { text: ui.resultTitle(kind, r, how), reason, id: r.id };
-  resultState = { kind, r, reason, at: Date.now(), how };
+  clearTimeout(resultTimer); resultTimer = null;
+  resultState = { kind, r, reason, how, left: RESULT_MS, from: 0 };
   sheet = null; renderSheet();
   view = 'result';
   render();
@@ -746,31 +1072,40 @@ const signed = (cred) => ({ credentialId: b64u(cred.rawId), authenticatorData: b
 
 async function approve() {
   const r = focused(), p = r && pairOf(r.pairId);
-  if (busy || !r || !p || gate) return;
+  if (busy || !r || !p || gate || view !== 'focus' || guarded()) return;
   if (r.expiresAt <= Date.now()) { tick(); return; }
   busy = true; focusNote = ''; sendAct = 'approve';
   syncApprove(); showFocusNote('');
   const unlocking = r.kind === 'unlock';
+  // A choice beyond "once" is signed with the request, so it takes the fingerprint even while a confirmation stands.
+  const allow = ui.choosable(r) ? allowOf(r) : 'once', chosen = allow === 'once' ? {} : { allow }, signedText = allow === 'once' ? r.raw : `${r.raw}\nallow:${allow}`;
+  // While this computer's confirmation stands, the answer is the digest of the exact text shown, with no fingerprint. Unlocking always asks for it.
+  const held = unlocking || allow !== 'once' ? null : standingOf(p);
   let cred, answer;
   try {
-    if (!unlocking) { cred = await assertion(p, r.raw); answer = { type: 'approval', id: r.id, ...signed(cred) }; }
+    if (held) answer = { type: 'approval', id: r.id, standing: true, grant: held.grant, digest: await digestOf(r.raw) };
+    else if (!unlocking) { cred = await assertion(p, signedText); answer = { type: 'approval', id: r.id, ...chosen, ...signed(cred) }; }
     else {
-      const got = await shared(p, await unlockChallenge(r.raw));
+      const got = await shared(p, await unlockChallenge(signedText));
       if (!got.share) { setNoPrf(p); return requestFailed(r, t('uNoPrf'), false); }
-      try { answer = { type: 'unlock', id: r.id, ...signed(got.cred), ...await sealBox(r.fields.epk, r.raw, got.share) }; } finally { got.share.fill(0); }
+      // `shown` only when the card drew the request behind the lock whole, and it was read to its end: without it Vault opens and grants nothing.
+      try { answer = { type: 'unlock', id: r.id, ...chosen, ...signed(got.cred), ...await sealBox(r.fields.epk, r.raw, got.share), ...ui.behindLock(r) ? { shown: true } : {} }; } finally { got.share.fill(0); }
     }
   } catch (e) { return requestFailed(r, e && e.name === 'NotAllowedError' ? 'Cancelled' : 'Failed'); }
-  if (!focused() || focused() !== r) { busy = false; released(r); return; }
+  if (focused() !== r) { released(r); return; }
   const wait = new Promise((resolve) => waiters.set(r.key, resolve));
   try { await (unlocking ? sendUnlockMsg : sendMsg)(p, answer); }
   catch { waiters.delete(r.key); return requestFailed(r, 'offline'); }
+  if (!queue.includes(r)) return;
   focusNote = 'Sending'; showFocusNote('Sending'); syncApprove();
   fast = true; schedulePoll(0);
-  const res = await Promise.race([wait, new Promise((resolve) => setTimeout(() => resolve(null), APPROVAL_TIMEOUT_MS))]);
+  const res = await answerWithin(wait, APPROVAL_TIMEOUT_MS);
+  if (!queue.includes(r)) return;
   fast = false;
-  if (!queue.includes(r)) { busy = false; return; } // expired meanwhile
   waiters.delete(r.key);
   if (!res) return requestFailed(r, timeoutNote(p, r));
+  // It no longer stands there: the fingerprint is asked for the same request, with nothing to tap again.
+  if (held && res.reason === 'proof') { p.standing = null; busy = false; focusNote = ''; return approve(); }
   settle(r, withNews(r, res));
 }
 // ---------- unlocking ----------
@@ -779,8 +1114,8 @@ const unlockState = (p) => (p.removed ? '' : !p.unlockKey ? 'repair' : p.noPrf ?
 const timeoutNote = (p, r) => (r.kind === 'unlock' ? 'unlockTimeout' : p.unlock === 'on' ? 'lockedTimeout' : 'timeout');
 const savePair = (p) => kvChange('pairs', (held) => listOf(held).map((q) => (q.pairId === p.pairId ? pairRecord(p) : q))).catch(() => {});
 function redrawUnlock(p) {
-  if (view === 'settings') render();
-  if (sheet && sheet.kind === 'unlock' && sheet.pairId === p.pairId) renderSheet();
+  if (view === 'settings' || view === 'paired') render();
+  if (sheet && sheet.kind === 'device' && sheet.pairId === p.pairId) renderSheet();
 }
 function setUnlock(p, state) {
   const next = state === 'on' || state === 'ready' ? state : undefined;
@@ -808,45 +1143,52 @@ async function unlockOn(p) {
     }
   } catch (e) { note = e && e.name === 'NotAllowedError' ? 'uCancelled' : e instanceof RelayError && e.status === 0 ? 'uOffline' : 'uFailed'; }
   p.unlockBusy = false; p.unlockNote = note;
-  if (!note && sheet && sheet.kind === 'unlock') { closeSheet(); offerNotify(); return; }
   redrawUnlock(p);
 }
 async function unlockOff(p) {
+  if (p.unlockBusy) return;
   p.unlockNote = '';
   try { await sendMsg(p, { type: 'unlock-off' }); setUnlock(p, 'off'); }
   catch (e) { p.unlockNote = e instanceof RelayError && e.status === 0 ? 'uOffline' : 'uFailed'; }
   redrawUnlock(p);
 }
-/** Offered once, right after a pairing; the notifications question follows it. */
-function offerUnlock() {
-  const p = offerFor && pairOf(offerFor);
-  offerFor = '';
-  if (p && !p.removed && unlockState(p) === 'off') openSheet('unlock', p.pairId);
-  else offerNotify();
-}
-
-// ---------- approve all ----------
-// One passkey assertion per computer over its whole list: its challenge is the text of every request in the order sent. The requests it covers are the
-// ones that can be answered together (not a run, whose commands are read to the end on its own card, and not a passkey, which is the site's own
-// choice). They are shown whole first, and only those are approved: one that arrives while they are read stays out.
+// ---------- view all ----------
+const batchableAll = () => live().flatMap((p) => batchable(p.pairId).slice(0, BATCH_MAX));
+// One passkey assertion per computer over the ticked ones: its challenge is the text of every request in the order sent. The requests listed are the ones
+// that can be answered together (not a passkey, which is the site's own choice, nor a run that cannot start). They are shown whole, the list is read to
+// its end before Approve, and only what was listed is answered: one that arrives meanwhile stays out.
 const batchable = (pairId) => queue.filter((r) => r.pairId === pairId && ui.inBatch(r) && r.expiresAt > Date.now());
-function openReview(pairId) {
-  const group = batchable(pairId).slice(0, BATCH_MAX);
+const tickedNow = () => reviewed().filter((r) => !reviewing.off.has(r.key));
+function openReview() {
+  const group = batchableAll();
   if (busy || group.length < 2) return;
-  reviewing = { pairId, keys: group.map((r) => r.key), seq: ++reviewSeq };
-  reviewNote = ''; listNotes.delete(pairId);
+  byTap = true;
+  reviewing = { keys: group.map((r) => r.key), seq: ++reviewSeq, off: new Set() };
+  reviewNote = ''; for (const r of group) listNotes.delete(r.pairId);
   view = 'review';
   render();
+}
+// A tick changes its own row in place: the list stays where it was read to.
+function tick_(row) {
+  const key = row.dataset.key;
+  if (busy || !reviewing) return;
+  if (!reviewing.off.delete(key)) reviewing.off.add(key);
+  const on = !reviewing.off.has(key);
+  row.classList.toggle('off', !on);
+  row.setAttribute('aria-checked', String(on));
+  row.querySelector('.ck').outerHTML = ui.tickInner(on);
+  if (on && !reduce()) anim(row.querySelector('.ck svg'), [{ opacity: 0, transform: 'scale(0.6)' }, { opacity: 1, transform: 'none' }], { duration: 150, easing: EASE_OUT });
+  syncApprove();
 }
 function batchEnded(note) {
   busy = false; allAct = ''; fast = false;
   if (view === 'review') { reviewNote = note; render(); return; }
   listNotes.set(allPair, note);
-  if (view === 'list') render();
+  if (view === 'list' || view === 'focus') render();
 }
 // Each request ends as its own answer says: answered by this phone, answered elsewhere, expired, or not answered (it stays, and the note counts it).
 function settleBatch(group, results) {
-  let failed = 0;
+  const failed = new Map(group.map((r) => [r.pairId, 0]));
   group.forEach((r, i) => {
     waiters.delete(r.key);
     if (!queue.includes(r)) return;
@@ -854,38 +1196,50 @@ function settleBatch(group, results) {
     if (m && ownAnswer(m)) { removeRequest(r); addHistory(r, ownKind(r, m)); }
     else if (m && m.reason === 'replay') removeRequest(r);
     else if (m && m.reason === 'expired') { removeRequest(r); addHistory(r, 'expired'); }
-    else failed += 1;
+    else failed.set(r.pairId, failed.get(r.pairId) + 1);
   });
   busy = false; allAct = ''; fast = false;
-  if (failed) listNotes.set(allPair, t('allFailed', failed)); else listNotes.delete(allPair);
+  livelyUntil = performance.now() + LIVELY_MS;
+  let total = 0;
+  for (const [pairId, count] of failed) { total += count; if (count) listNotes.set(pairId, t('allFailed', count)); else listNotes.delete(pairId); }
+  // Answered: what is left, the unticked ones among it, is on the list. Other computers' requests stay under View all, each with its own answer.
+  if (view === 'review') {
+    const others = reviewed().filter((r) => !failed.has(r.pairId));
+    if (others.length) { reviewing.keys = others.map((r) => r.key); reviewNote = total ? t('allFailed', total) : ''; }
+    else { reviewing = null; view = 'list'; }
+  }
   render();
 }
 const waitAll = (group) => group.map((r) => new Promise((resolve) => waiters.set(r.key, resolve)));
-const answersOf = (group, waits) => Promise.all(group.map((r, i) => Promise.race([waits[i], new Promise((resolve) => setTimeout(() => resolve(null), APPROVAL_TIMEOUT_MS))])));
-async function approveAll() {
-  const group = reviewed(), p = reviewing && pairOf(reviewing.pairId);
-  if (busy || gate || !p || group.length < 2) return;
+const answersOf = (waits) => Promise.all(waits.map((wait) => answerWithin(wait, APPROVAL_TIMEOUT_MS)));
+async function approveAll(pairId) {
+  const p = reviewing && pairOf(pairId || reviewedPairs()[0]), group = p ? tickedNow().filter((r) => r.pairId === p.pairId) : [];
+  if (busy || (pairId ? !groupRead(pairId) : gate) || !group.length || bulkGuarded()) return;
   busy = true; allAct = 'approve'; allPair = p.pairId; reviewNote = ''; render();
-  let cred;
-  try { cred = await assertion(p, BATCH_CHALLENGE_PREFIX + group.map((r) => r.raw).join('\n')); }
+  // One alone is answered as on its own card: a list is two requests or more.
+  const single = group.length === 1;
+  const text = single ? group[0].raw : BATCH_CHALLENGE_PREFIX + group.map((r) => r.raw).join('\n'), held = standingOf(p);
+  let proof;
+  try { proof = held ? { standing: true, grant: held.grant, digest: await digestOf(text) } : signed(await assertion(p, text)); }
   catch (e) { return batchEnded(e && e.name === 'NotAllowedError' ? 'Cancelled' : 'Failed'); }
   const waits = waitAll(group);
-  try { await sendMsg(p, { type: 'approval-batch', ids: group.map((r) => r.id), ...signed(cred) }); }
+  try { await sendMsg(p, single ? { type: 'approval', id: group[0].id, ...proof } : { type: 'approval-batch', ids: group.map((r) => r.id), ...proof }); }
   catch { for (const r of group) waiters.delete(r.key); return batchEnded('Offline'); }
-  reviewing = null; view = 'list'; render();
   fast = true; schedulePoll(0);
-  settleBatch(group, await answersOf(group, waits));
+  const results = await answersOf(waits);
+  if (held && results.some((m) => m && m.reason === 'proof')) { p.standing = null; busy = false; allAct = ''; for (const r of group) waiters.delete(r.key); return approveAll(pairId); }
+  settleBatch(group, results);
 }
-// Reject all asks for no proof: each request is turned down by its own message, and ends only when the Vault says so.
-async function rejectAll(pairId) {
-  const group = batchable(pairId), p = pairOf(pairId);
-  if (busy || !p || group.length < 2) return;
-  busy = true; allAct = 'deny'; allPair = pairId; listNotes.delete(pairId); render();
+// Reject all turns down every request listed, ticked or not, and asks for no proof: each goes by its own message and ends only when the Vault says so.
+async function rejectAll() {
+  const group = reviewed(), ids = reviewedPairs();
+  if (busy || !group.length || bulkGuarded()) return;
+  busy = true; allAct = 'deny'; allPair = ids.length === 1 ? ids[0] : ''; reviewNote = ''; render();
   const waits = waitAll(group);
-  try { for (const r of group) await sendMsg(p, { type: 'deny', id: r.id }); }
+  try { for (const r of group) await sendMsg(pairOf(r.pairId), { type: 'deny', id: r.id }); }
   catch { for (const r of group) waiters.delete(r.key); return batchEnded('Offline'); }
   fast = true; schedulePoll(0);
-  settleBatch(group, await answersOf(group, waits));
+  settleBatch(group, await answersOf(waits));
 }
 // "Already answered" says less than news of the same request heard while this phone answered it (another phone's `ended`, or this phone's own
 // earlier answer that came late): that news is what the screen shows. Either way the Vault has the answer; the phone applies nothing.
@@ -895,27 +1249,30 @@ function withNews(r, res) {
   return res.reason === 'replay' && !ownAnswer(res) && d && (ownAnswer(d) || d.ended) ? d : res;
 }
 function requestFailed(r, text, retry = true) {
+  if (!queue.includes(r)) return;
   busy = false; if (retry) retryLabel = true;
   if (focused() !== r || view !== 'focus') { released(r); return; }
   focusNote = text;
-  showFocusNote(text, true);
+  showFocusNote(text);
   syncApprove();
   released(r);
 }
 // A denial is shown as done only once the Vault says so: it may have locked, or another answer may have won.
 async function deny() {
   const r = focused(), p = r && pairOf(r.pairId);
-  if (busy || !r || !p) return;
+  if (busy || !r || !p || view !== 'focus' || guarded()) return;
+  if (r.expiresAt <= Date.now()) { tick(); return; }
   busy = true; focusNote = ''; sendAct = 'deny';
   syncApprove(); showFocusNote('');
   const wait = new Promise((resolve) => waiters.set(r.key, resolve));
   try { await (r.kind === 'unlock' ? sendUnlockMsg : sendMsg)(p, { type: 'deny', id: r.id }); }
   catch { waiters.delete(r.key); return requestFailed(r, 'offline', false); }
+  if (!queue.includes(r)) return;
   focusNote = 'Sending'; showFocusNote('Sending'); syncApprove();
   fast = true; schedulePoll(0);
-  const res = await Promise.race([wait, new Promise((resolve) => setTimeout(() => resolve(null), APPROVAL_TIMEOUT_MS))]);
+  const res = await answerWithin(wait, APPROVAL_TIMEOUT_MS);
+  if (!queue.includes(r)) return;
   fast = false;
-  if (!queue.includes(r)) { busy = false; return; } // expired meanwhile
   waiters.delete(r.key);
   if (!res) return requestFailed(r, timeoutNote(p, r), false);
   settle(r, withNews(r, res)); // 'accepted' here is this phone's own earlier approval that came late; 'replay', another answer won
@@ -967,11 +1324,13 @@ async function doConfirm() {
           link = null;
           await kvChange('pairs', (held) => [...listOf(held).filter((q) => q.pairId !== p.pairId), pairRecord(p)]);
           pairing = false;
-          lastPaired = p.name; offerFor = p.pairId;
+          pairedId = p.pairId; notifyNote = '';
           view = 'paired'; tab = 'requests';
           // The relay gave this batch once: what came with 'paired' (requests already waiting) is taken now, not dropped.
           for (const rest of msgs.slice(at + 1)) await handleMessage(p, rest);
           render();
+          // The switches of this screen wait on what the computer says of them.
+          schedulePoll(0);
           return;
         }
         if (m && m.type === 'pair-failed') return pairFailed(m.reason === 'expired' ? 'Expired' : 'Failed');
@@ -997,8 +1356,8 @@ function pairFailed(note) {
 async function unpair(pairId) {
   const old = pairOf(pairId);
   if (!old) return;
+  if (reviewedPairs().includes(pairId)) reviewing = null;
   dropRequests(old);
-  if (reviewing && reviewing.pairId === pairId) reviewing = null;
   pairs = pairs.filter((p) => p !== old);
   try {
     if (!old.removed) await kvChange('closing', (held) => [...listOf(held).filter((s) => s.pairId !== pairId), { pairId, accessToken: old.accessToken }]);
@@ -1031,13 +1390,13 @@ async function notifyOn() {
       tellAll();
     }
   } catch { notifyNote = 'nFailed'; }
-  if (view === 'settings') render();
+  if (view === 'settings' || view === 'paired') render();
 }
 async function notifyOff() {
   push = { off: true, at: choiceAt(push) };
   await kvSet({ push }).catch(() => {});
   tellAll();
-  if (view === 'settings') render();
+  if (view === 'settings' || view === 'paired') render();
   try { const sub = await (await registration()).pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch { /* the computers were told */ }
 }
 // Each time the app opens: a subscription the browser replaced is sent again, and one it took away is withdrawn.
@@ -1051,58 +1410,78 @@ async function syncPush() {
     for (const p of pairs) p.told = false;
   } catch { /* next time */ }
 }
-function offerNotify() {
-  if (flag(NOTIFY_KEY) || notifyState() !== 'off') return;
-  setFlag(NOTIFY_KEY);
-  openSheet('notify');
-}
-
 // ---------- code entry ----------
 const fieldEls = () => [...root.querySelectorAll('.field')];
 const codeValue = () => fieldEls().map((f) => f.value).join('');
-function updateCodeButton() {
-  const b = $('code-pair');
-  if (b) b.disabled = pairing || !isCode(normalizeCode(codeValue()));
-}
 function spreadCode(text) {
   const c = normalizeCode(text).slice(0, 12);
   const fs = fieldEls();
   fs.forEach((f, i) => { f.value = c.slice(i * 4, i * 4 + 4); });
   const next = fs.find((f) => f.value.length < 4) || fs[2];
   if (next) next.focus();
-  updateCodeButton();
+  codeEdited();
 }
+// A box changed in a code already sent: what is left of that code in the boxes after it goes. Otherwise the first box of a new code would make a full
+// one with the old rest, which would send itself, and the Vault would drop the new code for it.
+function dropSent(i) {
+  if (sentCode) fieldEls().forEach((f, j) => { if (j > i && f.value === sentCode.slice(j * 4, j * 4 + 4)) f.value = ''; });
+}
+// The code sends itself once its 12 characters are in. One that failed is sent again only after a character changes (or by Enter).
+function codeEdited() {
+  const now = codeValue();
+  if (now === codeText) return;
+  codeText = now;
+  if (codeNote === 'invalid' || codeNote === 'offline') setCodeState('');
+  if (isCode(normalizeCode(now))) submitCode();
+}
+const checkingCode = () => view === 'pair' && !!codeRun && codeRun.seq === pairSeq;
 async function submitCode() {
   const code = normalizeCode(codeValue());
-  if (!isCode(code)) { setCodeState('invalid'); return; }
-  if (pairing) return;
-  pairing = true;
+  if (pairing || !isCode(code)) return;
   setCodeState('checking');
-  try {
-    const got = await codePair(code);
-    if (!got) { pairing = false; setCodeState('invalid'); return; }
+  sentCode = code;
+  // The same code still on its way from before this screen was left: that answer is the one waited for, as the Vault takes a code once.
+  if (codeRun && codeRun.code === code) { codeRun.seq = pairSeq; return; }
+  // Any other one on its way is given up: its answer is not for this code.
+  const run = codeRun = { code, seq: pairSeq };
+  let got = null, why = 'invalid';
+  try { got = await codePair(code, () => codeRun === run); } catch (e) { if (e instanceof RelayError && e.status === 0) why = 'offline'; }
+  const mine = codeRun === run && view === 'pair' && run.seq === pairSeq;
+  if (codeRun === run) codeRun = null;
+  if (!mine) return;
+  if (got) {
     link = { ...got, fromCode: true };
-    confirmNote = '';
-    // The code exchange is over: the Confirm screen must not be drawn busy, or its button stays disabled.
-    pairing = false;
+    confirmNote = ''; codeNote = '';
     view = 'confirm';
     render();
-  } catch (e) {
-    pairing = false;
-    setCodeState(e instanceof RelayError && e.status === 0 ? 'offline' : 'invalid');
-  } finally { pairing = false; }
+    return;
+  }
+  setCodeState(why);
+  const first = fieldEls()[0];
+  if (why === 'invalid' && first) { first.focus(); first.select(); }
+}
+// What a redraw of the pair screen puts back: the code, its note and the camera. A field takes the focus by itself only where no keyboard would
+// cover the camera.
+function restorePair(entering) {
+  const fs = fieldEls();
+  fs.forEach((f, i) => { f.value = codeText.slice(i * 4, i * 4 + 4); });
+  paintCode();
+  paintScan();
+  if (scanStream) attachScan();
+  if (entering && !navigator.maxTouchPoints && !('ontouchstart' in window)) fs[0].focus();
 }
 // SPAKE2 over the code slot (phone is side B). The first 4 characters are the public slot, the last 8 the password that never leaves the phone.
 // Returns { pairId, accessToken, encKey } of the main slot, or null when the Vault did not confirm. The main slot is
 // pairId = b64u(first 16 bytes of SHA-256(utf8('vault-remote-v1 main|' + b64u(S)))), keys from deriveKeys(S) as for a QR pairing.
-async function codePair(code) {
+// `wanted()` is false once another code took its place.
+async function codePair(code, wanted) {
   const { slot, password } = splitCode(code);
   const id = await slotIdentity(slot);
   const query = '&pairId=' + encodeURIComponent(id.pairId) + '&to=phone';
   const send = (body) => relay('send', { method: 'POST', token: id.accessToken, body: { pairId: id.pairId, to: 'vault', body } });
   const wait = async (type) => {
     const end = Date.now() + PAKE_STEP_MS;
-    while (Date.now() < end) {
+    while (Date.now() < end && wanted()) {
       const data = await relay('recv', { token: id.accessToken, query });
       for (const m of (data && data.messages) || []) {
         const b = m && m.body;
@@ -1133,34 +1512,88 @@ async function codePair(code) {
 }
 
 // ---------- scan ----------
-let scanStream = null, scanTimer = null;
+let scanStream = null, scanTimer = null, scanRun = 0, camOpening = false, camFailed = false;
 function stopScan() {
-  clearInterval(scanTimer); scanTimer = null;
-  if (scanStream) { for (const t of scanStream.getTracks()) t.stop(); scanStream = null; }
+  scanRun++;
+  camOpening = false;
+  clearTimeout(scanTimer); scanTimer = null;
+  if (scanStream) { for (const track of scanStream.getTracks()) track.stop(); scanStream = null; }
+  paintScan();
+}
+// The camera card changes in place: the video in it while the camera is open, the words to open it otherwise.
+function paintScan() {
+  const card = $('pair-scan');
+  if (!card) return;
+  const open = !!scanStream, video = $('scan-video');
+  card.setAttribute('aria-label', t(camFailed ? 'scanNoCam' : 'scanQr'));
+  card.classList.toggle('live', open);
+  card.setAttribute('aria-pressed', String(open));
+  video.hidden = !open;
+  if (!open) video.srcObject = null;
+  card.querySelector('.camin').hidden = open;
+  $('scan-hint').hidden = !open;
+  $('scan-note').textContent = t(camFailed ? 'scanNoCam' : 'scanQr');
+}
+function attachScan() {
+  const video = $('scan-video');
+  video.srcObject = scanStream;
+  video.play().catch(() => { /* drawn again meanwhile */ });
+}
+// The browser's own QR detector where there is one that works (Safari has none), otherwise ours: the centre square of the frame, dark on light and
+// inverted by turns, one reading a frame.
+async function qrReader() {
+  const canvas = document.createElement('canvas'), pen = canvas.getContext('2d', { willReadFrequently: true });
+  let inverted = false;
+  const ours = (video) => {
+    const side = Math.min(video.videoWidth, video.videoHeight), size = Math.min(SCAN_PX, side);
+    if (!size) return [];
+    canvas.width = canvas.height = size;
+    pen.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2, side, side, 0, 0, size, size);
+    const { data } = pen.getImageData(0, 0, size, size);
+    if (inverted) for (let i = 0; i < data.length; i += 4) { data[i] = 255 - data[i]; data[i + 1] = 255 - data[i + 1]; data[i + 2] = 255 - data[i + 2]; }
+    inverted = !inverted;
+    const text = readQr(data, size, size);
+    return text === null ? [] : [text];
+  };
+  try {
+    if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('qr_code')) {
+      const detector = new BarcodeDetector({ formats: ['qr_code'] });
+      return async (video) => { try { return (await detector.detect(video)).map((c) => c.rawValue); } catch { return ours(video); } };
+    }
+  } catch { /* ours */ }
+  return ours;
 }
 async function startScan() {
-  const video = $('scan-video');
-  const noteEl = $('scan-note');
-  if (!video || !noteEl) return;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !('BarcodeDetector' in window)) {
-    noteEl.textContent = t('scanNone');
-    return;
-  }
+  if (scanStream || camOpening) { stopScan(); return; }
+  camFailed = false;
+  paintScan();
+  const run = ++scanRun;
+  camOpening = true;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-    if (view !== 'scan') { for (const t of stream.getTracks()) t.stop(); return; }
+    if (run !== scanRun || view !== 'pair' || document.hidden) { for (const track of stream.getTracks()) track.stop(); return; }
+    camOpening = false;
     scanStream = stream;
-    video.srcObject = stream;
-    await video.play();
-    const det = new BarcodeDetector({ formats: ['qr_code'] });
-    scanTimer = setInterval(async () => {
-      try {
-        const codes = await det.detect(video);
-        for (const c of codes) if (await tryScanValue(c.rawValue)) return;
-      } catch { /* try again */ }
-    }, 300);
+    // Taken away by the system or by another app: the card says so instead of keeping a still picture.
+    for (const track of stream.getTracks()) track.onended = () => { if (run === scanRun) { camFailed = true; stopScan(); } };
+    paintScan();
+    attachScan();
+    const read = await qrReader();
+    // One read at a time, the next one a moment after it.
+    const again = () => {
+      if (run !== scanRun) return;
+      scanTimer = setTimeout(async () => {
+        try {
+          if (!checkingCode()) for (const text of await read($('scan-video'))) if (run !== scanRun || await tryScanValue(text)) return;
+        } catch { /* try again */ }
+        again();
+      }, SCAN_MS);
+    };
+    again();
   } catch {
-    noteEl.textContent = t('scanNoCam');
+    if (run !== scanRun) return;
+    camFailed = true;
+    stopScan();
   }
 }
 async function tryScanValue(v) {
@@ -1175,66 +1608,76 @@ async function tryScanValue(v) {
 }
 
 // ---------- actions ----------
+async function signIn() {
+  if (signingIn) return;
+  signingIn = true; signNote = ''; render();
+  try {
+    location.assign(await auth.start(link ? { pairId: link.pairId, accessToken: link.accessToken, encKey: link.encKey, unlockKey: link.unlockKey } : null));
+  } catch { signingIn = false; signNote = 'signinFailed'; render(); }
+}
 const ACT = {
-  async signin() {
+  signin() {
     if (signingIn) return;
-    signingIn = true; signNote = ''; render();
-    try {
-      location.assign(await auth.start(link ? { pairId: link.pairId, accessToken: link.accessToken, encKey: link.encKey, unlockKey: link.unlockKey } : null));
-    } catch { signingIn = false; signNote = 'signinFailed'; render(); }
+    // What Safari stores is not shared with the installed app, so on iPhone and iPad installing comes before signing in; asked once.
+    if (installPlatform() === 'ios' && !standalone() && !flag(INSTALL_KEY)) { setFlag(INSTALL_KEY); openSheet('install', '', true); return; }
+    signIn();
   },
+  'install-skip'() { closeSheet(); signIn(); },
   async signout() {
     clearTimeout(pollTimer);
     await auth.signOut();
     session = null; tab = 'requests'; signNote = ''; link = null;
     route();
   },
-  'pair-scan'() { view = 'scan'; render(); },
-  'pair-code'() { codeNote = ''; view = 'code'; render(); },
+  'pair-scan'() { startScan(); },
   'pair-back'() { link = null; view = 'pair'; render(); },
   // Back from the first screen of pairing: Settings, which also holds the account when no computer is paired yet.
   'pair-home'() { tab = 'settings'; route(); },
-  'scan-close'() { view = 'pair'; render(); },
-  'code-submit'() { submitCode(); },
   confirm() { doConfirm(); },
-  'paired-done'() {
-    route();
-    // Once, right after the first pairing, and only in a browser tab: the way to put Vault on the Home Screen. Then, once, notifications.
-    if (!standalone() && !flag(INSTALL_KEY)) { setFlag(INSTALL_KEY); openSheet('install'); }
-    else offerUnlock();
-  },
-  open(el) { if (busy) return; focusKey = keyOf(el.dataset.pair, el.dataset.id); focusNote = ''; retryLabel = false; view = 'focus'; render(); },
-  back() { if (busy) return; view = 'list'; render(); },
-  next() {
-    if (busy || queue.length < 2) return;
-    const i = queue.findIndex((r) => r.key === focusKey);
-    focusKey = queue[(i + 1) % queue.length].key; focusNote = ''; retryLabel = false;
-    render();
-  },
+  'paired-done'() { route(); },
+  open(el) { if (busy) return; byTap = true; focusKey = keyOf(el.dataset.pair, el.dataset.id); focusNote = ''; retryLabel = false; view = 'focus'; render(); },
+  back() { if (busy) return; stayed.add(focusKey); byTap = true; view = 'list'; render(); },
   approve() { approve(); },
   deny() { deny(); },
-  'sheet-close'() { const was = sheet && sheet.kind; closeSheet(); if (was === 'install') offerUnlock(); else if (was === 'unlock') offerNotify(); },
-  'sheet-bg'() { this['sheet-close'](); },
-  'result-done'() { resultState = null; focusKey = null; tab = 'requests'; route(); },
+  'sheet-close'() { closeSheet(); },
+  'sheet-bg'() { closeSheet(); },
+  'result-done'() { closeResult(); },
   tab(el) { if (busy) return; tab = el.dataset.tab; notifyNote = ''; sheet = null; renderSheet(); route(); },
   filter(el) { histFilter = el.dataset.f; render(); },
+  device(el) { openSheet('device', el.dataset.pair); },
   unpair(el) { openSheet('unpair', el.dataset.pair); },
-  'unlock-on'(el) { const p = pairOf(el.dataset.pair || (sheet && sheet.pairId)); if (p) unlockOn(p); },
+  'unlock-on'(el) { const p = pairOf(el.dataset.pair); if (p) unlockOn(p); },
   'unlock-off'(el) { const p = pairOf(el.dataset.pair); if (p) unlockOff(p); },
   'unpair-confirm'() { const pairId = sheet && sheet.pairId; closeSheet(); unpair(pairId); },
   'settings-pair'() { view = 'pair'; render(); },
   install() { openSheet('install'); },
   async 'install-go'() {
-    const p = deferredPrompt; deferredPrompt = null; closeSheet();
+    const p = deferredPrompt; deferredPrompt = null;
+    if (sheet) closeSheet();
     if (p) { try { await p.prompt(); } catch { /* ignore */ } }
-    offerUnlock();
+    if (view === 'settings' || view === 'paired') render();
   },
-  'notify-on'() { if (sheet) closeSheet(); notifyOn(); },
+  'notify-on'() { notifyOn(); },
   'notify-off'() { notifyOff(); },
-  'approve-all'(el) { openReview(el.dataset.pair); },
-  'review-approve'() { approveAll(); },
-  'review-back'() { if (busy) return; reviewing = null; view = 'list'; render(); },
-  'reject-all'(el) { rejectAll(el.dataset.pair); },
+  'view-all'() { openReview(); },
+  // From the first that waits, the ones gone back from included: each answer then opens the next.
+  'resolve-all'() { if (busy || !queue.length) return; stayed.clear(); byTap = true; focusKey = queue[0].key; focusNote = ''; retryLabel = false; view = 'focus'; render(); },
+  tick(el) { tick_(el); },
+  'review-approve'(el) { approveAll(el.dataset.pair); },
+  'review-back'() { if (busy) return; byTap = true; reviewing = null; view = focused() ? 'focus' : 'list'; render(); },
+  'reject-all'() { rejectAll(); },
+  'allow-open'() { const r = focused(); if (r && !busy && !guarded()) openSheet('allow', r.key); },
+  'allow-pick'(t) { choose(t.dataset.value); },
+  'allow-custom'() { if (sheet && sheet.kind === 'allow') { sheet.custom = true; renderSheet(); } },
+  'allow-custom-done'() {
+    const hours = $('allow-hours'), minutes = $('allow-minutes');
+    if (!hours || !minutes) return;
+    const total = ui.customMinutes(hours.value, minutes.value);
+    minutes.setCustomValidity(total === null ? t('allowRange') : '');
+    if (total === null) { minutes.reportValidity(); return; }
+    choose(`all:${total}`);
+  },
+  'allow-stop'(t) { stopAll(pairOf(t.dataset.pair)); },
   'state-retry'() { for (const p of pairs) { p.offline = false; p.unreachable = false; p.lastSeen = Date.now(); } render(); schedulePoll(0); },
   async 'removed-pair'() { for (const p of pairs.filter((q) => q.removed)) await unpair(p.pairId); },
 };
@@ -1249,33 +1692,37 @@ root.addEventListener('input', (e) => {
   const f = e.target;
   if (!f.classList.contains('field')) return;
   f.value = normalizeCode(f.value).slice(0, 4);
-  if (codeNote === 'invalid' || codeNote === 'offline') setCodeState('');
   const i = +f.dataset.i;
+  if (codeValue() !== codeText) dropSent(i - 1);
   if (f.value.length === 4 && i < 3) fieldEls()[i].focus();
-  updateCodeButton();
+  codeEdited();
 });
 root.addEventListener('paste', (e) => {
-  if (!e.target.classList.contains('field')) return;
+  if (!e.target.classList.contains('field') || e.target.readOnly) return;
   const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
   if (normalizeCode(text).length > 4) { e.preventDefault(); spreadCode(text); }
 });
 root.addEventListener('keydown', (e) => {
   const f = e.target;
-  if (!f.classList || !f.classList.contains('field')) return;
+  if (!f.classList || !f.classList.contains('field') || f.readOnly) return;
   const i = +f.dataset.i;
-  if (e.key === 'Backspace' && !f.value && i > 1) { e.preventDefault(); const p = fieldEls()[i - 2]; p.focus(); p.value = p.value.slice(0, -1); updateCodeButton(); }
-  else if (e.key === 'Enter' && !$('code-pair').disabled) submitCode();
+  if (e.key === 'Backspace' && !f.value && i > 1) { e.preventDefault(); const p = fieldEls()[i - 2]; p.focus(); p.value = p.value.slice(0, -1); dropSent(i - 2); codeEdited(); }
+  // A code the Vault refused is not sent again: it takes each code once.
+  else if (e.key === 'Enter' && codeNote !== 'invalid') submitCode();
 });
 root.addEventListener('scroll', (e) => {
   const c = e.target.classList;
   if (!c) return;
   if (c.contains('chips')) markChips();
   else if (c.contains('fx')) recheckRead();
+  else if (c.contains('scroll')) markFades();
 }, true);
-window.addEventListener('resize', () => { markChips(); if (view === 'focus' || view === 'review') recheckRead(); });
+window.addEventListener('resize', () => { markChips(); markFades(); if (view === 'focus' || view === 'review') recheckRead(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheet) closeSheet(); });
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; if (sheet && sheet.kind === 'install') renderSheet(); });
-window.addEventListener('appinstalled', () => { deferredPrompt = null; if (sheet && sheet.kind === 'install') closeSheet(); });
+// The row that installs comes and goes with what the browser offers.
+const installChanged = () => { if (view === 'settings' || view === 'paired') render(); };
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; if (sheet && sheet.kind === 'install') renderSheet(); installChanged(); });
+window.addEventListener('appinstalled', () => { deferredPrompt = null; if (sheet && sheet.kind === 'install') closeSheet(); installChanged(); });
 
 document.addEventListener('touchstart', () => {}, { passive: true }); // lets :active pressed states fire on iOS
 
@@ -1286,16 +1733,24 @@ async function boot() {
 
   const mq = matchMedia('(max-width: 389px)');
   const mqNarrow = matchMedia('(max-width: 359px)');
-  const applySmall = () => { document.body.classList.toggle('small', mq.matches); document.body.classList.toggle('narrow', mqNarrow.matches); };
+  const applySmall = () => {
+    const { wide, low } = layout(), c = document.body.classList;
+    c.toggle('small', mq.matches); c.toggle('narrow', mqNarrow.matches); c.toggle('wide', wide); c.toggle('low', low);
+  };
   applySmall();
-  // A turn of the phone redraws the screen: the code typed so far is put back.
-  const redraw = () => { const typed = view === 'code' ? codeValue() : ''; applySmall(); render(); if (typed) spreadCode(typed); };
+  // A turn or a change of size redraws the screen; the chosen request, the scroll and the code typed stay.
+  // Nothing moves on a turn, and a tap on its way as the screen changes under it is not an answer.
+  const redraw = () => { applySmall(); quiet = true; holdAnswers(); render(); if (sheet) renderSheet(); };
   mq.addEventListener('change', redraw);
   mqNarrow.addEventListener('change', redraw);
+  const relayout = () => { const { wide, low } = layout(), c = document.body.classList; if (wide !== c.contains('wide') || low !== c.contains('low')) redraw(); };
+  window.addEventListener('resize', relayout);
+  window.addEventListener('orientationchange', relayout);
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) clearTimeout(pollTimer);
-    else { closeSlots(); if (session) takeStored().then(() => { schedulePoll(0); checkAccount(); syncPush(); }); }
+    if (document.hidden) { clearTimeout(pollTimer); stopScan(); holdResult(); runResult(); }
+    // What is on the screen may have changed out of sight: a tap on its way as the page comes back is not an answer to it.
+    else { holdAnswers(); closeSlots(); runResult(); if (session) takeStored().then(() => { autoOpen(); schedulePoll(0); checkAccount(); syncPush(); }); }
   });
   window.addEventListener('online', closeSlots);
   window.addEventListener('hashchange', async () => {
@@ -1304,10 +1759,12 @@ async function boot() {
     try { ok = await adoptLink(raw); } catch { codeNote = 'invalid'; }
     if (ok && (view !== 'paired' && view !== 'result' && !busy)) route();
   });
-  // A tap on a notification opens the list.
+  // A tap on a notification opens the list, or the one request that waits.
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
     if (!e.data || e.data.type !== 'open-list' || !session || busy) return;
+    const covered = !!sheet;
     tab = 'requests'; reviewing = null; resultState = null; route();
+    if (!covered) autoOpen();
   });
 
   try {
@@ -1348,6 +1805,7 @@ async function boot() {
 
   try { await adoptLink(takeLink()); } catch { codeNote = 'invalid'; }
   route();
+  autoOpen();
   setInterval(tick, 250);
 
   if ('serviceWorker' in navigator) {

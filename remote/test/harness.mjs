@@ -1,7 +1,7 @@
 // Shared e2e harness: headless Chrome or Edge over CDP with a WebAuthn virtual authenticator, and small helpers. Headless only, 127.0.0.1 only, zero dependencies.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -82,11 +82,10 @@ export async function useAuthenticator({ prf = false } = {}) {
     protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
     isUserVerified: true, automaticPresenceSimulation: true, ...prf ? { hasPrf: true, ctap2Version: 'ctap2_1' } : {} } }));
 }
-export async function launchChrome({ width = 390, height = 844, dpr = 2, prf = false } = {}) {
-  const profile = join(tmpdir(), 'vault-e2e-profile-' + Date.now());
-  mkdirSync(profile, { recursive: true });
+export async function launchChrome({ width = 390, height = 844, dpr = 2, prf = false, args = [] } = {}) {
+  const profile = mkdtempSync(join(tmpdir(), 'vault-e2e-profile-'));
   chrome = spawn(BROWSER, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--hide-scrollbars',
-    '--lang=en-US', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', 'about:blank'],
+    '--lang=en-US', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', ...args, 'about:blank'],
   { stdio: 'ignore', windowsHide: true });
   chrome.profile = profile;
   const f = join(profile, 'DevToolsActivePort');
@@ -112,8 +111,9 @@ export async function launchChrome({ width = 390, height = 844, dpr = 2, prf = f
   await useAuthenticator({ prf });
   await setViewport(width, height, dpr);
 }
-export async function setViewport(width, height, dpr = 2) {
-  await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false });
+/** `device` is the size of the screen itself, when it is not the window's: a keyboard takes height from the window only. */
+export async function setViewport(width, height, dpr = 2, device = null) {
+  await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false, ...device ? { screenWidth: device[0], screenHeight: device[1] } : {} });
 }
 export async function navigate(url) {
   await cdp('Page.navigate', { url });

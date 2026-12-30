@@ -1,22 +1,29 @@
 // Vault phone app: screen templates. Pure functions returning HTML strings.
 // No inline style or script anywhere (the CSP forbids both): layout lives in style.css, sizes are set by app.js through the CSSOM.
 import { ICONS } from './icons.js';
-import { t, tn, dateText, titleOf } from './i18n.js';
+import { t, tn, dateText, titleOf } from './i18n.js?v=15';
 import { shown, cmdShort } from './text.js';
-export { cmdShort };
+export { cmdShort, titleOf };
 
 // Every text that reaches the screen goes through here, so hidden and direction characters of a request show as escapes (text.js).
 export const esc = (s) => shown(String(s)).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 export const ic = (n, s = 20, w = 2) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
-export const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+const two = (n) => String(n).padStart(2, '0');
+export const mmss = (s) => (s < 3600 ? Math.floor(s / 60) : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}`) + ':' + two(s % 60);
+// The time left, with its words marked apart: inside the large clock of a phone on its side only the time is seen.
+export const leftHtml = (s) => { const [before, after] = t('left', '|').split('|').map((w) => (w ? `<i>${w}</i>` : '')); return `${before}${mmss(s)}${after}`; };
 const p2 = (n) => String(n).padStart(2, '0');
 export const hhmm = (ms) => { const d = new Date(ms); return p2(d.getHours()) + ':' + p2(d.getMinutes()); };
 export const secsLeft = (r, now) => Math.max(0, Math.ceil((r.expiresAt - now) / 1000));
+export const URGENT_S = 60;
+const urg = (s) => (s < URGENT_S ? 'urg' : '');
+/** How much of the ring is gone: the part of the request's own life that has passed. */
+export const ringOffset = (left, total) => 100 - Math.max(0, Math.min(100, Math.round((left / total) * 100)));
 
 // kind -> glyph and the two answers (primary, secondary)
 export const KINDS = {
   run: { icon: 'squareTerminal', a: ['Approve', 'Reject'] },
-  ssh: { icon: 'squareTerminal', a: ['Approve', 'Reject'] },
+  ssh: { icon: 'server', a: ['Approve', 'Reject'] },
   key: { icon: 'keyRound', a: ['Allow', 'Deny'] },
   perm: { icon: 'download', a: ['Allow', 'Deny'] },
   unlock: { icon: 'lock', a: ['Unlock', 'Reject'] },
@@ -31,67 +38,103 @@ const ANSWER_KEY = { Approve: 'approve', Reject: 'reject', Allow: 'allow', Deny:
 export const answerLabel = (r, i) => t(ANSWER_KEY[KINDS[r.kind].a[i]]);
 
 // ---------- parts ----------
-export function hdr({ icon = 'squareTerminal', cls = '', title, sub, mono, third = '', end = '', noico, id = '', tid = '', whole = false }) {
-  const tt = tid ? ` data-testid="${tid}-title"` : '';
-  const st = tid ? ` data-testid="${tid}-sub"` : '';
-  return `<div class="hdr${whole ? ' whole' : ''}" data-hdr="${esc(id)}"><div class="ico ${noico ? 'none' : ''} ${cls}">${noico ? '' : ic(icon, 20)}</div><div class="tx"><div class="t" title="${esc(title)}"${tt}>${esc(title)}</div>${sub != null && sub !== '' ? `<div class="s ${mono ? 'mono' : ''}" title="${esc(sub)}"${st}>${esc(sub)}</div>` : ''}${third ? `<div class="s3" title="${esc(third)}">${esc(third)}</div>` : ''}</div>${end ? `<div class="end">${end}</div>` : ''}</div>`;
+export function hdr({ icon = 'squareTerminal', cls = '', title, sub, mono, end = '', whole = false }) {
+  return `<div class="hdr${whole ? ' whole' : ''}"><div class="ico ${cls}">${ic(icon, 20)}</div><div class="tx"><div class="t" title="${esc(title)}">${esc(title)}</div>${sub != null && sub !== '' ? `<div class="s ${mono ? 'mono' : ''}" title="${esc(sub)}">${esc(sub)}</div>` : ''}</div>${end ? `<div class="end">${end}</div>` : ''}</div>`;
 }
+// Under 360 px the subtitle of a row is the agent only ("agent · project" becomes "agent").
+const narrow = () => document.body.classList.contains('narrow');
+export const subShort = (sub) => (narrow() && typeof sub === 'string' && sub.includes(' · ') ? sub.split(' · ')[0] : sub);
+const chevron = () => `<span class="chev">${ic('chevronRight', 18)}</span>`;
+const bar = (act, tid, right = '') => `<div class="bar"><button class="rnd" type="button" data-act="${act}" data-testid="${tid}" aria-label="${esc(t('back'))}">${ic('arrowLeft', 22)}</button>${right}</div>`;
+const sw = ({ on, label, act, tid, pair = '', off = false }) => `<button class="sw ${on ? 'on' : ''}" type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${esc(label)}" data-act="${act}" data-testid="${tid}"${pair ? ` data-pair="${esc(pair)}"` : ''}${off ? ' aria-disabled="true"' : ''}><i></i></button>`;
+// The dot of a computer: its state is said in words for a screen reader, whether or not words stand beside it.
+const dot = (cls, label) => `<i class="dot ${cls}"${label ? ` role="img" aria-label="${esc(label)}"` : ''}></i>`;
+const dev = (name, cls, state, tid = '') => `<span class="dv"${tid ? ` data-testid="${tid}"` : ''}>${dot(cls, state)}<span class="gname">${esc(name)}</span></span>`;
+const head = (title, text, { center = false, tid = '', textTid = '' } = {}) => `<div class="head ${center ? 'c' : ''}"><h1${tid ? ` data-testid="${tid}"` : ''}>${title}</h1>${text ? `<p${textTid ? ` data-testid="${textTid}"` : ''}>${text}</p>` : ''}</div>`;
 // A path value (p) is escaped first, then may break only after a backslash or a slash.
 const wrapPath = (v) => esc(v).replace(/([\\/])/g, '$1<wbr>');
-const fact = (l, v, m, p) => `<div class="fact"><span class="l">${l}</span><span class="v ${m ? 'm' : ''} ${p ? 'path' : ''}">${p ? wrapPath(v) : esc(v)}</span></div>`;
-const tl = (r, now) => { const s = secsLeft(r, now); return `<span class="tl ${s < 30 ? 'urg' : ''}" data-exp="${r.expiresAt}">${mmss(s)}</span>`; };
-const chip = (name, st = '') => `<span class="chip" data-testid="chip"><i class="dot ${st}"></i><span>${esc(name)}</span></span>`;
-// the first command of a run, shown as the third line of a row
-const cmdLine = (r) => (r.kind === 'run' && r.fields && r.fields.commands && r.fields.commands.length ? cmdShort(r.fields.commands[0]) : '');
-// Under 360 px the subtitle of a row is the agent only ("agent · project" becomes "agent").
-export const narrow = () => document.body.classList.contains('narrow');
-export const subShort = (sub) => (narrow() && typeof sub === 'string' && sub.includes(' · ') ? sub.split(' · ')[0] : sub);
-const back = (title, { act = 'back', tid = 'back', right = '', root = false } = {}) =>
-  `<div class="top tight"><div class="bkrow">${root ? '' : `<button class="bkbtn" type="button" data-act="${act}" data-testid="${tid}" aria-label="${esc(t('back'))}">${ic('arrowLeft', 24)}</button>`}<span class="bktitle ${root ? 'root' : ''}">${title}</span></div>${right}</div>`;
-const KEYHOLE = 'M50 16 A20 20 0 0 1 60 53.32 L65 84 H35 L40 53.32 A20 20 0 0 1 50 16 Z';
-const mark = (s) => `<svg width="${s}" height="${s}" viewBox="0 0 100 100" aria-hidden="true"><path d="${KEYHOLE}" fill="currentColor"/></svg>`;
-export const small = () => document.body.classList.contains('small');
+// Each fact is a cell, its label over its value. Short ones that follow each other share a line two by two, the last ones first;
+// a mono value, a long one and one with no pair take the whole width. What counts as short follows the width of the screen, and a value that does not fit in its line goes on in the next.
+const shortFact = ([, v, mono]) => !mono && String(v).length <= (narrow() ? 13 : document.body.classList.contains('small') ? 15 : 18);
+function kv(rows) {
+  if (!rows.length) return '';
+  const half = rows.map(() => false);
+  for (let i = rows.length - 1; i > 0; i--) if (shortFact(rows[i]) && shortFact(rows[i - 1])) { half[i] = half[i - 1] = true; i--; }
+  return `<div class="kv ibf">${rows.map(([l, v, m, p], i) => `<div class="fact${half[i] ? ' half' : ''}"><span class="l">${l}</span><b class="v ${m ? 'm' : ''} ${p ? 'path' : ''}">${p ? wrapPath(v) : esc(v)}</b></div>`).join('')}</div>`;
+}
 
 // ---------- facts ----------
-// Lists of [label, value, mono, path]: what the request card shows. The card always ends with Asked.
+// Lists of [label, value, mono, path]: what the request card shows. The computer is named only when more than one is linked.
 // What waits behind a request to unlock: the request that goes on once Vault opens, and the one Reject turns down.
 const waitsText = (f) => [f.waits === 'ssh' ? t('tConnect') : f.waits === 'ask' ? t('tAsk') : titleOf({ kind: f.waits, title: f.action || '', fields: f }), f.what].filter(Boolean).join(' · ');
-export function focusList(r) {
+// The sentence under "Unlock Vault" says the app and, for SSH and for details, what waits: the Waiting row then only adds what it names.
+const unlockSentence = (r) => t(r.fields.waits === 'ssh' ? 'uSsh' : r.fields.waits === 'ask' ? 'uAsk' : 'uOpen', r.fields.app || r.sub);
+function unlockRows(f) {
+  const said = f.waits === 'ssh' || f.waits === 'ask';
+  const waiting = said || !f.waits ? f.what : waitsText(f);
+  return [...(f.reason ? [[t('fReason'), f.reason]] : []), ...(waiting ? [[t('fWaits'), waiting]] : [])];
+}
+// The app is a fact of its own unless the line under the title names it, whole.
+const appRow = (r, app) => (app && !who(r).split(' · ').includes(app) ? [[t('fApp'), app]] : []);
+// The kinds a request to unlock may carry whole, to be granted by the same answer (the service's GRANTED_KINDS, by the phone's names).
+const GRANTED = ['run', 'ssh', 'key', 'perm', 'mk', 'sign'];
+/**
+ * The request a locked Vault waits with, when the computer sent it whole: it is drawn as itself and one answer unlocks Vault and grants it.
+ * Anything else stays the plain request to unlock, and grants nothing.
+ */
+export function behindLock(r) {
   const f = r.fields;
-  const comp = [t('fComputer'), r.comp];
-  const asked = [t('fAsked'), hhmm(r.createdAt)];
+  if (r.kind !== 'unlock' || f.whole !== '1' || !GRANTED.includes(f.waits) || (f.waits === 'run' && !(f.commands && f.commands.length))) return null;
+  return { ...r, kind: f.waits, title: f.action || '', sub: f.about || f.app || '', locked: true };
+}
+export function focusList(r, many = false) {
+  const reason = r.locked && r.fields.reason ? [[t('fReason'), r.fields.reason]] : [];
+  return [...reason, ...factsOf(r), ...(many ? [[t('fComputer'), r.comp]] : [])];
+}
+function factsOf(r) {
+  const f = r.fields;
   switch (r.kind) {
-    case 'run': return [...(f.folder ? [[t('fFolder'), f.folder, 1, 1]] : []), comp, asked];
-    case 'ssh': return [f.target ? [t('fTarget'), f.target, 1] : [t('fApp'), f.app || r.sub], comp, asked];
-    case 'key': return [[t('fApp'), f.app || ''], [t('fKey'), f.key || ''], comp, asked];
-    case 'mk': return [[t('fKey'), f.label || ''], comp, asked];
-    case 'sign': return [[t('fLabel'), f.label || ''], [t('fSha'), f.sha256 || '', 1], comp, asked];
-    case 'passkey': return [[t('fSite'), f.site || ''], [t('fAccount'), f.account || ''], comp, asked];
-    case 'perm': return [[t('fApp'), f.app || ''], comp, asked];
-    case 'unlock': return [[t('fApp'), f.app || ''], ...(f.reason ? [[t('fReason'), f.reason]] : []), ...(f.waits ? [[t('fWaits'), waitsText(f)]] : []), comp, asked];
-    default: return [comp, asked];
+    case 'run': return [...appRow(r, f.agent), ...(f.folder ? [[t('fFolder'), f.folder, 1, 1]] : [])];
+    // The target is the line under the title.
+    case 'ssh': return appRow(r, f.app || r.sub);
+    case 'key': return [...appRow(r, f.app || f.caller), [t('fKey'), f.key || '']];
+    case 'mk': return [...appRow(r, f.caller), [t('fKey'), f.label || '']];
+    case 'sign': return [...appRow(r, f.caller), ...(f.key ? [[t('fKey'), f.key]] : []), [t('fLabel'), f.label || ''], [t('fSha'), f.sha256 || '', 1]];
+    case 'passkey': return [[t('fSite'), f.site || ''], [t('fAccount'), f.account || '']];
+    case 'perm': return appRow(r, f.app);
+    case 'unlock': return unlockRows(f);
+    default: return [];
   }
 }
-const factsOf = (list) => list.map(([l, v, m, p]) => fact(l, v, m, p)).join('');
-export const focusFacts = (r) => factsOf(focusList(r));
+// The line under the title of a request. A passkey's own summary stays when it says more than the site and the account, which have their rows.
+export function who(r) {
+  const f = r.fields;
+  if (r.kind === 'ssh') return f.target || r.sub;
+  if (r.kind === 'unlock') return unlockSentence(r);
+  if (r.kind === 'passkey' && f.site && (r.sub === f.site || r.sub === f.site + ' · ' + f.account)) return f.site;
+  return r.sub;
+}
 
 // ---------- tabs ----------
+// The sections are at the foot of a phone's screen and at the head of a tablet's: in the page they go where they are seen, so the keyboard follows.
+const wide = () => document.body.classList.contains('wide');
+// The sections are a rail at the left on a tablet, a window and a phone on its side, and come first in the page there.
+const railed = () => wide() || document.body.classList.contains('low');
+const withTabs = (inner, on, n) => (railed() ? tabs(on, n) + inner : inner + tabs(on, n));
 export function tabs(on, n) {
   const T = [['requests', t('requests'), 'inbox'], ['history', t('history'), 'history'], ['settings', t('settings'), 'settings2']];
-  return `<nav class="tabs" aria-label="${esc(t('sections'))}">${T.map(([k, l, i]) => `<button class="tab ${on === k ? 'on' : ''}" type="button" data-act="tab" data-tab="${k}" data-testid="tab-${k}" ${on === k ? 'aria-current="page"' : ''}>${ic(i, 24, on === k ? 2.2 : 1.8)}<span>${l}</span>${k === 'requests' && n ? `<b class="badge" data-testid="badge-count">${n}</b>` : ''}</button>`).join('')}</nav>`;
+  return `<nav class="dock" aria-label="${esc(t('sections'))}"><div class="dockin">${T.map(([k, l, i]) => `<button class="dk ${on === k ? 'on' : ''}" type="button" data-act="tab" data-tab="${k}" data-testid="tab-${k}" ${on === k ? 'aria-current="page"' : ''}>${ic(i, 22, 2)}<span>${l}</span>${k === 'requests' && n ? `<b class="badge" data-testid="badge-count">${n}</b>` : ''}</button>`).join('')}</div></nav>`;
 }
 
-// ---------- screens ----------
+// ---------- entry and pairing ----------
 export function welcome({ note = '', busy = false } = {}) {
-  return `<section class="screen" id="screen-welcome" data-testid="screen-welcome"><div class="center wl"><img class="wl-ico" src="/assets/vault-icon.svg" width="112" height="112" alt=""><div class="display wl-title">Vault</div><p class="wl-sub">${t('welcomeSub')}</p></div><div class="wl-foot">${note ? `<p class="note err wl-note" role="status" data-testid="signin-note">${t(note)}</p>` : ''}<button class="btn cosmic" type="button" data-act="signin" data-testid="signin" ${busy ? 'disabled' : ''}>${busy ? `<span class="spin" aria-hidden="true"></span>${t('signingIn')}` : `<img src="/assets/cosmic-mark-small.svg" width="24" height="24" alt="">${t('signIn')}`}</button><span class="fine">${t('cosmicNeeded')}</span></div></section>`;
+  return `<section class="screen glow" id="screen-welcome" data-testid="screen-welcome"><div class="center wl"><img class="wl-ico" src="/assets/vault-icon.svg" width="96" height="96" alt=""><div class="display wl-title">Vault</div><p class="wl-sub">${t('welcomeSub')}</p></div><div class="wl-foot">${note ? `<div class="alert" role="status" data-testid="signin-note">${ic('circleAlert', 18)}<span>${t(note)}</span></div>` : ''}<button class="btn cosmic" type="button" data-act="signin" data-testid="signin" ${busy ? 'disabled' : ''}>${busy ? `<span class="spin" aria-hidden="true"></span>${t('signingIn')}` : `<img src="/assets/cosmic-mark-small.svg" width="24" height="24" alt="">${t('signIn')}`}</button></div></section>`;
 }
-
-export function pairChoice() {
-  return `<section class="screen" id="screen-pair" data-testid="screen-pair">${back(t('pair'), { act: 'pair-home', tid: 'pair-back' })}<div class="scroll col gap16"><p class="body lead"><span class="first">${t('pairLead')}</span> ${t('pairLeadRest')}</p>
-<div class="acts pairacts"><button class="card choice" type="button" data-act="pair-scan" data-testid="pair-scan"><span class="cico">${ic('scan', 32, 1.6)}</span>${t('scan')}</button><button class="card choice" type="button" data-act="pair-code" data-testid="pair-code"><span class="cico dimmer">${ic('hash', 32, 1.6)}</span>${t('code')}</button></div></div></section>`;
-}
-export function scan() {
-  return `<section class="screen scan" id="screen-scan" data-testid="screen-scan"><video class="cam" data-testid="scan-video" playsinline muted></video><div class="scan-ui"><div class="top"><span class="bktitle">${t('scan')}</span><button class="closebtn" type="button" data-act="scan-close" data-testid="scan-close" aria-label="${esc(t('close'))}">${ic('x', 22)}</button></div><div class="frame"><i class="c1"></i><i class="c2"></i><i class="c3"></i><i class="c4"></i><div class="beam"></div></div><div class="scan-foot"><p class="scan-msg" data-testid="scan-note">${t('scanMsg')}</p><button class="btn sec glass" type="button" data-act="pair-code" data-testid="scan-code">${ic('hash', 20)}${t('code')}</button></div></div></section>`;
+// One screen: the camera card and the code. Its parts change in place (app.js), so the typed code and the video are never drawn again.
+export function pair() {
+  const fields = [1, 2, 3].map((i) => `<input class="field" data-testid="code-${i}" data-i="${i}" maxlength="4" placeholder="····" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="${i === 3 ? 'go' : 'next'}" aria-label="${esc(t('codePart', i))}">`).join('<span class="dash"></span>');
+  const camera = `<button class="camcard" type="button" data-act="pair-scan" data-testid="pair-scan" aria-pressed="false"><video class="cam" data-testid="scan-video" playsinline muted hidden></video><i class="c1"></i><i class="c2"></i><i class="c3"></i><i class="c4"></i><span class="camin">${ic('scan', 32, 1.6)}<b data-testid="scan-note">${t('scanQr')}</b></span><span class="camhint" data-testid="scan-hint" hidden>${t('scanHint')}</span></button>`;
+  return `<section class="screen" id="screen-pair" data-testid="screen-pair">${bar('pair-home', 'pair-back')}<div class="scroll col pairw">${head(t('pairTitle'), t('pairLead'))}${camera}<div class="or"><span>${t('orCode')}</span></div><div class="fields">${fields}</div><p class="codemsg" role="status" data-testid="code-note" hidden></p></div></section>`;
 }
 // The code note: a key ('checking', 'invalid', 'offline') or nothing.
 export function codeNoteHtml(key) {
@@ -100,231 +143,324 @@ export function codeNoteHtml(key) {
   if (key === 'offline') return t('codeOffline');
   return '';
 }
-export function codeScreen(key = '') {
-  return `<section class="screen" id="screen-code" data-testid="screen-code">${back(t('code'), { act: 'pair-back', tid: 'code-back' })}<div class="col gap16 codebody"><p class="body lead"><span class="first">${t('codeLead')}</span></p>
-<div class="fields ${key === 'invalid' ? 'bad' : ''}">${[1, 2, 3].map((i) => `<input class="field" data-testid="code-${i}" data-i="${i}" maxlength="4" placeholder="XXXX" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="${i === 3 ? 'go' : 'next'}" aria-label="${esc(t('codePart', i))}">`).join('')}</div>
-<p class="note ${key === 'checking' ? 'soft' : 'err'}" data-testid="code-note" ${key ? '' : 'hidden'}>${codeNoteHtml(key)}</p>
-<button class="btn pri fixed" type="button" data-act="code-submit" data-testid="code-pair" disabled>${t('pair')}</button></div></section>`;
+const duo = (done) => `<div class="duo" aria-hidden="true"><span>${ic('smartphone', 32, 1.6)}</span><i class="${done ? 'ok' : ''}">${ic(done ? 'check' : 'keyRound', 16, 2.4)}</i><span>${ic('monitor', 32, 1.6)}</span></div>`;
+export function confirm({ name = 'Vault', note = '', busy = false } = {}) {
+  return `<section class="screen" id="screen-confirm" data-testid="screen-confirm">${bar('pair-back', 'confirm-back')}<div class="scroll col"><div class="center mid">${duo(false)}${head(esc(name), t('confirmLead'), { center: true })}</div></div><div class="foot col"><div class="alert" role="status" data-testid="confirm-note" ${note ? '' : 'hidden'}>${ic('circleAlert', 18)}<span>${esc(tn(note))}</span></div><button class="btn pri big" type="button" data-act="confirm" data-testid="confirm" ${busy ? 'disabled' : ''}>${ic('fingerprint', 22)}${busy ? t('pairing') : t('confirm')}</button></div></section>`;
 }
-export function confirm({ name = 'Vault', sub = t('onYourComputer'), note = '', busy = false } = {}) {
-  return `<section class="screen" id="screen-confirm" data-testid="screen-confirm">${back(t('passkey'), { act: 'pair-back', tid: 'confirm-back' })}<div class="scroll col gap16"><div class="card">${hdr({ icon: 'monitor', title: name, sub, id: 'confirm' })}</div><p class="body lead"><span class="first">${t('confirmLead')}</span> ${t('confirmRest')}</p><p class="note err" data-testid="confirm-note" ${note ? '' : 'hidden'}>${esc(tn(note))}</p></div><div class="foot"><button class="btn pri" type="button" data-act="confirm" data-testid="confirm" ${busy ? 'disabled' : ''}>${ic('fingerprint', 22)}${busy ? t('pairing') : t('confirm')}</button></div></section>`;
-}
-export function paired(name) {
-  return `<section class="screen" id="screen-paired" data-testid="screen-paired"><div class="center mid gap20"><div class="rbadge ok">${ic('check', 44, 2)}</div><div class="display" data-testid="paired-title">${t('paired')}</div><div class="card wide">${hdr({ icon: 'monitor', title: name, sub: t('passkeySetUp'), id: 'paired' })}</div></div><div class="foot"><button class="btn pri" type="button" data-act="paired-done" data-testid="paired-done">${t('done')}</button></div></section>`;
+// What a row says in place of its switch, or under it.
+const NOTIFY_TEXT = { blocked: 'nBlocked', unsupported: 'nUnsupported', home: 'nHome' };
+const UNLOCK_TEXT = { ready: 'uReady', none: 'uNone', repair: 'uRepair' };
+const hasSwitch = (state) => state === 'off' || state === 'on' || state === 'ready';
+const rowNote = (note, tid) => (note ? `<p class="rnote" role="status" data-testid="${tid}">${t(note)}</p>` : '');
+const notifySwitch = (state) => (state === 'on' || state === 'off' ? sw({ on: state === 'on', label: t('notifications'), act: state === 'on' ? 'notify-off' : 'notify-on', tid: 'notify-toggle' }) : '');
+const unlockSwitch = (c, tid = 'unlock-toggle') => (hasSwitch(c.unlock) ? sw({ on: c.unlock !== 'off', label: `${t('unlockTitle')} · ${c.name}`, act: c.unlock === 'off' ? 'unlock-on' : 'unlock-off', tid, pair: c.pairId, off: !!c.unlockBusy }) : '');
+// Why a phone cannot unlock is said once, in the computer's own sheet; the lists only say that it is not supported.
+const unlockNote = (c, whole = false) => rowNote(c.unlock === 'none' ? (whole ? 'uNoPrf' : '') : c.unlockNote, 'unlock-note');
+/** After a pairing: notifications, unlocking and, where the browser can, installing; each acts on the spot, from its own tap. */
+export function paired(name, { pairId = '', notify, notifyNote = '', unlock = '', unlockBusy = false, unlockNote: note = '', canInstall = false } = {}) {
+  const c = { pairId, name, unlock, unlockBusy, unlockNote: note };
+  const rows = [
+    `<div class="row" data-testid="notify" data-state="${notify}">${hdr({ icon: 'bell', title: t('notifications'), sub: t(NOTIFY_TEXT[notify] || 'pairedNotify'), whole: true, end: notifySwitch(notify) })}${rowNote(notifyNote, 'notify-note')}</div>`,
+    unlock ? `<div class="row" data-testid="unlock-row" data-pair="${esc(pairId)}" data-state="${unlock}">${hdr({ icon: 'lock', title: t('unlockTitle'), sub: t(UNLOCK_TEXT[unlock] || 'fromDevice'), whole: true, end: unlockSwitch(c) })}${unlockNote(c)}</div>` : '',
+    canInstall ? `<button class="row nav" type="button" data-act="install-go" data-testid="paired-install">${hdr({ icon: 'download', title: t('installVault'), sub: t('addHome'), end: chevron() })}</button>` : '',
+  ].join('');
+  return `<section class="screen" id="screen-paired" data-testid="screen-paired"><div class="scroll col pairw top48"><div class="center">${duo(true)}</div>${head(esc(t('pairedName', name)), t('pairedLead'), { center: true, tid: 'paired-title' })}<div class="list">${rows}</div></div><div class="foot"><button class="btn pri big" type="button" data-act="paired-done" data-testid="paired-done">${t('done')}</button></div></section>`;
 }
 
-// The requests one assertion can approve together on the phone: a run is read to its end on its own card first, and a passkey is the site's own choice.
-const BATCH_KINDS = ['key', 'perm', 'ssh', 'mk', 'sign'];
-/** An ssh connection that names no key yet is answered on its own, as the Vault asks: its key is not known when it is approved. */
-export const inBatch = (r) => BATCH_KINDS.includes(r.kind) && !(r.kind === 'ssh' && !r.fields.target);
-// Approve all and Reject all, from two requests of one computer that can be answered together; the one in flight shows the spinner, and a note says
-// what did not go through. Approve all opens the review first.
-function allBar({ batch = 0, act = '', note = '', pairId = '', busy = false }) {
-  if (batch < 2 && !note) return '';
-  const spin = () => `<span class="spin" aria-hidden="true"></span>${t('Sending')}`, off = busy || !!act ? 'disabled' : '';
-  const buttons = batch >= 2 ? `<div class="allrow"><button class="btn pri" type="button" data-act="approve-all" data-pair="${esc(pairId)}" data-testid="approve-all" ${off}>${act === 'approve' ? spin() : `${ic('fingerprint', 20)}${t('approveAll', batch)}`}</button><button class="btn sec" type="button" data-act="reject-all" data-pair="${esc(pairId)}" data-testid="reject-all" ${off}>${act === 'deny' ? spin() : t('rejectAll', batch)}</button></div>` : '';
-  return `<div class="allbar" data-testid="all-bar">${buttons}${note ? `<div class="allnote" role="status" data-testid="all-note">${esc(tn(note))}</div>` : ''}</div>`;
+// ---------- requests ----------
+// The requests one assertion can approve together on the phone: a run's commands are on that list in full, and a passkey is the site's own choice.
+const BATCH_KINDS = ['run', 'key', 'perm', 'ssh', 'mk', 'sign'];
+/** An ssh connection that names no key yet and a run that cannot start are answered on their own, as the Vault asks. */
+export const inBatch = (r) => BATCH_KINDS.includes(r.kind) && !(r.kind === 'ssh' && !r.fields.target) && !(r.kind === 'run' && (r.fields.apart === '1' || !(r.fields.commands && r.fields.commands.length)));
+const rowSub = (r) => (r.kind === 'run' && r.fields.commands && r.fields.commands.length ? cmdShort(r.fields.commands[0]) : r.kind === 'ssh' && r.fields.target ? r.fields.target : subShort(r.sub));
+function row(r, now, selected) {
+  // An unlock sent with its request is listed with the same words as its card.
+  const s = secsLeft(r, now), sel = r.key === selected, card = behindLock(r) || r;
+  return `<button class="rq ${urg(s)}${sel ? ' sel' : ''}" type="button" data-act="open" data-id="${esc(r.id)}" data-pair="${esc(r.pairId)}" data-testid="request-row" data-kind="${r.kind}"${sel ? ' aria-current="true"' : ''}>${hdr({ icon: KINDS[card.kind].icon, title: titleOf(card), sub: rowSub(card), mono: card.kind === 'run', end: `<span class="tm ${urg(s)}" data-exp="${r.expiresAt}">${mmss(s)}</span>` })}</button>`;
 }
-const row = (r, now, i) => `<button class="row mrow" type="button" data-act="open" data-id="${esc(r.id)}" data-pair="${esc(r.pairId)}" data-testid="request-row" data-kind="${r.kind}">${hdr({ icon: KINDS[r.kind].icon, title: titleOf(r), sub: subShort(r.sub), mono: r.mono, third: cmdLine(r), end: tl(r, now), id: 'row-' + i })}</button>`;
+// The one button under a list of two or more: the requests are answered one by one from the first.
+const resolveAll = '<div class="bulkbar"><button class="btn pri big" type="button" data-act="resolve-all" data-testid="resolve-all">';
+const notice = (note) => (note ? `<div class="allnote" role="status" data-testid="all-note">${esc(tn(note))}</div>` : '');
 /**
- * `items` are all the pending requests; `groups` is one entry per paired computer: { pairId, name, state, dot, batch, act, note }.
- * With one computer the list is one; with several, each computer's requests sit under its name with its own buttons.
+ * `items` are all the pending requests; `groups` is one entry per paired computer: { pairId, name, state, dot, note }, `note` being what did not go through there.
+ * With one computer the list is one; with several, each computer's requests sit under its name. `selected` is the request shown beside the list on a tablet.
  */
-export function list(items, groups, now, tabN, busy = false) {
+/** "Everything" standing on a computer: said on the list, with the way to stop it. */
+const allLines = (groups) => groups.filter((g) => g.all).map((g) => `<div class="allline" role="status" data-testid="approve-all-line" data-pair="${esc(g.pairId)}"><span>${groups.length > 1 ? `${esc(g.name)} · ` : ''}${g.all.until === null ? t('allUntilRestart') : t('allUntil', hhmm(g.all.until))}</span><button class="lnk" type="button" data-act="allow-stop" data-pair="${esc(g.pairId)}" data-testid="approve-all-stop">${t('allStop')}</button></div>`).join('');
+export function list(items, groups, now, tabN, selected = '') {
   const n = items.length, many = groups.length > 1;
-  const worst = groups.find((g) => g.dot);
-  const head = many ? chip(t('nComputers', groups.length), worst ? worst.dot : '') : chip(groups[0] ? groups[0].name : 'Vault');
-  let body = `<div class="top"><div><h1>${t('requests')}</h1><div class="sub" ${n ? 'data-testid="pending-count"' : 'aria-hidden="true"'}>${n ? t('pending', n) : '&nbsp;'}</div></div>${head}</div>`;
-  if (!many && groups[0]) body += allBar({ ...groups[0], busy });
-  if (!n) body += `<div class="scroll empty"><div class="center gap16 emptyin"><div class="bigico">${ic('inbox', 32, 1.8)}</div><p class="body narrow"><span class="first">${t('emptyList')}</span> ${t('emptyListRest')}</p></div></div>`;
-  else if (!many) body += `<div class="scroll"><div class="list" data-testid="request-list">${items.map((r, i) => row(r, now, i)).join('')}</div><p class="hint">${t('tapHint')}</p></div>`;
+  const only = !many && groups[0];
+  const top = `<div class="top2"><h1 ${n ? 'data-testid="pending-count"' : ''}>${n ? t('nRequests', n) : t('requests')}</h1>${only ? dev(only.name, only.dot, only.state, 'chip') : ''}</div>`;
+  let body;
+  if (!n) body = `<div class="scroll empty"><div class="center emptyin"><div class="calm">${ic('check', 32, 2)}</div>${head(t('nothing'), t('nothingSub'), { center: true })}</div></div>`;
+  else if (!many) body = `<div class="scroll"><div class="rqs" data-testid="request-list">${items.map((r) => row(r, now, selected)).join('')}</div></div>`;
   else {
-    let k = 0;
-    body += `<div class="scroll">${groups.map((g) => {
-      const mine = items.filter((r) => r.pairId === g.pairId);
-      if (!mine.length && !g.note) return '';
-      return `<div class="group" data-testid="request-group" data-pair="${esc(g.pairId)}"><div class="ghead"><span class="gname">${esc(g.name)}</span>${g.state ? `<span class="gstate"><i class="dot ${g.dot}"></i>${g.state}</span>` : ''}</div>${allBar({ ...g, busy })}${mine.length ? `<div class="list">${mine.map((r) => row(r, now, k++)).join('')}</div>` : ''}</div>`;
-    }).join('')}<p class="hint">${t('tapHint')}</p></div>`;
+    // In the order given: a computer whose request arrived after another's rows is named again under them.
+    const runs = [];
+    for (const r of items) { const last = runs[runs.length - 1]; if (last && last.pairId === r.pairId) last.rows.push(r); else runs.push({ pairId: r.pairId, rows: [r] }); }
+    for (const g of groups) if (g.note && !runs.some((run) => run.pairId === g.pairId)) runs.push({ pairId: g.pairId, rows: [] });
+    body = `<div class="scroll">${runs.map((run, i) => {
+      const g = groups.find((one) => one.pairId === run.pairId);
+      if (!g) return '';
+      const last = !runs.slice(i + 1).some((other) => other.pairId === run.pairId);
+      return `<div class="grp" data-testid="request-group" data-pair="${esc(g.pairId)}"><div class="gh">${dev(g.name, g.dot, g.state)}</div><div class="rqs">${run.rows.map((r) => row(r, now, selected)).join('')}</div>${last ? notice(g.note) : ''}</div>`;
+    }).join('')}</div>`;
   }
-  return `<section class="screen" id="screen-list" data-testid="screen-list">${body}${tabs('requests', tabN)}</section>`;
+  const note = only ? notice(only.note) : '';
+  // Beside the list there is always one request open, so there is nothing for the button to open.
+  const button = n >= 2 && !wide() ? `${resolveAll}${t('resolveAll')}</button>${note}</div>` : note ? `<div class="bulkbar">${note}</div>` : '';
+  return `<section class="screen" id="screen-list" data-testid="screen-list">${withTabs(top + allLines(groups) + body + button, 'requests', tabN)}</section>`;
 }
 
-// The review before Approve all: every request whole, a signing with its file label and SHA-256. Approve waits until the end was read.
-const reviewFacts = (r) => {
-  const f = r.fields, who = f.app || f.caller;
-  const extra = r.kind === 'sign' ? [[t('fApp'), who || ''], [t('fKey'), f.key || '']] : r.kind === 'mk' || (r.kind === 'ssh' && f.target) ? [[t('fApp'), who || '']] : [];
-  return factsOf([...extra.filter(([, v]) => v), ...focusList(r).filter(([l]) => !(r.kind === 'sign' && l === t('fKey')))]);
+// "View all": every request one approval can answer, each with what it asks for in full, all ticked. The ones that cannot go together are not here.
+const askedBy = (r) => (r.kind === 'run' ? r.sub : r.fields.app || r.fields.caller || r.sub);
+// What a row asks for, whole: nothing that is approved is left off it. The app and the project stand above, in the row or over its group.
+const asks = (r) => {
+  const f = r.fields, line = (v) => (v ? `<span class="ln">${esc(v)}</span>` : ''), path = (v) => (v ? `<span class="ln m">${wrapPath(v)}</span>` : '');
+  switch (r.kind) {
+    case 'run': return `<span class="cm">${f.commands.map((c) => `<code>${esc(c)}</code>`).join('')}</span>${path(f.folder)}`;
+    case 'key': return line(f.key);
+    case 'ssh': return line(f.target);
+    case 'mk': return line(f.label);
+    case 'sign': return `${line(f.label)}${line(f.key)}${path(f.sha256)}`;
+    default: return '';
+  }
 };
-export function review(items, { name, note = '', busy = false, sending = false }) {
-  const cards = items.map((r, i) => `<div class="card ib" data-testid="review-item" data-id="${esc(r.id)}" data-kind="${r.kind}">${hdr({ icon: KINDS[r.kind].icon, title: titleOf(r), sub: r.kind === 'ssh' ? r.fields.target || r.sub : r.sub, id: 'review-' + i, whole: true })}<div class="facts ibf">${reviewFacts(r)}</div></div>`).join('');
-  return `<section class="screen" id="screen-review" data-testid="screen-review">${back(t('review'), { act: 'review-back', tid: 'review-back' })}<div class="tleft"><span data-testid="review-lead">${esc(name)} · ${t('reviewLead', items.length)}</span></div><div class="fx" data-testid="request-scroll"><div class="rvlist">${cards}</div>${note ? `<div class="note err" role="status" data-testid="review-note">${noteHtml(note)}</div>` : ''}</div><div class="fb"><div class="rdhint" data-testid="scroll-hint" hidden>${ARROW_DOWN}${t('reviewHint')}</div><button class="btn pri big fixed" type="button" data-act="review-approve" data-testid="review-approve" ${busy ? 'disabled' : ''}>${reviewInner(items.length, sending)}</button><button class="btn sec fixed" type="button" data-act="review-back" data-testid="review-cancel" ${busy ? 'disabled' : ''}>${t('cancel')}</button></div></section>`;
+const tick = (on) => `<span class="ck${on ? ' on' : ''}">${on ? ic('check', 16, 3) : ''}</span>`;
+const reviewRow = (r, on, named) => `<button class="rl${on ? '' : ' off'}" type="button" role="checkbox" aria-checked="${on}" data-act="tick" data-key="${esc(r.key)}" data-testid="review-item" data-id="${esc(r.id)}" data-kind="${r.kind}"><span class="ico">${ic(KINDS[r.kind].icon, 20)}</span><span class="rt"><b>${esc(titleOf(r))}</b>${named ? `<span class="ln">${esc(askedBy(r))}</span>` : ''}${asks(r)}</span>${tick(on)}</button>`;
+// Past this many, the rows stand under who asks, and no name is said twice.
+const GROUP_PAST = 5;
+function reviewBody(items, off) {
+  const rows = (mine, named) => `<div class="gl">${mine.map((r) => reviewRow(r, !off.has(r.key), named)).join('')}</div>`;
+  if (items.length <= GROUP_PAST) return rows(items, true);
+  const groups = new Map();
+  for (const r of items) groups.set(askedBy(r), [...(groups.get(askedBy(r)) || []), r]);
+  return [...groups].map(([name, mine]) => `<div class="gp2" data-testid="review-group"><div class="gh2"><b>${esc(name)}</b><span>${mine.length}</span></div>${rows(mine, false)}</div>`).join('');
 }
-export const reviewInner = (n, sending) => (sending ? sendingHtml() : `${ic('fingerprint', 22)}${t('approveAll', n)}`);
+export const tickInner = tick;
+/**
+ * `off`: the keys left unticked. `name`: the computer of them all, said when more than one is linked. `computers`: when the requests are of several, one
+ * entry per computer { pairId, name, items, gate, standing }, each with its own button, since each computer takes its own confirmation.
+ */
+export function review(items, { name = '', computers = [], off = new Set(), note = '', busy = false, sending = '', sendingPair = '', gate = false, standing = false }) {
+  const ticked = items.filter((r) => !off.has(r.key)).length;
+  const byComputer = computers.map((c) => {
+    const n = c.items.filter((r) => !off.has(r.key)).length;
+    return `<div class="gc" data-testid="review-computer" data-group="${esc(c.pairId)}"><p class="rvlead">${esc(c.name)}</p>${reviewBody(c.items, off)}<div class="gbulk"><button class="btn pri big" type="button" data-act="review-approve" data-pair="${esc(c.pairId)}" data-testid="review-approve-group" ${busy || c.gate || !n ? 'disabled' : ''}>${reviewInner(n, sending === 'approve' && sendingPair === c.pairId, c.gate, { standing: c.standing, name: c.name })}</button></div></div>`;
+  }).join('');
+  return `<section class="screen" id="screen-review" data-testid="screen-review">${bar('review-back', 'review-back', `<b class="of" data-testid="review-title">${t('nRequests', items.length)}</b><i></i>`)}<div class="fx" data-testid="request-scroll"><div class="rvlist">${computers.length ? byComputer : `${name ? `<p class="rvlead" data-testid="review-lead">${esc(name)}</p>` : ''}${reviewBody(items, off)}`}</div>${note ? `<div data-testid="review-note" role="status">${noteHtml(note)}</div>` : ''}</div><div class="fb2"><div class="rdhint" data-testid="scroll-hint" hidden>${t('scrollHint')}</div><div class="pairbtn"><button class="btn sec big" type="button" data-act="reject-all" data-testid="review-reject" ${busy ? 'disabled' : ''}>${sending === 'deny' ? sendingHtml() : t('rejectAll')}</button>${computers.length ? '' : `<button class="btn pri big" type="button" data-act="review-approve" data-testid="review-approve" ${busy || gate || !ticked ? 'disabled' : ''}>${reviewInner(ticked, sending === 'approve', gate, { standing })}</button>`}</div></div></section>`;
+}
+// Until the list was scrolled to its end the button says so.
+// The fingerprint is drawn on a button only when tapping it asks for one.
+const print = (standing) => (standing ? '' : ic('fingerprint', 22));
+export const reviewInner = (n, sending, gate, { standing = false, name = '' } = {}) => (sending ? sendingHtml() : gate ? t('readAll') : n ? `${print(standing)}${name ? esc(t('approveOn', n, name)) : t('approveN', n)}` : t('approve'));
 
-// The notice above the actions: a key ('timeout', 'offline') gives a block, anything else a plain line.
+// The notice above the actions: a key ('timeout', 'offline') gives what happened and what to do, anything else a plain line.
 const NOTICES = { timeout: 'noticeTimeout', offline: 'noticeOffline', lockedTimeout: 'noticeLockedTimeout', unlockTimeout: 'noticeUnlockTimeout' };
 export const isNotice = (key) => Object.prototype.hasOwnProperty.call(NOTICES, key);
 export function noteHtml(key) {
-  if (!isNotice(key)) return esc(tn(key || ''));
-  const [nt, ns] = t(NOTICES[key]);
-  return `<div class="notice"><span class="nico">${ic('circleAlert', 16)}</span><div><div class="nt">${nt}</div><div class="ns">${ns}</div></div></div>`;
+  if (!key) return '';
+  let text = esc(tn(key));
+  if (isNotice(key)) { const [nt, ns] = t(NOTICES[key]); text = `<b>${nt}</b> ${ns}`; }
+  return `<div class="alert soft">${ic('circleAlert', 18)}<span>${text}</span></div>`;
 }
 
-const ARROW_DOWN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>';
 const sendingHtml = () => `<span class="spin" aria-hidden="true"></span>${t('Sending')}`;
 // The inside of the Approve button: the answer, or a spinner and "Sending" while the approval travels.
-export function approveInner(r, { sending = false, retry = false } = {}) {
-  return sending ? sendingHtml() : `${ic('fingerprint', 22)}${retry ? t('retry') : answerLabel(r, 0)}`;
+export function approveInner(r, { sending = false, retry = false, standing = false, allow = 'once' } = {}) {
+  // A choice beyond "once" always takes the fingerprint.
+  return sending ? sendingHtml() : `${print(standing && r.kind !== 'unlock' && allow === 'once')}${retry ? t('retry') : allow.startsWith('all:') ? t('approveEverything') : approveWords(r)}`;
 }
+// Behind a lock the button says both things it does.
+const approveWords = (r) => {
+  const card = behindLock(r);
+  return card ? t(card.kind === 'ssh' ? 'unlockConnect' : card.kind === 'sign' ? 'unlockSign' : 'unlockApprove') : answerLabel(r, 0);
+};
 // The inside of the Reject button: the answer, or a spinner and "Sending" while the rejection travels.
-export const denyInner = (r, { sending = false } = {}) => (sending ? sendingHtml() : answerLabel(r, 1));
-export function focus(r, { n, idx, note = '', busy = false, retry = false, act = 'approve', now = Date.now() }) {
-  const fr = r.kind === 'ssh' ? { ...r, sub: t('askedAt', hhmm(r.createdAt)), mono: false } : r;
+export const denyInner = (r, { sending = false } = {}) => (sending ? sendingHtml() : answerLabel(behindLock(r) || r, 1));
+const ring = (left, total, icon) => `<div class="ring"><svg viewBox="0 0 88 88" width="88" height="88" aria-hidden="true"><circle cx="44" cy="44" r="42" class="r0"/><circle cx="44" cy="44" r="42" class="r1" pathLength="100" stroke-dasharray="100" stroke-dashoffset="${ringOffset(left, total)}" data-total="${total}" transform="rotate(-90 44 44)"/></svg><span class="ringin">${ic(icon, 32, 1.8)}</span></div>`;
+// The commands of a run, whole, numbered when there are several.
+const term = (r) => {
   const cm = r.kind === 'run' && r.fields.commands ? r.fields.commands : [];
-  const cmds = cm.length ? `<div class="cmds" data-testid="commands">${cm.map((c, i) => `<div class="cmdb">${cm.length > 1 ? `<div class="cmdh">${t('commandOf', i + 1, cm.length)}</div>` : ''}<div class="cmd">${esc(c)}</div></div>`).join('')}</div>` : '';
-  const info = `<div class="card ib">${hdr({ icon: KINDS[r.kind].icon, title: titleOf(fr), sub: fr.sub, mono: fr.mono, id: 'focus', tid: 'request' })}${cmds}<div class="facts ibf">${focusFacts(r)}</div></div>`;
-  const s = secsLeft(r, now);
-  const left = `<div class="tleft ${s < 60 ? 'urg' : ''}" data-left="${r.expiresAt}">${ic('clock', 16)}<span data-testid="request-expiry">${t('left', mmss(s))}</span></div>`;
-  const right = n > 1 ? `<div class="hright"><span class="cnt" data-testid="focus-count">${t('ofN', idx + 1, n)}</span><button class="nextico" type="button" data-act="next" data-testid="next" aria-label="${esc(t('nextRequest'))}">${ic('chevronRight', 24)}</button></div>` : '';
-  const isBlock = isNotice(note);
+  return cm.length ? `<div class="term" data-testid="commands">${cm.map((c, i) => `<div>${cm.length > 1 ? `<i>${i + 1}</i>` : ''}<code class="cmd">${esc(c)}</code></div>`).join('')}</div>` : '';
+};
+/** How long, in words: whole hours, minutes, or both. */
+export const lengthText = (m) => (m % 60 === 0 ? t('nHours', m / 60) : m < 60 ? t('nMinutes', m) : `${t('nHours', Math.floor(m / 60))} ${t('nMinutes', m % 60)}`);
+/** The words of a choice as the request carries it. */
+export const allowWords = (value) => (value === 'once' ? t('allowOnce') : value === 'always' ? t('allowAlways') : value === 'all:restart' ? t('allowRestart') : t('allowFor', lengthText(+value.slice(4))));
+/** The request a choice can be made on: the card itself, or the one behind a lock. Null where there is no choice. */
+export const choosable = (r) => { const card = behindLock(r) || r; return card.fields.once !== '1' && GRANTED.includes(card.kind) && !(card.kind === 'ssh' && !card.fields.target) ? card : null; };
+const allowRow = (r, allow, busy) => (choosable(r) ? `<button class="allowrow" type="button" data-act="allow-open" data-testid="allow" data-value="${esc(allow)}" ${busy ? 'disabled' : ''}><span>${t('choiceLabel')}</span><b>${esc(allowWords(allow))}</b>${ic('chevronDown', 16)}</button>${allow.startsWith('all:') ? `<div class="warnline" role="status" data-testid="allow-warning">${ic('triangleAlert', 18)}<span>${t('allowWarn')}</span></div>` : ''}` : '');
+export function focus(r, { n, idx, note = '', busy = false, retry = false, act = 'approve', now = Date.now(), many = false, all = false, standing = false, allow = 'once' }) {
+  const s = secsLeft(r, now), total = Math.max(1, Math.round((r.expiresAt - r.createdAt) / 1000));
+  const card = behindLock(r) || r;
+  const hero = `<div class="hero ${urg(s)}">${ring(s, total, KINDS[card.kind].icon)}<h1 data-testid="request-title">${esc(titleOf(card))}</h1><p data-testid="request-sub">${esc(who(card))}</p><span class="tmr${s < 3600 ? '' : ' hrs'}" data-left="${r.expiresAt}" data-testid="request-expiry">${leftHtml(s)}</span></div>`;
+  // The place among the ones that wait, and the way to all of them: neither for a request that is alone.
+  const nav = n > 1 ? `<b class="of" data-testid="focus-count">${t('ofN', idx + 1, n)}</b>${all ? `<button class="vt" type="button" data-act="view-all" data-testid="view-all">${t('viewAll')}</button>` : '<i></i>'}` : '';
   const sending = busy && note === 'Sending' ? act : '';
-  return `<section class="screen" id="screen-focus" data-testid="screen-focus" data-kind="${r.kind}">${back(t('request'), { right })}${left}<div class="fx" data-testid="request-scroll">${info}<div class="note ${isBlock || !note || note === 'Sending' ? '' : 'err'}" data-testid="request-note" ${note && note !== 'Sending' ? '' : 'hidden'}>${noteHtml(note)}</div></div><div class="fb"><div class="rdhint" data-testid="scroll-hint" hidden>${ARROW_DOWN}${t('scrollHint')}</div><button class="btn pri big fixed" type="button" data-act="approve" data-testid="approve" ${busy ? 'disabled' : ''}>${approveInner(r, { sending: sending === 'approve', retry })}</button><button class="btn sec fixed" type="button" data-act="deny" data-testid="deny" ${busy ? 'disabled' : ''}>${denyInner(r, { sending: sending === 'deny' })}</button></div></section>`;
+  return `<section class="screen" id="screen-focus" data-testid="screen-focus" data-kind="${card.kind}"${card === r ? '' : ' data-locked="1"'}>${bar('back', 'back', nav)}<div class="fx" data-testid="request-scroll"><div class="ib">${hero}${term(card)}${kv(focusList(card, many))}</div><div class="reqnote" role="status" data-testid="request-note" ${note && note !== 'Sending' ? '' : 'hidden'}>${noteHtml(note)}</div></div><div class="fb2"><div class="rdhint" data-testid="scroll-hint" hidden>${t('scrollHint')}</div>${card === r ? '' : `<div class="rdhint" data-testid="locked-note">${t('lockedNote')}</div>`}${allowRow(r, allow, busy)}<div class="pairbtn${card === r ? '' : ' lk'}"><button class="btn sec big" type="button" data-act="deny" data-testid="deny" ${busy ? 'disabled' : ''}>${denyInner(r, { sending: sending === 'deny' })}</button><button class="btn pri big" type="button" data-act="approve" data-testid="approve" ${busy ? 'disabled' : ''}>${approveInner(r, { sending: sending === 'approve', retry, standing, allow })}</button></div></div></section>`;
 }
+// Tablet: the list stays on the left, the request on the right.
+export const tablet = (left, right) => `<div class="tab2" data-testid="screen-tablet"><div class="pane">${left}</div><div class="pane r">${right}</div></div>`;
 
-// bottom sheets (modal-spec.md section 9)
-function sheetFrame({ id, hdrHtml, body, footer, label }) {
-  return `<div class="sheetwrap" data-act="sheet-bg" data-testid="${id}-wrap"><div class="sheet m" role="dialog" aria-modal="true" tabindex="-1" aria-label="${esc(label)}" data-testid="${id}"><div class="handle"></div><div class="hd">${hdrHtml}</div><div class="bd">${body}</div><div class="ft">${footer}</div></div></div>`;
+// ---------- sheets ----------
+function sheetFrame({ id, icon, cls = '', title, sub, body, foot }) {
+  const x = `<button class="x" type="button" data-act="sheet-close" data-testid="sheet-close" aria-label="${esc(t('close'))}">${ic('x', 16)}</button>`;
+  return `<div class="sheetwrap" data-act="sheet-bg" data-testid="${id}-wrap"><div class="sheet m" role="dialog" aria-modal="true" tabindex="-1" aria-label="${esc(title)}" data-testid="${id}"><div class="handle"></div><div class="hd">${hdr({ icon, cls, title, sub, end: x })}</div><div class="bd">${body}</div>${foot ? `<div class="ft row2">${foot}</div>` : ''}</div></div>`;
 }
-const xbtn = `<button class="x" type="button" data-act="sheet-close" data-testid="sheet-close" aria-label="${esc(t('close'))}">${ic('x', 16)}</button>`;
+/** Custom approval times must fit in a day. Never silently widen or round a choice. */
+export function customMinutes(hours, minutes) {
+  if (!/^\d{1,2}$/.test(hours) || !/^\d{1,2}$/.test(minutes) || +minutes > 59) return null;
+  const total = +hours * 60 + +minutes;
+  return total >= 1 && total <= 1440 ? total : null;
+}
+/** The choices of a request. `custom` draws the hours and minutes in their place. */
+export function sheetAllow({ title, value, always, minutes, custom = false }) {
+  if (custom) {
+    if (/^all:\d+$/.test(value)) minutes = +value.slice(4);
+    const field = (id, label, n, max) => `<label class="numf"><span>${label}</span><input class="num" type="number" inputmode="numeric" min="0" max="${max}" value="${n}" data-testid="allow-${id}" id="allow-${id}"></label>`;
+    return sheetFrame({
+      id: 'sheet-allow', icon: 'fingerprint', title: t('allowCustom'), sub: title,
+      body: `<div class="nums">${field('hours', t('hoursLabel'), Math.floor(minutes / 60), 24)}${field('minutes', t('minutesLabel'), minutes % 60, 59)}</div>`,
+      foot: `<button class="btn sec big" type="button" data-act="sheet-close" data-testid="allow-cancel">${t('cancel')}</button><button class="btn pri big" type="button" data-act="allow-custom-done" data-testid="allow-accept">${t('accept')}</button>`,
+    });
+  }
+  const option = (v, words, tid) => {
+    const on = v ? v === value : typed;
+    return `<button class="row opt${on ? ' on' : ''}" type="button" role="radio" aria-checked="${on}" data-act="${v ? 'allow-pick' : 'allow-custom'}"${v ? ` data-value="${esc(v)}"` : ''} data-testid="${tid}"><span>${esc(words)}</span>${on ? ic('check', 20) : ''}</button>`;
+  };
+  const length = `all:${minutes}`, typed = value.startsWith('all:') && value !== 'all:restart' && value !== length;
+  return sheetFrame({
+    id: 'sheet-allow', icon: 'fingerprint', title: t('choiceLabel'), sub: title,
+    body: `<div class="list flat" role="radiogroup">${option('once', t('allowOnce'), 'allow-once')}${always ? option('always', t('allowAlways'), 'allow-always') : ''}${option(length, allowWords(length), 'allow-all')}${option('all:restart', t('allowRestart'), 'allow-restart')}${option('', typed ? allowWords(value) : t('allowCustom'), 'allow-other')}</div>`,
+    foot: '',
+  });
+}
+/** One paired computer: { pairId, name, state, pairedOn, unlock, unlockNote, unlockBusy }. */
+export function sheetDevice(c) {
+  const unlock = c.unlock ? `<div class="list flat"><div class="row" data-testid="sheet-unlock-row" data-state="${c.unlock}">${hdr({ icon: 'lock', title: t('unlockTitle'), sub: t(UNLOCK_TEXT[c.unlock] || 'fromDevice'), whole: true, end: unlockSwitch(c, 'sheet-unlock-toggle') })}${unlockNote(c, true)}</div></div>` : '';
+  return sheetFrame({
+    id: 'sheet-device', icon: 'monitor', title: c.name, sub: [c.state, c.pairedOn ? t('pairedSub', c.pairedOn) : ''].filter(Boolean).join(' · '), body: unlock,
+    foot: `<button class="btn dngo big" type="button" data-act="unpair" data-pair="${esc(c.pairId)}" data-testid="unpair">${ic('unplug', 18)}${t('unpair')}</button>`,
+  });
+}
 export function sheetUnpair(name) {
   return sheetFrame({
-    id: 'sheet-unpair', label: t('unpair'),
-    hdrHtml: hdr({ icon: 'unplug', cls: 'err', title: t('unpair'), sub: name, end: xbtn, id: 'sheet-unpair' }),
-    body: `<p class="body"><span class="first">${esc(t('unpairLead', name))}</span></p><div class="list-d body"><div class="li">${t('unpair1')}</div><div class="li">${t('unpair2')}</div><div class="li">${t('unpair3')}</div></div>`,
-    footer: `<button class="btn sec" type="button" data-act="sheet-close" data-testid="unpair-cancel">${t('cancel')}</button><button class="btn dng" type="button" data-act="unpair-confirm" data-testid="unpair-confirm">${t('unpair')}</button>`,
+    id: 'sheet-unpair', icon: 'unplug', cls: 'err', title: t('unpairTitle', name), sub: t('unpairSub'),
+    body: `<p class="body">${t('unpairBody')}</p>`,
+    foot: `<button class="btn sec big" type="button" data-act="sheet-close" data-testid="unpair-cancel">${t('cancel')}</button><button class="btn dng big" type="button" data-act="unpair-confirm" data-testid="unpair-confirm">${t('unpair')}</button>`,
   });
 }
-// platform: 'ios' | 'android' | '' (unknown: both sets of steps)
-export function sheetInstall({ canPrompt, platform = '' }) {
-  const steps = (platform !== 'android' ? `<div class="li" data-testid="install-ios">${t('installIos')}</div><div class="li" data-testid="install-notify">${t('installNotify')}</div>` : '') + (platform !== 'ios' ? `<div class="li" data-testid="install-android">${t('installAndroid')}</div>` : '');
-  return sheetFrame({
-    id: 'sheet-install', label: t('install'),
-    hdrHtml: hdr({ icon: 'download', title: t('install'), sub: t('addHome'), end: xbtn, id: 'sheet-install' }),
-    body: `<p class="body"><span class="first">${t('installLead')}</span> ${t('installRest')}</p><div class="list-d body">${steps}</div>`,
-    footer: canPrompt
-      ? `<button class="btn sec" type="button" data-act="sheet-close" data-testid="install-cancel">${t('cancel')}</button><button class="btn pri" type="button" data-act="install-go" data-testid="install-go">${t('install')}</button>`
-      : `<button class="btn pri" type="button" data-act="sheet-close" data-testid="install-done">${t('done')}</button>`,
-  });
-}
-
-// Offered once after pairing; the passkey is asked only from the tap. `note` says why the last try did not work, and `busy` waits for the passkey.
-export function sheetUnlock(name, { note = '', busy = false } = {}) {
-  return sheetFrame({
-    id: 'sheet-unlock', label: t('unlockTitle'),
-    hdrHtml: hdr({ icon: 'lock', title: t('unlockTitle'), sub: name, end: xbtn, id: 'sheet-unlock' }),
-    body: `<p class="body"><span class="first">${esc(t('unlockLead', name))}</span> ${t('unlockRest')}</p>${note ? `<p class="note err" role="status" data-testid="unlock-note">${t(note)}</p>` : ''}`,
-    footer: `<button class="btn sec" type="button" data-act="sheet-close" data-testid="unlock-later">${t('notNow')}</button><button class="btn pri" type="button" data-act="unlock-on" data-testid="unlock-activate" ${busy ? 'disabled' : ''}>${busy ? '<span class="spin" aria-hidden="true"></span>' : ic('fingerprint', 20)}${t('activate')}</button>`,
-  });
-}
-
-// Asked once after pairing; the permission itself only from the tap.
-export function sheetNotify() {
-  return sheetFrame({
-    id: 'sheet-notify', label: t('notifications'),
-    hdrHtml: hdr({ icon: 'bell', title: t('notifications'), sub: t('notifySub'), end: xbtn, id: 'sheet-notify' }),
-    body: `<p class="body"><span class="first">${t('notifyLead')}</span> ${t('notifyRest')}</p>`,
-    footer: `<button class="btn sec" type="button" data-act="sheet-close" data-testid="notify-later">${t('notNow')}</button><button class="btn pri" type="button" data-act="notify-on" data-testid="notify-on">${t('turnOn')}</button>`,
-  });
+/** platform: 'ios' | 'android' | '' (unknown: both sets of steps). `before` is the iPhone's sheet before signing in. */
+export function sheetInstall({ canPrompt = false, platform = '', before = false } = {}) {
+  const ios = platform === 'android' ? [] : [['install-ios', t('installStep1')], ['', t('installStep2')], ['', t('installStep3')]];
+  const android = platform === 'ios' ? [] : [['install-android', t('installAndroid')]];
+  const steps = `<ol class="steps">${[...ios, ...android].map(([tid, text], i) => `<li${tid ? ` data-testid="${tid}"` : ''}><b>${i + 1}</b><span>${text}</span></li>`).join('')}</ol>`;
+  const foot = before
+    ? `<button class="btn sec big" type="button" data-act="install-skip" data-testid="install-skip">${t('installSkip')}</button>`
+    : canPrompt
+      ? `<button class="btn sec big" type="button" data-act="sheet-close" data-testid="install-cancel">${t('cancel')}</button><button class="btn pri big" type="button" data-act="install-go" data-testid="install-go">${t('install')}</button>`
+      : `<button class="btn sec big" type="button" data-act="sheet-close" data-testid="install-done">${t('done')}</button>`;
+  return sheetFrame({ id: 'sheet-install', icon: 'download', title: t('installVault'), sub: t(before ? 'installBefore' : 'addHome'), body: steps, foot });
 }
 
 // ---------- results ----------
-// kind -> title, glyph, line under the title ('' = none), badge style
+// kind -> title, glyph
 const RES = {
-  approved: ['rApproved', 'check', '', 'solid'],
-  allowed: ['rAllowed', 'check', '', 'solid'],
-  rejected: ['rRejected', 'ban', 'lRejected', 'bad'],
-  denied: ['rDenied', 'ban', 'lDenied', 'bad'],
-  expired: ['rExpired', 'clock', 'lExpired', 'dim'],
-  answered: ['rAnswered', 'info', '', 'dim'],
-  vault: ['rFailed', 'circleAlert', 'lFailed', 'bad'],
-  unlocked: ['rUnlocked', 'check', '', 'solid'],
+  approved: ['rApproved', 'check'],
+  allowed: ['rAllowed', 'check'],
+  rejected: ['rRejected', 'ban'],
+  denied: ['rDenied', 'ban'],
+  expired: ['rExpired', 'clock'],
+  answered: ['rAnswered', 'info'],
+  vault: ['rFailed', 'circleAlert'],
+  unlocked: ['rUnlocked', 'check'],
 };
 // "Answered elsewhere" says how it ended when the message says so (how: 'accepted' | 'denied'); a request that left the computer's queue ('replay')
 // tells the phone nothing about the answer.
 export function resultHead(kind, r, how = '') {
   const M = RES[kind];
-  // An unlock answered somewhere else opened Vault: that is what matters, wherever it was answered.
-  if (kind === 'answered' && how === 'accepted' && r.kind === 'unlock') return { title: t('rUnlocked'), icon: 'check', line: '', badge: M[3] };
-  if (kind === 'answered' && how === 'accepted') return { title: t('approvedOther'), icon: 'check', line: '', badge: M[3] };
-  if (kind === 'answered' && how === 'denied') return { title: t('rejectedOther'), icon: 'ban', line: '', badge: M[3] };
-  if (kind === 'answered') return { title: t('answeredOn', r.comp), icon: M[1], line: t('openVault'), badge: M[3] };
-  return { title: t(M[0]), icon: M[1], line: M[2] ? t(M[2]) : '', badge: M[3] };
+  // An unlock answered somewhere else opened Vault: that is what matters, wherever it was answered. The title says it all but the computer.
+  if (kind === 'unlocked' || (kind === 'answered' && how === 'accepted' && r.kind === 'unlock')) return { title: t('rUnlocked'), icon: 'check', line: r.comp };
+  if (kind === 'answered' && how === 'accepted') return { title: t('approvedOther'), icon: 'check', line: '' };
+  if (kind === 'answered' && how === 'denied') return { title: t('rejectedOther'), icon: 'ban', line: '' };
+  if (kind === 'answered') return { title: t('answeredOn', r.comp), icon: M[1], line: t('openVault') };
+  return { title: t(M[0]), icon: M[1], line: '' };
 }
 export const resultTitle = (k, r, how) => resultHead(k, r, how).title;
 // Result reasons are never raw codes.
 export const reasonText = (code) => { const R = t('reasons'); return typeof code === 'string' && Object.prototype.hasOwnProperty.call(R, code) ? R[code] : t('notAccepted'); };
-export function result(kind, r, { reason = '', at = Date.now(), how = '' } = {}) {
-  const M = RES[kind];
-  const h = resultHead(kind, r, how);
-  const line = h.line;
-  return `<section class="screen" id="screen-result" data-testid="screen-result" data-result="${kind}"><div class="center mid gap20"><div class="rbadge ${M[3]}">${ic(h.icon, M[3] === 'solid' ? 48 : 44, M[3] === 'solid' ? 2.4 : 1.8)}</div><div class="display" data-testid="result">${esc(h.title)}</div>${line ? `<p class="body narrow big"><span class="first">${esc(line)}</span></p>` : ''}
-<div class="card wide">${hdr({ icon: KINDS[r.kind].icon, title: titleOf(r), sub: r.sub, mono: r.mono, id: 'result-' + kind })}<div class="facts topgap">${fact(t('fComputer'), r.comp)}${fact(t('decided'), hhmm(at))}${reason ? `<div class="fact"><span class="l">${t('reason')}</span><span class="v" data-testid="result-reason">${esc(reason)}</span></div>` : ''}</div></div></div><div class="foot"><button class="btn pri" type="button" data-act="result-done" data-testid="result-done">${t('done')}</button></div></section>`;
+/** The results that close by themselves; a failure and an expiry stay until they are read. */
+export const closesAlone = (kind) => kind !== 'expired' && kind !== 'vault';
+// An SSH server gives up on a connection after about this long: an approval that comes later is kept, and the command has to be run again.
+const SSH_GIVES_UP = 120000;
+const sshLate = (kind, r) => (kind === 'approved' || kind === 'unlocked') && (r.kind === 'ssh' || (r.kind === 'unlock' && r.fields.waits === 'ssh')) && Date.now() - r.createdAt >= SSH_GIVES_UP;
+export function result(kind, r, { reason = '', how = '', next = false } = {}) {
+  const h = resultHead(kind, r, how), tone = kind === 'vault' ? 'bad' : ['approved', 'allowed', 'unlocked'].includes(kind) ? 'good' : 'quiet';
+  const line = kind === 'expired' ? t('expiredLine', Math.max(1, Math.round((r.expiresAt - r.createdAt) / 60000))) : reason ? (reason.endsWith('.') ? reason : `${reason}.`) : sshLate(kind, r) ? t('sshRepeat') : h.line || `${titleOf(r)} · ${r.comp}`;
+  const button = closesAlone(kind)
+    ? `<button class="btn sec big auto" type="button" data-act="result-done" data-testid="result-done"><i></i><span>${next ? t('nextRequest') : t('done')}</span></button>`
+    : `<button class="btn sec big" type="button" data-act="result-done" data-testid="result-done">${t('backToRequests')}</button>`;
+  return `<section class="screen glow ${tone}" id="screen-result" data-testid="screen-result" data-result="${kind}"><div class="scroll col"><div class="center mid"><div class="seal ${tone}">${ic(h.icon, 40, 2.2)}</div>${head(esc(h.title), `<span${reason ? ' data-testid="result-reason"' : ''}>${esc(line)}</span>`, { center: true, tid: 'result' })}</div></div><div class="foot">${button}</div></section>`;
 }
 
 // ---------- states ----------
-export function stateScreen(kind, { name, lastSeen, tabN, hasPrompt, unlocks = false }) {
+export function stateScreen(kind, { name, lastSeen, tabN }) {
   const S = {
-    offline: ['wifiOff', '', t('sOffline'), t('sOfflineA'), t('sOfflineB'), t('retry'), 'sec', 'warn', name, 'requests'],
-    unreachable: ['monitorOff', '', t('sUnreachable'), esc(t('sUnreachableA', name)), t(unlocks ? 'sUnreachableLocked' : 'sUnreachableB'), t('retry'), 'sec', 'err', name, 'requests'],
-    removed: ['unplug', 'err', t('sRemoved'), t('sRemovedA'), t('sRemovedB'), t('pair'), 'pri', 'dim', t('unpaired'), null],
+    offline: ['wifiOff', '', t('sOffline'), t('sOfflineB'), t('retry'), 'sec', 'refreshCw', 'warn', t('stOffline')],
+    unreachable: ['monitorOff', 'e', t('silentTitle', name), t('silentBody', hhmm(lastSeen || 0)), t('retry'), 'sec', 'refreshCw', 'err', t('stSilent')],
+    removed: ['unplug', 'e', t('removedTitle'), t('removedBody'), t('pair'), 'pri', 'plus', 'dim', t('stRemoved')],
   }[kind];
-  const lastSeenHtml = kind === 'unreachable' && lastSeen ? `<div class="facts neg">${fact(t('lastSeen'), hhmm(lastSeen))}</div>` : '';
-  const top = `<div class="top"><div><h1>${t('requests')}</h1></div>${chip(S[8], S[7])}</div>`;
-  return `<section class="screen" id="screen-state" data-testid="screen-state" data-state="${kind}">${top}<div class="scroll empty"><div class="center gap16 emptyin wide"><div class="bigico ${S[1]}">${ic(S[0], 32, 1.8)}</div><div class="display" data-testid="state">${S[2]}</div><p class="body narrow"><span class="first">${S[3]}</span> ${S[4]}</p>${lastSeenHtml}<button class="btn ${S[6]} fixed" type="button" data-act="${kind === 'removed' ? 'removed-pair' : 'state-retry'}" data-testid="${kind === 'removed' ? 'state-pair' : 'state-retry'}">${kind === 'removed' ? ic('plus', 20) : ic('refreshCw', 18)}${S[5]}</button></div></div>${S[9] ? tabs('requests', tabN) : ''}</section>`;
+  const removed = kind === 'removed';
+  return `<section class="screen" id="screen-state" data-testid="screen-state" data-state="${kind}">${withTabs(`<div class="top2"><h1>${t('requests')}</h1>${dev(name, S[7], S[8], 'chip')}</div><div class="scroll empty"><div class="center emptyin"><div class="calm ${S[1]}">${ic(S[0], 32, 1.8)}</div>${head(esc(S[2]), esc(S[3]), { center: true, tid: 'state' })}<button class="btn ${S[5]} mini" type="button" data-act="${removed ? 'removed-pair' : 'state-retry'}" data-testid="${removed ? 'state-pair' : 'state-retry'}">${ic(S[6], 18)}${S[4]}</button></div></div>`, 'requests', tabN)}</section>`;
 }
 
-// ---------- history ----------
-const OUT = { unlocked: ['rUnlocked', 'ok'], approved: ['rApproved', 'ok'], allowed: ['rAllowed', 'ok'], rejected: ['rRejected', 'no'], failed: ['rFailed', 'wn'], denied: ['rDenied', 'no'], expired: ['rExpired', 'ex'] };
+// ---------- history: the outcome is a mark on the icon, so no title is cut ----------
+const OUT = { auto: ['hAuto', 'good', 'check'], unlocked: ['hUnlocked', 'good', 'check'], approved: ['rApproved', 'good', 'check'], allowed: ['rAllowed', 'good', 'check'], rejected: ['rRejected', 'bad', 'x'], denied: ['rDenied', 'bad', 'x'], failed: ['rFailed', 'warn', 'circleAlert'], expired: ['rExpired', 'quiet', 'clock'] };
 export const FILTERS = [['all', 'fAll'], ['approved', 'fApproved'], ['declined', 'fRejected'], ['failed', 'fFailedF'], ['expired', 'fExpiredF']];
-export const inFilter = (h, f) => f === 'all' || (f === 'approved' && (h.outcome === 'approved' || h.outcome === 'allowed' || h.outcome === 'unlocked')) || (f === 'declined' && (h.outcome === 'rejected' || h.outcome === 'denied')) || (f === 'failed' && h.outcome === 'failed') || (f === 'expired' && h.outcome === 'expired');
+export const inFilter = (h, f) => f === 'all' || (f === 'approved' && (h.outcome === 'approved' || h.outcome === 'allowed' || h.outcome === 'unlocked' || h.outcome === 'auto')) || (f === 'declined' && (h.outcome === 'rejected' || h.outcome === 'denied')) || (f === 'failed' && h.outcome === 'failed') || (f === 'expired' && h.outcome === 'expired');
 function dayLabel(ms, now) {
-  const tr = t, d = new Date(ms), tn2 = new Date(now);
+  const d = new Date(ms), today = new Date(now);
   const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((day(tn2) - day(d)) / 86400000);
-  if (diff === 0) return tr('today');
-  if (diff === 1) return tr('yesterday');
-  return dateText(ms, d.getFullYear() !== tn2.getFullYear());
+  const diff = Math.round((day(today) - day(d)) / 86400000);
+  if (diff === 0) return t('today');
+  if (diff === 1) return t('yesterday');
+  return dateText(ms, d.getFullYear() !== today.getFullYear());
 }
+const historyRow = (h) => {
+  const [label, tone, glyph] = OUT[h.outcome] || OUT.failed;
+  const what = h.kind === 'run' && typeof h.cmd === 'string' ? cmdShort(h.cmd) : subShort(h.sub);
+  return `<div class="row" data-testid="history-row" data-outcome="${esc(h.outcome)}"><div class="mk ${tone}" aria-hidden="true">${ic(glyph, 12, 3)}</div>${hdr({ icon: (KINDS[h.kind] || KINDS.generic).icon, title: titleOf(h), sub: [t(label), what].filter(Boolean).join(' · '), end: `<span class="tm">${hhmm(h.at)}</span>` })}</div>`;
+};
 export function history(entries, filter, now, tabN) {
   const rows = entries.filter((h) => inFilter(h, filter));
   const groups = [];
   for (const h of rows) { const l = dayLabel(h.at, now); const g = groups[groups.length - 1]; if (g && g[0] === l) g[1].push(h); else groups.push([l, [h]]); }
-  let k = 0;
-  const chips = FILTERS.map(([id, l]) => `<button class="chip fchip ${filter === id ? 'on' : ''}" type="button" data-act="filter" data-f="${id}" data-testid="filter-${id}" ${filter === id ? 'aria-pressed="true"' : 'aria-pressed="false"'}>${t(l)}</button>`).join('');
-  const bodyHtml = rows.length
-    ? groups.map(([d, hs]) => `<div class="sect"><span>${d}</span></div><div class="list">${hs.map((h) => `<div class="row" data-testid="history-row" data-outcome="${h.outcome}">${hdr({ icon: (KINDS[h.kind] || KINDS.generic).icon, title: titleOf(h), sub: subShort(h.sub), mono: h.kind === 'ssh', third: h.kind === 'run' && typeof h.cmd === 'string' ? cmdShort(h.cmd) : '', end: `<div class="res"><b class="${OUT[h.outcome][1]}">${t(OUT[h.outcome][0])}</b><i>${hhmm(h.at)}</i></div>`, id: 'hist' + (k++) })}</div>`).join('')}</div>`).join('')
-    : `<div class="center gap16 emptyin"><div class="bigico">${ic('history', 32, 1.8)}</div><div class="display h24" data-testid="history-empty">${t('empty')}</div><p class="body narrow"><span class="first">${t('noHistory')}</span> ${t('noHistoryRest')}</p></div>`;
-  return `<section class="screen" id="screen-history" data-testid="screen-history"><div class="top"><div><h1>${t('history')}</h1></div></div><div class="chips">${chips}</div><div class="scroll ${rows.length ? '' : 'empty'}">${bodyHtml}</div>${tabs('history', tabN)}</section>`;
+  const chips = entries.length ? `<div class="chips">${FILTERS.map(([id, l]) => `<button class="fchip ${filter === id ? 'on' : ''}" type="button" data-act="filter" data-f="${id}" data-testid="filter-${id}" aria-pressed="${filter === id}">${t(l)}</button>`).join('')}</div>` : '';
+  const body = rows.length
+    ? `<div class="scroll"><div class="cols">${groups.map(([d, hs]) => `<div class="blk"><div class="sect"><span>${d}</span></div><div class="list">${hs.map(historyRow).join('')}</div></div>`).join('')}</div></div>`
+    : `<div class="scroll empty"><div class="center emptyin"><div class="calm">${ic('history', 32, 1.8)}</div>${head(t('noHistory'), t('noHistoryRest'), { center: true, tid: 'history-empty' })}</div></div>`;
+  return `<section class="screen" id="screen-history" data-testid="screen-history">${withTabs(`<div class="top2"><h1>${t('history')}</h1></div>${chips}${body}`, 'history', tabN)}</section>`;
 }
 
 // ---------- settings ----------
-const NOTIFY = { on: 'nOn', off: 'nOff', blocked: 'nBlocked', unsupported: 'nUnsupported', home: 'nHome' };
-const UNLOCK = { on: 'uOn', ready: 'uReady', off: 'uOff', none: 'uNone', repair: 'uRepair' };
-// Unlocking, under each computer: its state and the one action it takes. A pair of an earlier build has nothing to turn on.
-const unlockRow = (c) => (c.unlock ? `<div class="urow" data-testid="unlock-row" data-pair="${esc(c.pairId)}" data-state="${c.unlock}"><div class="utx"><span class="ul">${t('unlockTitle')}</span><span class="us">${t(UNLOCK[c.unlock])}</span></div>${c.unlock === 'off' ? `<button class="btn ghost" type="button" data-act="unlock-on" data-pair="${esc(c.pairId)}" data-testid="unlock-toggle" ${c.unlockBusy ? 'disabled' : ''}>${t('activate')}</button>` : c.unlock === 'on' || c.unlock === 'ready' ? `<button class="btn ghost" type="button" data-act="unlock-off" data-pair="${esc(c.pairId)}" data-testid="unlock-toggle">${t('turnOff')}</button>` : ''}</div>${c.unlockNote || c.unlock === 'none' ? `<p class="note err" role="status" data-testid="unlock-note">${t(c.unlockNote || 'uNoPrf')}</p>` : ''}` : '');
-/** `computers`: { pairId, name, state, dot, pairedOn, unlock, unlockNote, unlockBusy } per paired computer; `notify` is one of the keys above. */
-export function settings({ email, computers, notify, notifyNote = '', standalone, version, tabN }) {
-  const comp = computers.map((c, i) => `<div class="row" data-testid="computer" data-pair="${esc(c.pairId)}">${hdr({ icon: 'monitor', title: c.name, sub: c.state, third: c.pairedOn ? t('pairedOn', c.pairedOn) : '', id: 'set-computer-' + i, whole: true, end: `<button class="btn ghost d" type="button" data-act="unpair" data-pair="${esc(c.pairId)}" data-testid="unpair">${t('unpair')}</button>` })}${unlockRow(c)}</div>`).join('');
-  const add = `<div class="row"><button class="addrow add" type="button" data-act="settings-pair" data-testid="settings-pair">${hdr({ icon: 'plus', title: computers.length ? t('addComputer') : t('pair'), id: 'set-add' })}</button></div>`;
-  const toggle = notify === 'on' ? `<button class="btn ghost" type="button" data-act="notify-off" data-testid="notify-toggle">${t('turnOff')}</button>` : notify === 'off' ? `<button class="btn ghost" type="button" data-act="notify-on" data-testid="notify-toggle">${t('turnOn')}</button>` : '';
-  const install = standalone ? '' : `<div class="sect"><span>${t('install')}</span></div><div class="list"><div class="row"><button class="addrow" type="button" data-act="install" data-testid="install-row">${hdr({ icon: 'download', title: t('install'), sub: t('addHome'), id: 'set-install', end: `<span class="chev">${ic('chevronRight', 18)}</span>` })}</button></div></div>`;
-  return `<section class="screen" id="screen-settings" data-testid="screen-settings"><div class="top tight"><div><h1>${t('settings')}</h1></div></div><div class="scroll"><div class="list"><div class="row" data-testid="account">${hdr({ icon: 'userRound', title: t('account'), sub: email, id: 'set-account', whole: true })}</div><button class="row line signout" type="button" data-act="signout" data-testid="signout">${t('signOut')}</button></div>
-<div class="sect"><span>${t('computers')}</span></div><div class="list" data-testid="computers">${comp}${add}</div>
-<div class="sect"><span>${t('notifications')}</span></div><div class="list"><div class="row" data-testid="notify" data-state="${notify}">${hdr({ icon: 'bell', title: t('notifications'), sub: t(NOTIFY[notify]), id: 'set-notify', whole: true, end: toggle })}${notifyNote ? `<p class="note err" role="status" data-testid="notify-note">${t(notifyNote)}</p>` : ''}</div></div>
-<div class="sect"><span>${t('security')}</span></div><div class="list"><div class="row line">${t('passkey')}<span class="val">${t('required')}</span></div></div>${install}
-<p class="ver" data-testid="version">${esc(version)}</p></div>${tabs('settings', tabN)}</section>`;
+// Under each computer, its unlocking: a switch where there is one to turn, words where there is not.
+function unlockLine(c) {
+  if (!c.unlock) return '';
+  const words = UNLOCK_TEXT[c.unlock];
+  return `<div class="row sub" data-testid="unlock-row" data-pair="${esc(c.pairId)}" data-state="${c.unlock}"><span class="ul">${t('unlockTitle')}${words ? `<small>${t(words)}</small>` : ''}</span>${unlockSwitch(c)}</div>${unlockNote(c)}`;
+}
+/** `computers`: { pairId, name, state, dot, unlock, unlockNote, unlockBusy } per paired computer; `notify` is 'on', 'off', 'blocked', 'unsupported' or 'home'. */
+export function settings({ email, computers, notify, notifyNote = '', install, version, tabN }) {
+  const comp = computers.map((c) => `<div class="pc"><div class="row" data-testid="computer">${hdr({ icon: 'monitor', title: c.name, sub: c.state, whole: true, end: `<button class="dots" type="button" data-act="device" data-pair="${esc(c.pairId)}" data-testid="computer-options" aria-label="${esc(t('optionsFor', c.name))}">${ic('ellipsis', 20)}</button>` })}</div>${unlockLine(c)}</div>`).join('');
+  const add = `<button class="row nav" type="button" data-act="settings-pair" data-testid="settings-pair">${hdr({ icon: 'plus', cls: 'gold', title: computers.length ? t('pairAnother') : t('pairTitle') })}</button>`;
+  const installRow = install ? `<button class="install" type="button" data-act="install" data-testid="install-row">${hdr({ icon: 'download', title: t('installVault'), sub: t(notify === 'home' ? 'installSub' : 'addHome'), whole: true, end: chevron() })}</button>` : '';
+  return `<section class="screen" id="screen-settings" data-testid="screen-settings">${withTabs(`<div class="top2"><h1>${t('settings')}</h1></div><div class="scroll"><div class="cols">${installRow ? `<div class="blk">${installRow}</div>` : ''}<div class="blk"><div class="sect ${install ? '' : 'first'}"><span>${t('computers')}</span></div><div class="list" data-testid="computers">${comp}${add}</div></div>
+<div class="blk"><div class="sect"><span>${t('notifications')}</span></div><div class="list"><div class="row" data-testid="notify" data-state="${notify}">${hdr({ icon: 'bell', title: t('newRequests'), sub: t(NOTIFY_TEXT[notify] || 'tellHere'), whole: true, end: notifySwitch(notify) })}${rowNote(notifyNote, 'notify-note')}</div></div></div>
+<div class="blk"><div class="sect"><span>${t('account')}</span></div><div class="list"><div class="row" data-testid="account">${hdr({ icon: 'userRound', title: 'Cosmic', sub: email, whole: true, end: `<button class="lnk" type="button" data-act="signout" data-testid="signout">${t('signOut')}</button>` })}</div></div></div></div>
+<p class="ver" data-testid="version">${esc(version)}</p></div>`, 'settings', tabN)}</section>`;
 }
 
 export function unsupported() {
-  return `<section class="screen" id="screen-unsupported" data-testid="screen-unsupported"><div class="center mid gap20"><div class="rbadge bad">${ic('triangleAlert', 44, 1.8)}</div><div class="display" data-testid="unsupported">${t('unsupported')}</div><p class="body narrow big"><span class="first">${t('unsupportedA')}</span> ${t('unsupportedB')}</p></div></section>`;
+  return `<section class="screen" id="screen-unsupported" data-testid="screen-unsupported"><div class="center mid"><div class="seal bad">${ic('triangleAlert', 40, 1.8)}</div>${head(t('unsupported'), t('unsupportedBody'), { center: true, tid: 'unsupported' })}</div></section>`;
 }

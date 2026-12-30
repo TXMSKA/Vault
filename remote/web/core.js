@@ -5,6 +5,13 @@ import { unlockKeyBytes, importUnlockKey } from './protocol/unlock.js';
 import { normalizeCode, isCode } from './protocol/code.js';
 export { b64u, unb64u, sha256, utf8, deriveKeys, seal, unseal, normalizeCode, isCode };
 
+/** An answer or a withdrawn request leaves no timeout behind. */
+export async function answerWithin(wait, ms) {
+  let timer;
+  try { return await Promise.race([wait, new Promise((resolve) => { timer = setTimeout(() => resolve(null), ms); })]); }
+  finally { clearTimeout(timer); }
+}
+
 /** What a pairing keeps from its secret: the relay token and the envelope keys, the unlock one included; none of them can be read back. */
 export async function pairKeys(S) {
   const bytes = await unlockKeyBytes(S);
@@ -129,7 +136,7 @@ export function parseRequest(raw, fallbackComputer) {
   const f = {};
   if (r.fields && typeof r.fields === 'object' && !Array.isArray(r.fields)) {
     // Every field is kept whole, never cut: the passkey signs the whole request.
-    for (const k of ['agent', 'project', 'folder', 'target', 'app', 'key', 'caller', 'label', 'sha256', 'computer', 'site', 'account', 'passkey', 'reason', 'waits', 'action', 'what', 'epk']) {
+    for (const k of ['agent', 'project', 'folder', 'target', 'app', 'key', 'caller', 'label', 'sha256', 'computer', 'site', 'account', 'passkey', 'reason', 'waits', 'action', 'what', 'epk', 'about', 'whole', 'apart', 'once']) {
       const v = str(r.fields[k], 16000);
       if (v !== null) f[k] = v;
     }

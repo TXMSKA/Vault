@@ -1,7 +1,14 @@
 // The phone app's request parsing, without a browser: what the passkey signs is what the person can see, whole.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRequest } from '../web/core.js';
+import { parseRequest, answerWithin } from '../web/core.js';
+
+test('an answer clears its timer and a missing answer times out', async (t) => {
+  const clear = t.mock.method(globalThis, 'clearTimeout');
+  assert.equal(await answerWithin(Promise.resolve('done'), 5000), 'done');
+  assert.equal(clear.mock.callCount(), 1);
+  assert.equal(await answerWithin(new Promise(() => {}), 1), null);
+});
 
 const base = { id: 'a'.repeat(32), kind: 'run', action: 'Run 1 command', detail: 'Agent · project', createdAt: 1, expiresAt: Date.now() + 60000, nonce: 'n' };
 

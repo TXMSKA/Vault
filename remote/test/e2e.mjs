@@ -10,9 +10,10 @@ import { pathToFileURL } from 'node:url';
 import { newEntry } from 'vault-core';
 import {
   ROOT, log, sleep, waitFor, ok, runCase, res, b64u, unb64u, secrets, launchChrome, closeBrowser, hasBrowser, navigate, evaluate,
-  click, exists, visible, textOf, count, screen, waitScreen, setCode, consoleLog, cdp, setViewport, reload, listeners,
+  click, exists, visible, textOf, count, screen, waitScreen, setCode, consoleLog, cdp, setViewport, reload, listeners, phoneState,
 } from './harness.mjs';
 import { startQuantum } from './quantum-fake.mjs';
+import { encodeQr } from '../../packages/app/src/renderer/qr.ts';
 import { readVapid, startPush, subscriber } from './push-fake.mjs';
 
 // Screens for review, only when asked: each at the usual phone size, the smallest ones and the largest, then back to the usual one.
@@ -21,6 +22,8 @@ const SHOTS = process.env.E2E_SHOTS;
 async function shot(name, prep) {
   if (!SHOTS) return;
   await sleep(400);
+  const held = (await screen()) === 'screen-result';
+  if (held) await evaluate(`(Object.defineProperty(document, 'hidden', { get: () => true, configurable: true }), document.dispatchEvent(new Event('visibilitychange')), true)`);
   for (const [width, height] of [[390, 844], [320, 568], [360, 640], [430, 932]]) {
     await setViewport(width, height); await sleep(1200); // a resize redraws the screen, and its entrance animation ends first
     if (prep) { await prep(); await sleep(400); }
@@ -28,6 +31,17 @@ async function shot(name, prep) {
     await writeFile(join(SHOTS, `phone-${name}-${width}x${height}.png`), Buffer.from(data, 'base64'));
   }
   await setViewport(390, 844);
+  if (held) await evaluate(`(delete document.hidden, document.dispatchEvent(new Event('visibilitychange')), true)`);
+}
+// The same at the tablet sizes of the sketch, then back to the phone.
+async function shotWide(name) {
+  if (!SHOTS) return;
+  for (const [width, height] of [[1024, 768], [768, 1024]]) {
+    await setViewport(width, height); await sleep(1200);
+    const { data } = await cdp('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(SHOTS, `tablet-${name}-${width}x${height}.png`), Buffer.from(data, 'base64'));
+  }
+  await setViewport(390, 844); await sleep(600);
 }
 
 const repo = join(ROOT, '..');
@@ -37,9 +51,21 @@ const { deriveKeys, seal, unseal } = await imp('remote/protocol/envelope.js');
 const { startService } = await imp('packages/service/src/server.ts');
 const { connect } = await imp('packages/client/dist/index.js');
 
+// What the fake camera shows: a QR drawn by the project's own encoder, or a blank card for no text. Three frames, which Chrome plays in a loop.
+function qrVideo(text) {
+  const width = 640, height = 480, luma = Buffer.alloc(width * height, 235);
+  if (text) {
+    const qr = encodeQr(text), px = Math.floor(400 / (qr.size + 8)), left = Math.floor((width - qr.size * px) / 2), top = Math.floor((height - qr.size * px) / 2);
+    for (let y = 0; y < qr.size * px; y++) for (let x = 0; x < qr.size * px; x++) if (qr.modules[Math.floor(y / px)][Math.floor(x / px)]) luma[(top + y) * width + left + x] = 20;
+  }
+  const chroma = Buffer.alloc((width * height) / 2, 128), frame = Buffer.concat([Buffer.from('FRAME\n'), luma, chroma]);
+  return Buffer.concat([Buffer.from(`YUV4MPEG2 W${width} H${height} F10:1 Ip A1:1 C420jpeg\n`), frame, frame, frame]);
+}
+
 const password = randomBytes(30).toString('base64');
 const scratch = await mkdtemp(join(resolve(tmpdir()), 'remote-e2e-'));
 const home = join(scratch, 'home');
+const CAM = join(scratch, 'camera.y4m');
 const clients = [];
 let relay, service, ui, agent, S = null, pairId = null;
 let quantum, push, second;
@@ -84,7 +110,7 @@ globalThis.fetch = async (url, init) => {
   for (const m of json.messages) {
     let msg = null;
     try { msg = await unseal(ctx, 'vault', m.body); } catch { continue; }
-    if (msg.type !== 'approval') continue;
+    if (msg.type !== 'approval' || !msg.signature) continue;
     const sig = Buffer.from(unb64u(msg.signature)); sig[sig.length - 1] ^= 1;
     m.body = await seal(ctx, 'vault', { ...msg, signature: b64u(sig) });
     changed = true;
@@ -97,8 +123,17 @@ const rowsOf = () => evaluate(`[...document.querySelectorAll('[data-testid="requ
 const tab = (name) => evaluate(`document.querySelector('[data-testid="tab-${name}"]').click()`);
 const submitRun = (commands = [[process.execPath, '-e', '']]) => agent.runs.submit({ project: 'e2e-project', commands, cwd: scratch, env: {} });
 const status = async (id) => (await agent.runs.get(id)).status;
-const phoneRows = async (n) => waitFor(async () => (await count('[data-testid="request-row"]')) === n, 20000, 200);
+const pendingIs = (n) => waitFor(async () => (await phoneState())?.pending === n, 20000, 200);
+// The rows are on the list: a request that opened by itself is gone back from.
+async function toRows() { if ((await screen()) === 'screen-focus') { await click('back'); await waitScreen('screen-list', 5000); } }
+async function phoneRows(n) {
+  if (!(await pendingIs(n))) return null;
+  if (!n) return true;
+  await sleep(150); await toRows();
+  return waitFor(async () => (await count('[data-testid="request-row"]')) === n, 5000, 100);
+}
 async function openFirstRow() {
+  await toRows();
   const r = await rowsOf();
   if (!r.length) return false;
   await evaluate(`document.querySelector('[data-testid="request-row"]').click()`);
@@ -117,6 +152,13 @@ async function toList() {
     await sleep(250);
   }
   return false;
+}
+// Unpair sits in the computer's own sheet, opened from its row in Settings.
+async function unpairAt(i = 0) {
+  await evaluate(`document.querySelectorAll('[data-testid="computer-options"]')[${i}].click()`);
+  await waitFor(() => exists('sheet-device'), 3000, 100);
+  await click('unpair');
+  await waitFor(() => exists('sheet-unpair'), 3000, 100);
 }
 // Plays a message from the Vault to the paired phone (as the service seals it), to stand for what only a second phone could cause.
 async function toPhone(msg) {
@@ -147,7 +189,8 @@ async function main() {
   await cli.apps.allow('e2e-agent', { masterPassword: password });
   // The project the runs name: without its values a run cannot start.
   const env = newEntry('env'); env.title = 'e2e-project'; env.fields = [{ id: 'E2E_VALUE', name: '', value: 'synthetic', secret: true }]; await ui.entries.save(env, 0);
-  await launchChrome();
+  await writeFile(CAM, qrVideo(''));
+  await launchChrome({ args: ['--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${CAM}`] });
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: pushStub(`${push.origin}/send/phone`) });
 
   await runCase('1 pairing by QR', async () => {
@@ -175,23 +218,14 @@ async function main() {
     // An old local flag is not a session.
     await evaluate(`localStorage.setItem('vault-session', '{"sim":true}')`); await reload();
     ok('the old flag does not sign in', !!(await waitScreen('screen-welcome', 8000)) && (await evaluate(`localStorage.getItem('vault-session')`)) === null);
-    if (SHOTS) {
-      await click('signin'); await waitScreen('screen-pair', 15000);
-      // Scan chosen in headless Chrome: there is no camera or detector, so the screen says scanning is not available.
-      await click('pair-scan');
-      ok('scan screen', !!(await waitScreen('screen-scan', 5000)));
-      const note = await waitFor(async () => { const t = (await textOf('scan-note')) || ''; return /not available|unavailable/i.test(t) ? t : null; }, 8000, 150);
-      ok('scan says it is not available here', !!note, await textOf('scan-note')); await shot('scan-unavailable');
-      for (const w of [320, 390]) {
-        await setViewport(w, 568); await sleep(1200);
-        const gap = await evaluate(`(()=>{const b=document.querySelector('[data-testid="scan-close"]').getBoundingClientRect();return innerWidth-b.right})()`);
-        ok(`the scan close button keeps 16 px on the right at ${w}`, Math.round(gap) >= 16, String(gap));
-      }
-      await setViewport(390, 844); await sleep(600);
-      await click('scan-close');
-      ok('back on the pair screen', !!(await waitScreen('screen-pair', 5000)));
-      await click('pair-back'); await waitScreen('screen-settings', 5000); await click('signout'); await waitScreen('screen-welcome', 8000);
-    }
+    // The camera refused: the card says so and the code still works.
+    await click('signin'); await waitScreen('screen-pair', 15000);
+    await cdp('Browser.setPermission', { origin, permission: { name: 'camera' }, setting: 'denied' }, undefined);
+    await click('pair-scan');
+    ok('a refused camera says it is unavailable', !!(await waitFor(async () => (await textOf('scan-note')) === 'Camera unavailable', 8000, 150)), await textOf('scan-note'));
+    ok('and the code boxes still take a code', await evaluate(`(()=>{const f=[...document.querySelectorAll('.field')];return f.length===3&&f.every((x)=>!x.readOnly&&!x.disabled)})()`));
+    await shot('pair-no-camera');
+    await click('pair-back'); await waitScreen('screen-settings', 5000); await click('signout'); await waitScreen('screen-welcome', 8000);
     await navigate('about:blank');
     await navigate(p.link);
     ok('a pairing link opened signed out asks to sign in first', !!(await waitScreen('screen-welcome', 10000)));
@@ -206,21 +240,18 @@ async function main() {
     ok('the computer says paired', !!w);
     const phones = await ui.remote.phones();
     ok('one phone listed', phones.length === 1 && typeof phones[0].name === 'string', JSON.stringify(phones.map((x) => Object.keys(x))));
+    ok('the paired screen offers notifications, and asked for nothing by itself', (await evaluate(`document.querySelector('[data-testid="notify"]').dataset.state`)) === 'off' && (await evaluate(`document.querySelector('[data-testid="notify-toggle"]').getAttribute('aria-checked')`)) === 'false' && (await evaluate('Notification.permission')) === 'default');
+    ok('no sheet opens by itself after a pairing', !(await evaluate(`!!document.querySelector('#layer .sheet')`)));
+    await click('notify-toggle');
+    ok('the switch turns notifications on where it is', !!(await waitFor(async () => (await evaluate(`document.querySelector('[data-testid="notify-toggle"]')?.getAttribute('aria-checked')`)) === 'true' && service.remote.phonesList.some((ph) => ph.push), 10000, 150)) && (await screen()) === 'screen-paired');
+    await click('notify-toggle');
+    ok('and off again', !!(await waitFor(() => service.remote.phonesList.every((ph) => !ph.push), 10000, 150)));
     await click('paired-done');
     ok('list', !!(await waitScreen('screen-list', 8000)));
-    // Not running as an installed app: the install guide opens once, by itself, after the first pairing.
-    ok('the install sheet opens by itself after pairing', !!(await waitFor(() => exists('sheet-install'), 5000, 100)));
-    ok('it carries the Add to Home Screen steps', await evaluate(`/Add to Home Screen/.test(document.querySelector('[data-testid="sheet-install"]').textContent) && !!document.querySelector('[data-testid="install-ios"]')`));
-    await shot('install-sheet');
-    await click('sheet-close');
-    ok('and closes', !!(await waitFor(async () => !(await exists('sheet-install')), 5000, 100)), await evaluate(`document.getElementById('layer').innerHTML.slice(0, 200)`));
-    ok('then notifications are offered once, with the permission only from the tap', !!(await waitFor(() => exists('sheet-notify'), 5000, 100)) && (await evaluate('Notification.permission')) === 'default');
-    await shot('notify-sheet');
-    await click('notify-later');
-    await waitFor(async () => !(await exists('sheet-notify')), 5000, 100);
-    ok('the settings row still opens it', await (async () => { await tab('settings'); await waitScreen('screen-settings', 5000); await click('install-row'); const o = !!(await waitFor(() => exists('sheet-install'), 3000, 100)); await click('sheet-close'); await waitFor(async () => !(await exists('sheet-install')), 3000, 100); await tab('requests'); await waitScreen('screen-list', 5000); return o; })());
+    ok('the list shows the request that waited', (await count('[data-testid="request-row"]')) === 1);
     await reload();
-    ok('after a reload the list is back and the sheet does not open again', !!(await waitScreen('screen-list', 10000)) && (await sleep(800), !(await exists('sheet-install'))));
+    ok('when the app opens again, the one request is open by itself', !!(await waitScreen('screen-focus', 10000)) && !(await evaluate(`!!document.querySelector('#layer .sheet')`)), await screen());
+    await toRows();
     if (SHOTS) { await tab('history'); ok('history tab', !!(await waitScreen('screen-history', 5000))); await sleep(400); await shot('history-empty'); await tab('requests'); await waitScreen('screen-list', 5000); }
     ok('the request that waited during pairing is on the phone', !!(await phoneRows(1)), JSON.stringify(await rowsOf())); await shot('list-one');
     await ui.runs.reject(early.id);
@@ -239,7 +270,7 @@ async function main() {
     ok('the card shows the whole command as typed', JSON.stringify(shown) === JSON.stringify([typed]), JSON.stringify(shown));
     await shot('card-run');
     ok('there is no Details toggle', !(await exists('details-open')));
-    ok('the card shows Folder, Computer and Asked', await evaluate(`(()=>{const l=[...document.querySelectorAll('.ibf .fact .l')].map((e)=>e.textContent);return l.join()==='Folder,Computer,Asked'})()`));
+    ok('the card shows the folder, and names no computer while there is one', await evaluate(`(()=>{const l=[...document.querySelectorAll('.ibf .fact .l')].map((e)=>e.textContent);return l.join()==='Folder'})()`));
     ok('Approve is enabled at once on a request that fits', !(await evaluate(`document.querySelector('[data-testid="approve"]').disabled`)));
     if (SHOTS) {
       // The answer is held on its way to the Vault so the phone can be shot while it approves (the three sizes take a few seconds).
@@ -269,6 +300,9 @@ async function main() {
   });
 
   await runCase('4 a tampered signature is rejected and the request stays', async () => {
+    // The approval before this one left the phone confirmed, and a standing answer signs nothing: it asks every time while a signature is tampered with.
+    await ui.settings.set({ ...await ui.settings.get(), phoneMinutes: 0 });
+    await sleep(4000);
     const r = await submitRun();
     ok('the card reaches the phone', !!(await phoneRows(1)));
     ok('opens', await openFirstRow());
@@ -281,6 +315,7 @@ async function main() {
     await click('result-done');
     await ui.runs.reject(r.id);
     ok('cleaned up on the computer', (await status(r.id)) === 'rejected');
+    await ui.settings.set({ ...await ui.settings.get(), phoneMinutes: 'computer' }, { masterPassword: password });
     await toList();
   });
 
@@ -292,7 +327,7 @@ async function main() {
     await ui.runs.reject(r.id);
     const t = await resultText();
     ok('phone shows that it was answered on the computer', /^Answered on .+/.test(t || ''), t);
-    ok('and says where to see the result', /Open Vault on the computer to see the result/.test((await evaluate(`document.querySelector('[data-testid="screen-result"]').textContent`)) || ''));
+    ok('and says where to see the result', /Open Vault on the device to see the result/.test((await evaluate(`document.querySelector('[data-testid="screen-result"]').textContent`)) || ''));
     await shot('result-already-answered');
     await click('result-done');
     ok('the card is gone', !!(await phoneRows(0)));
@@ -325,7 +360,7 @@ async function main() {
     await cli.unlock(password); await sleep(3000); // a few polls, so the late denial has reached the Vault
     // The late denial is not applied; the card stays on, or comes back to, the phone while the computer still holds the request.
     ok('the late denial was not applied', (await status(r.id)) === 'pending', await status(r.id));
-    ok('the card is on the phone while the computer holds it', !!(await waitFor(async () => (await rowsOf()).some((row) => row.id === r.id), 20000, 250)), JSON.stringify(await rowsOf()));
+    ok('the card is on the phone while the computer holds it', !!(await waitFor(async () => (await toRows(), (await rowsOf()).some((row) => row.id === r.id)), 20000, 250)), JSON.stringify(await rowsOf()));
     await ui.runs.reject(r.id);
     ok('cleaned up on the computer', (await status(r.id)) === 'rejected');
     await toList();
@@ -337,7 +372,8 @@ async function main() {
     await toList(); await waitFor(async () => (await count('[data-testid="request-row"]')) === 0, 15000, 250);
     const a = await submitRun(), b = await submitRun();
     ok('both cards reach the phone', !!(await phoneRows(2)));
-    for (const [r, ended, title] of [[a, 'approved', 'Approved on another phone'], [b, 'rejected', 'Rejected on another phone']]) {
+    for (const [r, ended, title] of [[a, 'approved', 'Approved on another device'], [b, 'rejected', 'Rejected on another device']]) {
+      await toList();
       await evaluate(`document.querySelector('[data-testid="request-row"][data-id="${r.id}"]').click()`);
       ok('opens', !!(await waitScreen('screen-focus', 5000)));
       // What the Vault sends the other phones once one phone answered: status "rejected", reason "replay", and how it ended, for display only.
@@ -369,7 +405,7 @@ async function main() {
     const six = !!(await phoneRows(6));
     const seen = await Promise.all((await rowsOf()).map(async (row) => ({ ...row, status: await status(row.id).catch(() => 'other app'), ours: many.some((r) => r.id === row.id) })));
     ok('six cards reach the phone', six, JSON.stringify(seen)); await shot('list-many');
-    const thirds = await evaluate(`[...document.querySelectorAll('[data-testid="request-row"] .s3')].map((e)=>e.textContent)`);
+    const thirds = await evaluate(`[...document.querySelectorAll('[data-testid="request-row"][data-kind="run"] .s')].map((e)=>e.textContent)`);
     ok('the command line of a row has no program folder', thirds.length > 0 && thirds.every((t) => !/^["']/.test(t) && !/[A-Za-z]:\\/.test(t) && /^node(\.exe)? -e/.test(t)), JSON.stringify(thirds));
     await evaluate(`document.querySelector('[data-testid="request-row"][data-id="${many[0].id}"]').click()`);
     ok('opens the long one', !!(await waitScreen('screen-focus', 5000)));
@@ -377,7 +413,7 @@ async function main() {
     const dis = () => evaluate(`document.querySelector('[data-testid="approve"]').disabled`);
     const toEnd = () => evaluate(`(()=>{const f=document.querySelector('[data-testid="request-scroll"]');f.scrollTop=f.scrollHeight;return true})()`);
     ok('Approve starts disabled at 320x568 on the long request', (await dis()) === true);
-    ok('the hint says to scroll to read every command', !!(await visible('scroll-hint')) && /Scroll to read every command/.test((await textOf('scroll-hint')) || ''));
+    ok('the hint says to scroll to read it all', !!(await visible('scroll-hint')) && (await textOf('scroll-hint')) === 'Scroll to read all');
     ok('Reject is not disabled by it', (await evaluate(`document.querySelector('[data-testid="deny"]').disabled`)) === false);
     // The wait is in the code too, not only on the button: a tap with the button's disabled state taken off does nothing.
     await evaluate(`(()=>{const a=document.querySelector('[data-testid="approve"]');a.disabled=false;a.click();return true})()`); await sleep(1500);
@@ -401,7 +437,7 @@ async function main() {
     ok('after a reflow alone the card is back at its top and Approve still waits', (await atTop()) === 0 && (await dis()) === true, String(await atTop()));
     await setViewport(320, 568); await sleep(1500);
     ok('the commands have no inner scroll or cap', await evaluate(`(()=>{const c=document.querySelector('[data-testid="commands"]');const s=getComputedStyle(c);return c.scrollHeight<=c.clientHeight+1&&s.maxHeight==='none'&&s.overflowY==='visible'})()`));
-    ok('each command has a heading when there are several', (await evaluate(`[...document.querySelectorAll('.cmdh')].map((e)=>e.textContent).join('|')`)) === 'Command 1 of 3|Command 2 of 3|Command 3 of 3');
+    ok('each command is numbered when there are several', (await evaluate(`[...document.querySelectorAll('[data-testid="commands"] i')].map((e)=>e.textContent).join('|')`)) === '1|2|3');
     await shot('card-run-long');
     await setViewport(320, 568); await sleep(1500);
     await toEnd(); await sleep(400);
@@ -418,8 +454,9 @@ async function main() {
     await setViewport(568, 320); await sleep(1500);
     ok('a turn of the phone does not hold it again', (await dis()) === false);
     await setViewport(390, 844); await sleep(1500);
-    await click('next'); await sleep(600);
-    ok('Next shows a request that fits, enabled at once', (await count('[data-testid="commands"] .cmd')) === 1 && (await dis()) === false);
+    await click('back'); await waitScreen('screen-list', 5000);
+    await evaluate(`document.querySelector('[data-testid="request-row"][data-id="${many[1].id}"]').click()`); await waitScreen('screen-focus', 5000); await sleep(400);
+    ok('a request that fits is enabled at once', (await count('[data-testid="commands"] .cmd')) === 1 && (await dis()) === false);
     await click('back'); await waitScreen('screen-list', 5000);
     await evaluate(`document.querySelector('[data-testid="request-row"][data-id="${many[0].id}"]').click()`); await waitScreen('screen-focus', 5000); await sleep(400);
     await setViewport(320, 568); await sleep(1500);
@@ -446,82 +483,87 @@ async function main() {
     ok('the filters are All, Approved, Rejected, Failed, Expired', (await evaluate(`[...document.querySelectorAll('.fchip')].map((e)=>e.textContent).join()`)) === 'All,Approved,Rejected,Failed,Expired');
     await setViewport(320, 568); await sleep(1500);
     ok('the chips row fades at the right edge at 320x568', await evaluate(`(()=>{const c=document.querySelector('.chips');return c.scrollWidth>c.clientWidth&&c.classList.contains('fade')})()`));
-    ok('under 360 px the subtitle is the agent only', await evaluate(`[...document.querySelectorAll('[data-testid="history-row"] .s')].filter((e)=>!/^Asked/.test(e.textContent)).every((e)=>!e.textContent.includes('·'))`));
-    ok('history command lines have no program folder', await evaluate(`[...document.querySelectorAll('[data-testid="history-row"] .s3')].every((e)=>!/[\\\\/]/.test(e.textContent.split(' ')[0])&&!/^["']/.test(e.textContent))`));
+    ok('under 360 px the subtitle is the agent only', await evaluate(`[...document.querySelectorAll('[data-testid="history-row"] .s')].every((e)=>e.textContent.split(' · ').length<=2)`));
+    ok('history command lines have no program folder', await evaluate(`[...document.querySelectorAll('[data-testid="history-row"] .s')].map((e)=>e.textContent.split(' · ')[1]||'').every((t)=>!/[\\\\/]/.test(t.split(' ')[0])&&!/^["']/.test(t))`));
     await click('filter-failed');
-    ok('the Failed filter keeps only Failed rows, in the warn colour', await evaluate(`(()=>{const r=[...document.querySelectorAll('[data-testid="history-row"]')];const w=getComputedStyle(document.body).getPropertyValue('--warn').trim();return r.length>0&&r.every((e)=>e.dataset.outcome==='failed')&&getComputedStyle(r[0].querySelector('.res b')).color==='rgb(224, 176, 74)'})()`));
+    ok('the Failed filter keeps only Failed rows, in the warn colour', await evaluate(`(()=>{const r=[...document.querySelectorAll('[data-testid="history-row"]')];const w=getComputedStyle(document.body).getPropertyValue('--warn').trim();return r.length>0&&r.every((e)=>e.dataset.outcome==='failed')&&getComputedStyle(r[0].querySelector('.mk')).backgroundColor==='rgb(224, 176, 74)'})()`));
     await click('filter-all'); await sleep(300);
     await shot('history');
     await tab('settings'); await sleep(500);
     await setViewport(320, 568); await sleep(1500);
+    await click('computer-options'); await waitFor(() => exists('sheet-device'), 3000, 100); await sleep(400);
     ok('the Unpair button is 44 px high', (await evaluate(`Math.round(document.querySelector('[data-testid="unpair"]').getBoundingClientRect().height)`)) >= 44);
-    ok('the last row of Settings clears the tab bar', await evaluate(`(()=>{const f=document.querySelector('[data-testid="version"]');f.parentElement.scrollTop=f.parentElement.scrollHeight;return f.getBoundingClientRect().bottom<=document.querySelector('.tabs').getBoundingClientRect().top})()`));
+    await shot('device-sheet');
+    await click('sheet-close'); await waitFor(async () => !(await exists('sheet-device')), 3000, 100);
+    ok('the last row of Settings clears the tab bar', await evaluate(`(()=>{const f=document.querySelector('[data-testid="version"]');f.parentElement.scrollTop=f.parentElement.scrollHeight;return f.getBoundingClientRect().bottom<=document.querySelector('.dock').getBoundingClientRect().top})()`));
     await shot('settings');
     await toList();
   });
 
-  await runCase('5f approve all and reject all, from the list, with one passkey', async () => {
+  await runCase('5f resolve all, view all, and one passkey over the ticked ones', async () => {
     await toList();
     for (const row of await rowsOf()) await ui.prompts.dismiss(row.id).catch(() => undefined);
     ok('the list is empty', !!(await phoneRows(0)));
     const prompts = () => service.prompts;
-    // A run waits on its own card (its commands are read first), so it is not part of Approve all; three signing keys are.
+    const items = () => evaluate(`[...document.querySelectorAll('[data-testid="review-item"]')].map((e)=>e.dataset.id)`);
+    const openAll = async () => { await click('resolve-all'); await waitScreen('screen-focus', 5000); await sleep(700); await click('view-all'); return !!(await waitScreen('screen-review', 5000)); };
     const run = await submitRun();
-    ok('a run alone offers no Approve all', !!(await phoneRows(1)) && !(await exists('approve-all')));
-    const first = await agent.signing.create('E2E Alpha');
-    ok('one more card is still no batch', !!(await phoneRows(2)) && !(await exists('approve-all')));
-    const made = [first, await agent.signing.create('E2E Beta'), await agent.signing.create('E2E Gamma')];
+    ok('a run alone has no button under the list', !!(await phoneRows(1)) && !(await exists('resolve-all')));
+    const made = [await agent.signing.create('E2E Alpha'), await agent.signing.create('E2E Beta'), await agent.signing.create('E2E Gamma')];
     ok('four cards reach the phone', !!(await phoneRows(4)));
-    ok('Approve all counts the three that go together, not the run', !!(await waitFor(async () => (await exists('approve-all')) && (await textOf('approve-all')).trim() === 'Approve all (3)', 8000, 150)), await textOf('approve-all'));
-    ok('Reject all sits beside it', (await textOf('reject-all')).trim() === 'Reject all (3)', await textOf('reject-all'));
-    await shot('list-approve-all');
-    // Spanish, impersonal.
+    ok('one gold button, Resolve all', !!(await waitFor(async () => (await textOf('resolve-all') || '').trim() === 'Resolve all', 8000, 150)) && !(await exists('approve-all')) && !(await exists('reject-all')));
+    for (const [width, height] of [[320, 568], [390, 844]]) {
+      await setViewport(width, height); await sleep(1200);
+      ok(`at ${width} the button does not wrap or cut its words`, await evaluate(`(()=>{const b=document.querySelector('[data-testid="resolve-all"]');return b.scrollWidth<=b.clientWidth+1&&b.getBoundingClientRect().right<=innerWidth})()`));
+    }
+    await shot('list-resolve-all');
     const { identifier } = await cdp('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(Navigator.prototype,'language',{get:()=>'es-AR'});Object.defineProperty(Navigator.prototype,'languages',{get:()=>['es-AR','es']})" });
     await reload();
-    ok('Spanish list', !!(await waitScreen('screen-list', 10000)) && !!(await waitFor(async () => (await exists('approve-all')), 8000, 150)));
-    ok('Aprobar todo and Rechazar todo', (await textOf('approve-all')).trim() === 'Aprobar todo (3)' && (await textOf('reject-all')).trim() === 'Rechazar todo (3)', await textOf('approve-all'));
-    await shot('es-list-approve-all');
+    ok('Resolver todo', !!(await waitScreen('screen-list', 10000)) && !!(await waitFor(async () => (await textOf('resolve-all') || '').trim() === 'Resolver todo', 8000, 150)));
+    await shot('es-list-resolve-all');
+    ok('Ver todos opens the four', await openAll() && (await items()).length === 4 && (await textOf('review-title')) === '4 pedidos' && (await textOf('review-reject')).trim() === 'Rechazar todo', await textOf('screen-review'));
+    await shot('es-review');
     await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });
-    await reload(); ok('English again', !!(await waitScreen('screen-list', 10000)) && !!(await waitFor(async () => (await exists('approve-all')), 8000, 150)));
-    // One assertion approves the three; the run is left as it was.
-    if (SHOTS) holdApproval = async () => { await sleep(7000); };
-    await click('approve-all');
-    ok('Approve all opens a review first', !!(await waitScreen('screen-review', 5000)));
-    const reviewIds = await evaluate(`[...document.querySelectorAll('[data-testid="review-item"]')].map((e)=>e.dataset.id)`);
-    ok('it holds every request of the batch, whole', reviewIds.length === 3 && made.every((m) => reviewIds.includes(m.id)), String(reviewIds.length));
-    await shot('review');
+    await reload(); ok('English again', !!(await waitScreen('screen-list', 10000)) && !!(await waitFor(async () => (await exists('resolve-all')), 8000, 150)));
+    // One by one: the count in the middle, and no card says the time.
+    await click('resolve-all'); await waitScreen('screen-focus', 5000);
+    ok('one by one says where it is and offers all', (await textOf('focus-count')) === '1 of 4' && (await textOf('view-all')) === 'View all', await textOf('focus-count'));
+    await shot('one-of-four');
+    await sleep(700); await click('view-all');
+    ok('View all shows every one, whole, the run with its command', !!(await waitScreen('screen-review', 5000)) && (await items()).length === 4 && (await count('[data-testid="review-item"] .cm code')) === 1);
     const late = await agent.signing.create('E2E Late');
     await sleep(2500);
-    ok('a request that arrives later stays out of the review', (await count('[data-testid="review-item"]')) === 3);
+    ok('a request that arrives later stays out of the list', (await items()).length === 4);
+    // The run is left out: it stays waiting.
+    await evaluate(`document.querySelector('[data-testid="review-item"][data-id="${run.id}"]').click()`);
+    ok('an unticked row dims and is not counted', (await evaluate(`document.querySelector('[data-testid="review-item"][data-id="${run.id}"]').getAttribute('aria-checked')`)) === 'false');
     await setViewport(320, 568); await sleep(1500);
     const off = () => evaluate(`document.querySelector('[data-testid="review-approve"]').disabled`);
-    ok('Approve waits until the review was read to its end', (await off()) === true && !!(await visible('scroll-hint')));
+    ok('Approve waits until the list was read to its end', (await off()) === true && !!(await visible('scroll-hint')) && (await textOf('review-approve')) === 'Read to the end', await textOf('review-approve'));
     await evaluate(`(()=>{const a=document.querySelector('[data-testid="review-approve"]');a.disabled=false;a.click();return true})()`); await sleep(1000);
     ok('a tap before the end does nothing', (await screen()) === 'screen-review' && made.every((m) => prompts().asked.get(m.id)?.state !== 'done'));
     await evaluate(`(()=>{const f=document.querySelector('[data-testid="request-scroll"]');f.scrollTop=f.scrollHeight;return true})()`); await sleep(500);
     ok('at its end Approve is enabled', (await off()) === false);
     await setViewport(390, 844); await sleep(800);
-    ok('Approve all (3) on the review', (await textOf('review-approve')).trim() === 'Approve all (3)', await textOf('review-approve'));
+    ok('Approve 3 on the list', (await textOf('review-approve')).trim() === 'Approve 3', await textOf('review-approve'));
+    if (SHOTS) holdApproval = async () => { await sleep(7000); };
     await evaluate(`(()=>{const f=document.querySelector('[data-testid="request-scroll"]');f.scrollTop=f.scrollHeight;return true})()`); await sleep(400);
     await click('review-approve');
     if (SHOTS) {
-      ok('the button shows a spinner and Sending, and both are disabled', !!(await waitFor(() => evaluate(`(()=>{const a=document.querySelector('[data-testid="approve-all"]'),d=document.querySelector('[data-testid="reject-all"]');return !!a&&a.disabled&&d.disabled&&/Sending/.test(a.textContent)})()`), 8000, 100)));
+      ok('the button shows a spinner and Sending, and both are disabled', !!(await waitFor(() => evaluate(`(()=>{const a=document.querySelector('[data-testid="review-approve"]'),d=document.querySelector('[data-testid="review-reject"]');return !!a&&a.disabled&&d.disabled&&/Sending/.test(a.textContent)})()`), 8000, 100)));
       await shot('approving-all');
     }
     ok('the three signing keys are approved on the computer', !!(await waitFor(async () => made.every((m) => prompts().asked.get(m.id)?.state === 'done'), 25000, 200)), made.map((m) => prompts().asked.get(m.id)?.state).join());
-    ok('the run and the late key are left on the phone', !!(await phoneRows(2)) && !(await exists('approve-all')), JSON.stringify(await rowsOf()));
-    ok('the late one was not approved', prompts().asked.get(late.id)?.state !== 'done');
-    await ui.prompts.dismiss(late.id);
-    ok('only the run is left on the phone', !!(await phoneRows(1)) && (await rowsOf())[0].kind === 'run');
-    ok('the run was not approved', (await status(run.id)) === 'pending');
+    ok('the unticked run and the late key are left on the phone', !!(await waitScreen('screen-list', 10000)) && !!(await phoneRows(2)), JSON.stringify(await rowsOf()));
+    ok('the run was not approved', (await status(run.id)) === 'pending' && prompts().asked.get(late.id)?.state !== 'done');
     ok('no failure is said', !(await exists('all-note')));
-    // Reject all needs no passkey.
-    const more = [await agent.signing.create('E2E Delta'), await agent.signing.create('E2E Epsilon')];
-    ok('three cards, two of them batchable', !!(await phoneRows(3)) && (await textOf('reject-all')).trim() === 'Reject all (2)');
-    await click('reject-all');
-    ok('both are turned down on the computer', !!(await waitFor(async () => more.every((m) => prompts().asked.get(m.id)?.state === 'cancelled'), 25000, 200)), more.map((m) => prompts().asked.get(m.id)?.state).join());
-    ok('only the run is left', !!(await phoneRows(1)) && !(await exists('approve-all')));
-    await ui.prompts.dismiss(run.id); ok('the list is empty again', !!(await phoneRows(0)));
+    // Reject all needs no passkey and turns down every one listed, ticked or not.
+    ok('the two are listed', await openAll() && (await items()).length === 2);
+    await evaluate(`document.querySelector('[data-testid="review-item"]').click()`);
+    await sleep(700);
+    await click('review-reject');
+    ok('both are turned down on the computer', !!(await waitFor(async () => prompts().asked.get(late.id)?.state === 'cancelled' && (await status(run.id)) === 'rejected', 25000, 200)), `${prompts().asked.get(late.id)?.state} ${await status(run.id)}`);
+    ok('the list is empty again', !!(await waitScreen('screen-list', 10000)) && !!(await phoneRows(0)));
   });
 
   await runCase('5g a request on the screen is still there after the app starts again', async () => {
@@ -530,22 +572,20 @@ async function main() {
     await evaluate(`(() => { const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function (...given) { const real = open.apply(this, given), out = { get result() { return real.result; }, get error() { return real.error; } };
       real.onupgradeneeded = () => out.onupgradeneeded?.(); real.onerror = () => out.onerror?.(); real.onsuccess = () => setTimeout(() => out.onsuccess?.(), 500); return out; }; return true; })()`);
     const run = await submitRun();
-    ok('the request is on the phone', !!(await waitFor(async () => (await count('[data-testid="request-row"]')) === 1, 20000, 20)));
+    ok('the request is on the phone', !!(await waitFor(async () => (await phoneState())?.pending === 1, 20000, 20)));
     await reload();
-    ok('and it is there after a reload', !!(await waitScreen('screen-list', 10000)) && !!(await phoneRows(1)) && (await rowsOf())[0].id === run.id);
+    ok('and it is there after a reload, open by itself', !!(await waitScreen('screen-focus', 10000)) && !!(await phoneRows(1)) && (await rowsOf())[0].id === run.id);
     await ui.runs.reject(run.id); ok('the list is empty again', !!(await phoneRows(0)));
   });
 
   await runCase('6 pairing by code (SPAKE2)', async () => {
     // unpair the phone first, from its own settings
     await toList(); await tab('settings');
-    await click('unpair'); await shot('unpair-sheet'); await click('unpair-confirm');
+    await unpairAt(); await shot('unpair-sheet'); await click('unpair-confirm');
     ok('phone is unpaired', !!(await waitScreen('screen-pair', 10000)));
     const p = await ui.remote.pairStart();
-    await click('pair-code');
-    ok('code screen', !!(await waitScreen('screen-code', 5000))); await shot('code');
+    ok('there is no Pair button to press', !(await exists('code-pair')));
     await setCode(p.code.replace(/-/g, ''));
-    await click('code-pair');
     ok('confirm screen after the code exchange', !!(await waitScreen('screen-confirm', 40000)));
     await click('confirm');
     ok('phone shows Paired', !!(await waitScreen('screen-paired', 25000)));
@@ -567,7 +607,7 @@ async function main() {
 
   await runCase('7 a wrong code does not pair', async () => {
     await toList(); await tab('settings');
-    await click('unpair'); await click('unpair-confirm');
+    await unpairAt(); await click('unpair-confirm');
     await waitScreen('screen-pair', 10000);
     // The computer learns of an unpair from the phone on its next poll of the relay, so the count is read once it has.
     ok('the computer forgets the phone that unpaired itself', !!(await waitFor(async () => (await ui.remote.phones()).length === 0, 20000, 300)));
@@ -575,11 +615,20 @@ async function main() {
     const p = await ui.remote.pairStart();
     const [a, b, c] = p.code.split('-');
     const bad = a + b + c.slice(0, 3) + (c[3] === '0' ? '1' : '0');
-    await click('pair-code'); await waitScreen('screen-code', 5000);
-    await setCode(bad); await click('code-pair');
-    ok('the phone stays on the code screen with the not-valid note', !!(await waitFor(async () => (await screen()) === 'screen-code' && /not valid/.test((await textOf('code-note')) || ''), 60000, 500)));
+    // What the phone asks of the relay is counted, to see that a failed code is not sent again by itself.
+    await evaluate(`(()=>{const real=window.fetch;window.__calls=0;window.fetch=(u,o)=>{if(String(u).includes('relay.php'))window.__calls++;return real(u,o)};return true})()`);
+    await setCode(bad);
+    ok('the phone stays on the pair screen with the not-valid note', !!(await waitFor(async () => (await screen()) === 'screen-pair' && /not valid/.test((await textOf('code-note')) || ''), 60000, 500)));
     ok('the three boxes are marked in error', await evaluate(`!!document.querySelector('.fields.bad') && document.querySelectorAll('.fields.bad .field').length === 3 && [...document.querySelectorAll('.fields.bad .field')].every((e) => getComputedStyle(e).borderTopColor === 'rgb(240, 150, 139)')`));
+    ok('the first box has the focus, its text selected', await evaluate(`(()=>{const f=document.querySelector('[data-testid="code-1"]');return document.activeElement===f&&f.selectionStart===0&&f.selectionEnd===4})()`));
     await shot('error-code-invalid');
+    const calls = () => evaluate('window.__calls');
+    const sent = await calls();
+    await evaluate(`document.querySelector('[data-testid="code-3"]').dispatchEvent(new Event('input',{bubbles:true}))`); await sleep(2000);
+    ok('the same code is not sent again', sent > 0 && (await calls()) === sent, `${sent} ${await calls()}`);
+    await evaluate(`(()=>{const f=document.querySelector('[data-testid="code-3"]');f.value=f.value.slice(0,3)+(f.value[3]==='2'?'3':'2');f.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
+    ok('a changed character sends it again', !!(await waitFor(async () => (await calls()) > sent, 15000, 100)));
+    await waitFor(async () => /not valid/.test((await textOf('code-note')) || ''), 60000, 500);
     const w = await waitFor(async () => { const r = await ui.remote.pairWait(p.id); return r.state !== 'pending' ? r : null; }, 30000, 300);
     ok('the computer burned the code', !!w && w.state === 'failed', w && w.state);
     ok('no phone was added', (await ui.remote.phones()).length === before);
@@ -600,45 +649,36 @@ async function main() {
     ok('the page links the apple icon at 180x180', await evaluate(`document.querySelector('link[rel="apple-touch-icon"]').sizes.value === '180x180'`));
 
     // Spanish: the browser language (es-AR) picks the Spanish words; no word of the English dictionary is left on the screens.
-    const EN_WORDS = /\b(Approve|Reject|Settings|Requests|History|Pair|Unpair|Cancel|Scan|Install|Confirm|Computer|Asked|Done|Sign in|Retry|Today|Yesterday|pending|left|Paired|Security|Required|Local session|Active|Request|Back|Close|Allow|Deny|Account|Sign out|Notifications|Turn on|Turn off|Add a computer)\b/;
-    const words = async (sel = '#app') => evaluate(`(()=>{const c=document.querySelector(${JSON.stringify(sel)}).cloneNode(true);c.querySelectorAll('.t,.s,.s3,.cmd,.mono,.chip,.ver,.val').forEach((e)=>e.remove());return c.textContent.replace(/\\s+/g,' ').trim()})()`);
+    const EN_WORDS = /\b(Approve|Reject|Settings|Requests|History|Pair|Unpair|Cancel|Scan|Install|Confirm|Device|Asked|Done|Sign in|Retry|Today|Yesterday|pending|left|Paired|Security|Required|Local session|Active|Request|Back|Close|Allow|Deny|Account|Sign out|Notifications|Turn on|Turn off|Add a computer)\b/;
+    const words = async (sel = '#app') => evaluate(`(()=>{const c=document.querySelector(${JSON.stringify(sel)}).cloneNode(true);c.querySelectorAll('.t,.s,.cmd,.mono,.gname,.ver').forEach((e)=>e.remove());return c.textContent.replace(/\\s+/g,' ').trim()})()`);
     const spoken = [];
     const noEnglish = async (label, sel) => { const w = await words(sel); spoken.push(w); const m = EN_WORDS.exec(w); ok(`${label}: no English left`, !m, m ? `"${m[0]}" in: ${w}` : ''); };
     const { identifier } = await cdp('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(Navigator.prototype,'language',{get:()=>'es-AR'});Object.defineProperty(Navigator.prototype,'languages',{get:()=>['es-AR','es']});" });
     await navigate(origin + '/'); await waitScreen('screen-pair', 10000);
     ok('the page language is es', (await evaluate('document.documentElement.lang')) === 'es');
-    ok('the pair screen is in Spanish', /En el dispositivo con Vault, abrir Ajustes/.test(await words()) && /Escanear/.test(await words()) && /Código/.test(await words()), await words());
+    ok('the pair screen is in Spanish', /En Vault: Ajustes, Dispositivos\./.test(await words()) && /Escanear QR/.test(await words()) && /o escribir el código/.test(await words()), await words());
+    ok('the code boxes are named in Spanish', (await evaluate(`document.querySelector('[data-testid="code-1"]').getAttribute('aria-label')`)) === 'Parte 1 del código');
     await noEnglish('pair', '#app'); await shot('es-pair');
-    await click('pair-code'); await waitScreen('screen-code', 5000);
-    ok('the code screen is in Spanish', /Escribir los 12 caracteres/.test(await words()) && (await textOf('code-pair')) === 'Vincular');
-    await noEnglish('code', '#app'); await shot('es-code');
     await evaluate(`localStorage.removeItem('vault-install-shown')`);
     const p = await ui.remote.pairStart();
     learn(p.link);
     await navigate('about:blank'); await navigate(p.link);
     ok('confirm screen', !!(await waitScreen('screen-confirm', 10000)));
-    ok('the confirm screen is in Spanish', /Confirmar con la clave de acceso/.test(await words()));
+    ok('the confirm screen is in Spanish', /Crear la clave de acceso que aprueba sus pedidos\./.test(await words()));
     await noEnglish('confirm', '#app'); await shot('es-confirm');
     await click('confirm');
-    ok('phone shows Vinculado', !!(await waitScreen('screen-paired', 20000)) && (await textOf('paired-title')) === 'Vinculado');
+    ok('phone shows Vinculado', !!(await waitScreen('screen-paired', 20000)) && (await textOf('paired-title')) === 'Desk PC vinculado', await textOf('paired-title'));
     await noEnglish('paired', '#app'); await shot('es-paired');
-    await evaluate(`localStorage.removeItem('vault-notify-asked')`);
     await click('paired-done');
-    ok('the install sheet opens in Spanish after pairing', !!(await waitFor(() => exists('sheet-install'), 5000, 100)) && /Instalar Vault/.test(await words('[data-testid="sheet-install"]')));
-    await noEnglish('install sheet', '[data-testid="sheet-install"]'); await shot('es-install-sheet');
-    await click('sheet-close'); await waitFor(async () => !(await exists('sheet-install')), 3000, 100);
-    ok('the notifications offer is in Spanish', !!(await waitFor(() => exists('sheet-notify'), 5000, 100)) && /Ahora no/.test(await words('[data-testid="sheet-notify"]')));
-    await noEnglish('notify sheet', '[data-testid="sheet-notify"]'); await shot('es-notify-sheet');
-    await click('notify-later'); await waitFor(async () => !(await exists('sheet-notify')), 3000, 100);
-    ok('the list is in Spanish', !!(await waitScreen('screen-list', 8000)) && (await evaluate(`[...document.querySelectorAll('.tab span')].map((e)=>e.textContent).join()`)) === 'Pedidos,Historial,Ajustes');
+    ok('the list is in Spanish', !!(await waitScreen('screen-list', 8000)) && (await evaluate(`[...document.querySelectorAll('.dk span')].map((e)=>e.textContent).join()`)) === 'Pedidos,Historial,Ajustes');
     await noEnglish('list', '#app'); await shot('es-list-empty');
     const r = await submitRun();
     ok('a request arrives', !!(await phoneRows(1)));
     ok('the request title is built on the phone: Ejecutar 1 comando', (await rowsOf())[0].title === 'Ejecutar 1 comando', JSON.stringify(await rowsOf()));
-    ok('the pending count is Spanish', (await textOf('pending-count')) === '1 pendiente');
+    ok('the pending count is Spanish', (await textOf('pending-count')) === '1 pedido');
     await noEnglish('list with a request', '#app'); await shot('es-list-one');
     ok('opens', await openFirstRow());
-    ok('the card says Carpeta, Dispositivo, Hora', (await evaluate(`[...document.querySelectorAll('.ibf .fact .l')].map((e)=>e.textContent).join()`)) === 'Carpeta,Dispositivo,Hora');
+    ok('the card says Carpeta', (await evaluate(`[...document.querySelectorAll('.ibf .fact .l')].map((e)=>e.textContent).join()`)) === 'Carpeta');
     ok('the card title is Ejecutar 1 comando', (await textOf('request-title')) === 'Ejecutar 1 comando', await textOf('request-title'));
     ok('the answers are Aprobar and Rechazar', (await textOf('approve')) === 'Aprobar' && (await textOf('deny')) === 'Rechazar');
     ok('the time left is Spanish', /^Quedan \d+:\d\d$/.test((await textOf('request-expiry')) || ''), await textOf('request-expiry'));
@@ -649,10 +689,10 @@ async function main() {
     ok('the filters are Todos, Aprobados, Rechazados, Fallidos, Vencidos', (await evaluate(`[...document.querySelectorAll('.fchip')].map((e)=>e.textContent).join()`)) === 'Todos,Aprobados,Rechazados,Fallidos,Vencidos');
     await noEnglish('history', '#app'); await shot('es-history');
     await tab('settings'); await waitScreen('screen-settings', 5000);
-    ok('settings are in Spanish', /Ajustes/.test(await words()) && /Seguridad/.test(await words()) && /Dispositivos/.test(await words()));
+    ok('settings are in Spanish', /Ajustes/.test(await words()) && /Cuenta/.test(await words()) && /Dispositivos/.test(await words()));
     await noEnglish('settings', '#app'); await shot('es-settings');
-    await click('unpair'); await waitFor(() => exists('sheet-unpair'), 3000, 100);
-    ok('the unpair sheet is in Spanish', /deja de aprobar pedidos/.test(await words('[data-testid="sheet-unpair"]')) && (await textOf('unpair-confirm')) === 'Desvincular');
+    await unpairAt();
+    ok('the unpair sheet is in Spanish', /Deja de aprobar sus pedidos/.test((await textOf('sheet-unpair')) || '') && (await textOf('unpair-confirm')) === 'Desvincular');
     await noEnglish('unpair sheet', '[data-testid="sheet-unpair"]'); await shot('es-unpair-sheet');
     await click('sheet-close'); await waitFor(async () => !(await exists('sheet-unpair')), 3000, 100);
     ok('the dates use the Spanish locale', await evaluate(`new Intl.DateTimeFormat(navigator.language,{month:'short'}).format(new Date(2026,11,1)).toLowerCase().startsWith('dic')`));
@@ -664,10 +704,181 @@ async function main() {
     // Back to English: the same paired phone, no Spanish left.
     await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     await navigate(origin + '/');
-    ok('English again: tabs and page language', !!(await waitScreen('screen-list', 10000)) && (await evaluate(`[...document.querySelectorAll('.tab span')].map((e)=>e.textContent).join()`)) === 'Requests,History,Settings' && (await evaluate('document.documentElement.lang')) === 'en');
+    ok('English again: tabs and page language', !!(await waitScreen('screen-list', 10000)) && (await evaluate(`[...document.querySelectorAll('.dk span')].map((e)=>e.textContent).join()`)) === 'Requests,History,Settings' && (await evaluate('document.documentElement.lang')) === 'en');
     // Leave the phone unpaired, as the cases before this one did.
-    await tab('settings'); await waitScreen('screen-settings', 5000); await click('unpair'); await click('unpair-confirm');
+    await tab('settings'); await waitScreen('screen-settings', 5000); await unpairAt(); await click('unpair-confirm');
     ok('unpaired again', !!(await waitScreen('screen-pair', 10000)));
+  });
+
+  await runCase('7c the camera reads the pairing QR, without a browser detector', async () => {
+    await cdp('Browser.setPermission', { origin, permission: { name: 'camera' }, setting: 'granted' }, undefined);
+    const { identifier } = await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `delete window.BarcodeDetector;
+      const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      window.__tracks = [];
+      navigator.mediaDevices.getUserMedia = async (c) => { const s = await real(c); window.__tracks.push(...s.getTracks()); return s; };` });
+    await navigate(origin + '/'); await waitScreen('screen-pair', 10000);
+    ok('the browser has no QR detector here', (await evaluate(`'BarcodeDetector' in window`)) === false);
+    const p = await ui.remote.pairStart(); learn(p.link);
+    await writeFile(CAM, qrVideo(p.link));
+    const live = () => evaluate(`window.__tracks.filter((t) => t.readyState === 'live').length`);
+    const start = async () => { await click('pair-scan'); return waitFor(() => evaluate(`document.querySelector('[data-testid="pair-scan"]')?.classList.contains('live')`), 8000, 50); };
+    // Away from the screen or out of sight, the camera stops. These are read from a blank picture, so nothing is found meanwhile.
+    const card = await readFile(CAM);
+    await writeFile(CAM, qrVideo(''));
+    ok('a tap opens the camera in the card', !!(await start()) && (await live()) === 1);
+    ok('and says where to point', !!(await visible('scan-hint')) && (await textOf('scan-hint')) === 'Point at the QR');
+    await shot('pair-camera');
+    await click('pair-scan');
+    ok('tapping again stops every track', !!(await waitFor(async () => (await live()) === 0, 3000, 100)));
+    await start();
+    await evaluate(`(Object.defineProperty(document, 'hidden', { get: () => true, configurable: true }), document.dispatchEvent(new Event('visibilitychange')), true)`);
+    ok('a hidden page stops the camera', !!(await waitFor(async () => (await live()) === 0, 3000, 100)));
+    await evaluate(`(delete document.hidden, document.dispatchEvent(new Event('visibilitychange')), true)`);
+    await start();
+    await click('pair-back'); await waitScreen('screen-settings', 5000);
+    ok('leaving the screen stops the camera', (await live()) === 0);
+    await click('settings-pair'); await waitScreen('screen-pair', 5000);
+    await writeFile(CAM, card);
+    await click('pair-scan');
+    ok('the QR is read and leads to Confirm', !!(await waitScreen('screen-confirm', 20000)), `${await screen()} ${await textOf('scan-note')}`);
+    ok('and the camera has stopped', (await live()) === 0);
+    await click('confirm');
+    ok('paired end to end through the camera', !!(await waitScreen('screen-paired', 20000)) && (await ui.remote.pairWait(p.id)).state === 'paired');
+    await click('paired-done'); await waitScreen('screen-list', 8000);
+    await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  });
+
+  await runCase('7d typed and pasted codes send themselves', async () => {
+    for (const how of ['typed', 'pasted']) {
+      await toList(); await tab('settings'); await waitScreen('screen-settings', 5000); await unpairAt(); await click('unpair-confirm');
+      await waitScreen('screen-pair', 10000);
+      const p = await ui.remote.pairStart(); learn(p.link);
+      const code = p.code.replace(/-/g, '');
+      await evaluate(`document.querySelector('[data-testid="code-1"]').focus()`);
+      if (how === 'typed') for (const ch of code) await cdp('Input.insertText', { text: ch });
+      else await evaluate(`(()=>{const d=new DataTransfer();d.setData('text',${JSON.stringify(p.code)});document.querySelector('[data-testid="code-1"]').dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}));return true})()`);
+      ok(`a ${how} code sends itself`, !!(await waitScreen('screen-confirm', 40000)), `${await screen()} ${await textOf('code-note')}`);
+      await click('confirm'); await waitScreen('screen-paired', 25000); await click('paired-done'); await waitScreen('screen-list', 8000);
+    }
+  });
+
+  await runCase('7e one request opens by itself, a result closes, and early taps do nothing', async () => {
+    await toList(); await pendingIs(0);
+    // Waits in the page for a request screen and taps Reject the moment it is there, as a finger already on its way would.
+    const tapAtOnce = () => evaluate(`new Promise((res) => { const go = () => { const b = document.querySelector('#screen-focus [data-testid="deny"]'); if (!b) return requestAnimationFrame(go); b.click(); res(true); }; go(); })`);
+    const early = tapAtOnce();
+    const a = await submitRun();
+    await early;
+    await sleep(1500);
+    ok('a single request opens by itself on the empty list', (await screen()) === 'screen-focus', await screen());
+    ok('a Reject tap within 600 ms of it does nothing', (await status(a.id)) === 'pending' && !(await evaluate(`/Sending/.test(document.querySelector('[data-testid="deny"]').textContent)`)));
+    await click('back'); await waitScreen('screen-list', 5000); await sleep(2500);
+    await evaluate(`(Object.defineProperty(document, 'hidden', { get: () => true, configurable: true }), document.dispatchEvent(new Event('visibilitychange')), delete document.hidden, document.dispatchEvent(new Event('visibilitychange')), true)`);
+    await sleep(2500);
+    ok('gone back from, it does not open again', (await screen()) === 'screen-list', await screen());
+    const b = await submitRun();
+    ok('two wait', !!(await phoneRows(2)));
+    ok('two requests stay on the list', (await screen()) === 'screen-list');
+    await evaluate(`document.querySelector('[data-testid="request-row"][data-id="${a.id}"]').click()`); await waitScreen('screen-focus', 5000);
+    await click('approve');
+    ok('phone shows Approved', (await resultText()) === 'Approved', await textOf('result'));
+    ok('its button says the next request', (await textOf('result-done')) === 'Next request', await textOf('result-done'));
+    const since = Date.now();
+    const onNext = tapAtOnce();
+    await onNext;
+    ok('the result closes by itself and the next one is there', (await screen()) === 'screen-focus' && Date.now() - since >= 1500 && Date.now() - since < 6000, `${await screen()} ${Date.now() - since}`);
+    await sleep(1000);
+    ok('the Reject tap that met it did nothing', (await status(b.id)) === 'pending' && (await screen()) === 'screen-focus');
+    await click('deny');
+    ok('a later tap rejects', (await resultText()) === 'Rejected' && !!(await waitFor(async () => (await status(b.id)) === 'rejected', 15000, 250)));
+    ok('the last result closes to the list', !!(await waitScreen('screen-list', 6000)));
+    await waitFor(async () => (await status(a.id)) === 'done', 15000, 250);
+  });
+
+  await runCase('7f tablet: the list and the request side by side', async () => {
+    await toList(); await pendingIs(0);
+    await setViewport(1024, 768); await sleep(1200);
+    ok('with nothing waiting, the list is alone', (await screen()) === 'screen-list');
+    const a = await submitRun();
+    await pendingIs(1); await sleep(300);
+    const b = await submitRun();
+    ok('both wait', !!(await pendingIs(2)));
+    await sleep(800);
+    const shown = () => evaluate(`(()=>{const sel=document.querySelector('.rq.sel');return sel&&document.querySelector('#screen-focus')&&document.querySelector('#screen-list')?sel.dataset.id:null})()`);
+    ok('list and request side by side, the oldest chosen', (await screen()) === 'screen-tablet' && (await shown()) === a.id, `${await screen()} ${await shown()}`);
+    ok('there is no back button', !(await visible('back')));
+    await shotWide('split');
+    await setViewport(1024, 768); await sleep(1200);
+    await evaluate(`document.querySelector('[data-testid="request-row"][data-id="${b.id}"]').click()`); await sleep(400);
+    ok('a tap on a row changes the right side', (await shown()) === b.id);
+    await setViewport(768, 1024); await sleep(1200);
+    ok('a turn keeps the chosen request', (await shown()) === b.id);
+    await setViewport(390, 844); await sleep(1200);
+    ok('at phone size it is the one request screen, with back', (await screen()) === 'screen-focus' && !!(await visible('back')));
+    await setViewport(1024, 768); await sleep(1200);
+    await click('deny');
+    ok('answering on the right works', (await resultText()) === 'Rejected');
+    ok('the result leads to the other one, beside the list', !!(await waitScreen('screen-tablet', 6000)) && (await shown()) === a.id);
+    await ui.runs.reject(a.id);
+    await waitFor(async () => (await screen()) === 'screen-result', 15000, 150);
+    ok('and with none left, the list alone', !!(await waitScreen('screen-list', 8000)));
+    await setViewport(390, 844); await sleep(800);
+  });
+
+  await runCase('7g pinch does not zoom, one finger scrolls', async () => {
+    const touch = (type, points) => cdp('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await reload(); await sleep(1200);
+    const scale = () => evaluate('Math.round(visualViewport.scale * 100) / 100');
+    await touch('touchStart', [[195, 400], [195, 440]]);
+    for (let i = 1; i <= 15; i++) { await touch('touchMove', [[195, 400 - i * 12], [195, 440 + i * 12]]); await sleep(16); }
+    await touch('touchEnd', []); await sleep(500);
+    ok('a pinch leaves the page at its size', (await scale()) === 1, String(await scale()));
+    // On a real screen, Settings at a small height: a list put in by the test would be gone at the app's next redraw.
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 420, deviceScaleFactor: 2, mobile: true });
+    await reload(); await waitScreen('screen-list', 10000); await tab('settings'); await waitScreen('screen-settings', 5000); await sleep(600);
+    await touch('touchStart', [[195, 280]]);
+    for (let i = 1; i <= 15; i++) { await touch('touchMove', [[195, 280 - i * 12]]); await sleep(16); }
+    await touch('touchEnd', []); await sleep(600);
+    const moved = await evaluate(`document.querySelector('#screen-settings .scroll').scrollTop`);
+    ok('one finger scrolls', moved > 100, String(moved));
+    await cdp('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await setViewport(390, 844);
+    await reload(); await waitScreen('screen-list', 10000);
+    await tab('settings'); await waitScreen('screen-settings', 5000); await unpairAt(); await click('unpair-confirm');
+    ok('unpaired for the cases after', !!(await waitScreen('screen-pair', 10000)));
+  });
+
+  await runCase('7h an iPhone in Safari installs before signing in', async () => {
+    // Edge may offer to install by itself; kept from the page, it is a browser that cannot.
+    const mute = await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `window.addEventListener('beforeinstallprompt', (e) => e.stopImmediatePropagation(), true);` });
+    await navigate(origin + '/'); await waitScreen('screen-pair', 10000);
+    ok('where nothing can be installed, Settings has no row for it', await (async () => { await click('pair-back'); await waitScreen('screen-settings', 5000); await sleep(1000); return !(await exists('install-row')); })());
+    await click('signout'); await waitScreen('screen-welcome', 8000);
+    const ua = await evaluate('navigator.userAgent');
+    await cdp('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+    await evaluate(`localStorage.removeItem('vault-install-shown')`);
+    await navigate(origin + '/'); await waitScreen('screen-welcome', 10000);
+    const asked = quantum.seen.authorize.length;
+    await click('signin');
+    ok('the install sheet opens before signing in', !!(await waitFor(() => exists('sheet-install'), 5000, 100)) && (await screen()) === 'screen-welcome' && quantum.seen.authorize.length === asked);
+    ok('with the steps for Safari and Before signing in', await evaluate(`(()=>{const s=document.querySelector('[data-testid="sheet-install"]').textContent;return /Before signing in/.test(s)&&/Add to Home Screen/.test(s)&&!!document.querySelector('[data-testid="install-ios"]')})()`));
+    await shot('install-before');
+    await click('install-skip');
+    ok('Go on without installing signs in from that tap', !!(await waitScreen('screen-pair', 15000)) && quantum.seen.authorize.length === asked + 1);
+    await click('pair-back'); await waitScreen('screen-settings', 5000);
+    ok('Settings offers to install', await exists('install-row'));
+    await click('install-row');
+    ok('and opens the sheet again', !!(await waitFor(() => exists('sheet-install'), 3000, 100)));
+    await click('sheet-close'); await waitFor(async () => !(await exists('sheet-install')), 3000, 100);
+    ok('which closes', !(await exists('sheet-install')));
+    await click('signout'); await waitScreen('screen-welcome', 8000);
+    await click('signin');
+    ok('it is asked only once per device', !!(await waitScreen('screen-pair', 15000)) && !(await exists('sheet-install')));
+    await cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: mute.identifier });
+    await cdp('Emulation.setUserAgentOverride', { userAgent: ua });
+    await navigate(origin + '/'); await waitScreen('screen-pair', 10000);
   });
 
   await runCase('10 two computers on one phone, and hidden characters', async () => {
@@ -676,7 +887,6 @@ async function main() {
     await navigate('about:blank'); await navigate(p.link); await waitScreen('screen-confirm', 10000); await click('confirm');
     ok('paired with the first computer', !!(await waitScreen('screen-paired', 20000)));
     await click('paired-done'); await waitScreen('screen-list', 8000);
-    if (await exists('sheet-notify')) await click('notify-later');
     const home2 = join(scratch, 'home2');
     second = await startService({ home: home2, idleMs: 60 * 60000, presenceMs: 1e12, remote: { origin, pollMs: 250, pingMs: 3000, computer: 'Laptop', pushOrigins: [push.origin] } });
     const as2 = async (id, kind = 'cosmic') => { const api = await connect({ home: home2, app: { id, name: `E2E ${id}`, kind }, tokens: tokens() }); clients.push(api); return api; };
@@ -684,17 +894,18 @@ async function main() {
     await ui2.create(password); await cli2.apps.allow('e2e-agent', { masterPassword: password });
     const env = newEntry('env'); env.title = 'e2e-project'; env.fields = [{ id: 'E2E_VALUE', name: '', value: 'synthetic', secret: true }]; await ui2.entries.save(env, 0);
     await tab('settings'); await waitScreen('screen-settings', 5000);
-    ok('Settings offers Add a computer', /Add a computer/.test((await textOf('settings-pair')) || ''), await textOf('settings-pair'));
+    ok('Settings offers Pair another', /Pair another/.test((await textOf('settings-pair')) || ''), await textOf('settings-pair'));
     await click('settings-pair'); await waitScreen('screen-pair', 5000);
     const p2 = await ui2.remote.pairStart();
-    await click('pair-code'); await waitScreen('screen-code', 5000);
-    await setCode(p2.code.replace(/-/g, '')); await click('code-pair');
+    await setCode(p2.code.replace(/-/g, ''));
     ok('a code adds a second computer', !!(await waitScreen('screen-confirm', 40000)));
     await click('confirm');
     ok('paired with the second', !!(await waitScreen('screen-paired', 25000)));
     await click('paired-done'); await waitScreen('screen-list', 8000);
     await tab('settings'); await waitScreen('screen-settings', 5000);
-    ok('both are listed with a state and Unpair', (await count('[data-testid="computer"]')) === 2 && (await count('[data-testid="unpair"]')) === 2);
+    const offered = [];
+    for (const i of [0, 1]) { await evaluate(`document.querySelectorAll('[data-testid="computer-options"]')[${i}].click()`); offered.push(await exists('unpair')); await click('sheet-close'); await waitFor(async () => !(await exists('sheet-device')), 3000, 100); }
+    ok('both are listed with a state and Unpair', (await count('[data-testid="computer"]')) === 2 && offered.join() === 'true,true' && (await evaluate(`[...document.querySelectorAll('[data-testid="computer"] .s')].every((e) => e.textContent)`)));
     await sleep(3500); await tab('requests'); await waitScreen('screen-list', 5000); await tab('settings'); await waitScreen('screen-settings', 5000);
     await shot('settings-two');
 
@@ -736,23 +947,30 @@ async function main() {
     await click('approve');
     ok('the first computer accepts its passkey, over the unchanged text', (await resultText()) === 'Approved', await textOf('result'));
     await click('result-done');
+    await toList();
     await evaluate(`document.querySelector('[data-testid="request-row"][data-id="${two.id}"]').click()`); await waitScreen('screen-focus', 5000);
     await click('approve');
     ok('the second computer accepts its own', (await resultText()) === 'Approved', await textOf('result'));
     await click('result-done');
+    await toList();
 
-    // Approve all is per computer.
+    // View all lists every computer's requests, each with its own button.
     const a = [await agent.signing.create('Desk one'), await agent.signing.create('Desk two')];
     const b = [await agent2.signing.create('Laptop one'), await agent2.signing.create('Laptop two')];
-    ok('four requests, two per computer', !!(await phoneRows(4)) && (await count('[data-testid="approve-all"]')) === 2);
+    ok('four requests, two per computer, under one button', !!(await phoneRows(4)) && (await count('[data-testid="resolve-all"]')) === 1);
     await shot('list-two-all');
-    await evaluate(`document.querySelectorAll('[data-testid="approve-all"]')[1].click()`);
-    await waitScreen('screen-review', 5000);
-    ok('the review is of the one computer', (await count('[data-testid="review-item"]')) === 2 && /Laptop/.test((await textOf('review-lead')) || ''));
-    await evaluate(`(()=>{const f=document.querySelector('[data-testid="request-scroll"]');f.scrollTop=f.scrollHeight;return true})()`); await sleep(400);
-    await click('review-approve');
+    await evaluate(`document.querySelector('[data-testid="request-row"][data-id="${b[0].id}"]').click()`); await waitScreen('screen-focus', 5000);
+    ok('with two computers the card names its own', /Laptop/.test((await textOf('screen-focus')) || ''));
+    await sleep(700); await click('view-all'); await waitScreen('screen-review', 5000);
+    ok('View all holds both computers, grouped, each with its own button', (await count('[data-testid="review-item"]')) === 4 && (await count('[data-testid="review-computer"]')) === 2 && (await count('[data-testid="review-approve-group"]')) === 2 && !(await exists('review-approve')));
+    await evaluate(`(()=>{const f=document.querySelector('[data-testid="request-scroll"]');f.scrollTop=f.scrollHeight;return true})()`); await sleep(1000);
+    ok('the button says whose it approves', /Approve 2 on Laptop/.test(await evaluate(`[...document.querySelectorAll('[data-testid="review-approve-group"]')].map((b)=>b.textContent).join('|')`)));
+    await evaluate(`[...document.querySelectorAll('[data-testid="review-approve-group"]')].find((b)=>b.textContent.includes('Laptop')).click()`);
     ok('the laptop\'s two are approved', !!(await waitFor(() => b.every((m) => second.prompts.asked.get(m.id)?.state === 'done'), 25000, 200)));
-    ok('the desk\'s two still wait', a.every((m) => service.prompts.asked.get(m.id)?.state !== 'done') && !!(await phoneRows(2)));
+    // The other computer's stay under View all, with their own button; going back, they are the rows of the list.
+    ok('the desk\'s two still wait, still under View all', a.every((m) => service.prompts.asked.get(m.id)?.state !== 'done') && !!(await waitFor(async () => (await screen()) === 'screen-review' && (await count('[data-testid="review-item"]')) === 2, 10000, 100)));
+    await sleep(700); await click('review-back');
+    ok('and on the list', !!(await phoneRows(2)));
 
     // A sign file shows its label and SHA-256 in the review.
     for (const m of a) await ui.prompts.dismiss(m.id);
@@ -783,7 +1001,7 @@ async function main() {
     // Another open copy of the app paired one more computer meanwhile: what this copy writes keeps it.
     const kv = (change) => evaluate(`new Promise((res, rej) => { const o = indexedDB.open('vault-app', 1); o.onerror = () => rej(o.error); o.onsuccess = () => { const db = o.result, tx = db.transaction('kv', 'readwrite'), st = tx.objectStore('kv'), g = st.get('pairs'); let out; g.onsuccess = () => { out = (${change})(g.result); st.put(out, 'pairs'); }; tx.oncomplete = () => { db.close(); res(out.map((p) => p.pairId).join()); }; tx.onerror = () => rej(tx.error); }; })`);
     await kv(`(list) => [...list, { ...list[0], pairId: 'AAAAAAAAAAAAAAAAAAAAAA', name: 'Other copy' }]`);
-    await evaluate(`document.querySelectorAll('[data-testid="unpair"]')[1].click()`); await waitFor(() => exists('sheet-unpair'), 3000, 100);
+    await unpairAt(1);
     await click('unpair-confirm');
     ok('unpaired here', !!(await waitFor(async () => (await count('[data-testid="computer"]')) === 1, 8000, 150)));
     await sleep(500);
@@ -800,12 +1018,12 @@ async function main() {
     const { identifier } = await spanish();
     await reload(); await waitScreen('screen-list', 10000);
     const e = [await agent.signing.create('Firma uno'), await agent.signing.sign('E2E Alpha', 'release-1.0.0-setup.exe', Buffer.from('bytes').toString('base64')).catch(() => null), await agent.signing.create('Firma dos')].filter(Boolean);
-    await waitFor(async () => (await exists('approve-all')), 15000, 200); await sleep(1500);
+    await waitFor(async () => (await exists('resolve-all')), 15000, 200); await sleep(1500);
     await shot('es-list-all');
-    await click('approve-all'); await waitScreen('screen-review', 5000);
-    ok('the review is in Spanish', /Revisar/.test((await textOf('screen-review')) || '') && /pedidos/.test((await textOf('review-lead')) || ''));
-    await shot('es-review');
-    await click('review-back'); await waitScreen('screen-list', 5000);
+    await click('resolve-all'); await waitScreen('screen-focus', 5000); await sleep(700); await click('view-all'); await waitScreen('screen-review', 5000);
+    ok('the list of all is in Spanish', /^3 pedidos$/.test((await textOf('review-title')) || '') && /Aprobar \d|Leer hasta el final/.test((await textOf('review-approve')) || ''), await textOf('screen-review'));
+    await shot('es-sign-list');
+    await click('review-back'); await waitScreen('screen-focus', 5000); await click('back'); await waitScreen('screen-list', 5000);
     for (const m of e) await ui.prompts.dismiss(m.id).catch(() => undefined);
     await phoneRows(0);
     await tab('settings'); await waitScreen('screen-settings', 5000); await shot('es-settings-signed');
@@ -834,7 +1052,7 @@ async function main() {
     ok('signing in again finds the pairing kept', !!(await waitScreen('screen-list', 15000)), await screen());
     // Unpaired with no way to reach the relay: the phone forgets it at once, and the computer learns it when the connection is back.
     await evaluate(`(() => { const real = window.fetch; window.__back = () => { window.fetch = real; }; window.fetch = (u, o) => String(u).includes('op=close') ? Promise.reject(new TypeError('offline')) : real(u, o); })()`);
-    await tab('settings'); await waitScreen('screen-settings', 5000); await click('unpair'); await click('unpair-confirm');
+    await tab('settings'); await waitScreen('screen-settings', 5000); await unpairAt(); await click('unpair-confirm');
     ok('unpaired again', !!(await waitScreen('screen-pair', 10000)));
     await sleep(1500);
     ok('the computer still counts the phone', service.remote.phonesList.length === 1, String(service.remote.phonesList.length));
@@ -856,7 +1074,7 @@ async function main() {
     const p = await ui.remote.pairStart();
     learn(p.link);
     await navigate('about:blank'); await navigate(p.link);
-    ok('confirm screen', !!(await waitScreen('screen-confirm', 10000)));
+    ok('confirm screen', !!(await waitScreen('screen-confirm', 10000)), `${await screen()} ${await evaluate('location.pathname + location.hash.slice(0, 3)')}`);
     await click('confirm');
     ok('phone shows Paired', !!(await waitScreen('screen-paired', 20000)));
     await click('paired-done');
