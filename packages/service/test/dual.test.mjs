@@ -126,8 +126,8 @@ try {
   await drop(b, one.made[1].id); await sync(b); await sync(a); await sync(c); assert.equal(await withEntry(c, one.made[1].id), false); await same(a, b, c);
   await drop(c, fromCosmic.id); await sync(c); await sync(a); await sync(b); assert.equal(await withEntry(b, fromCosmic.id), false); await same(a, b, c);
   checks += 5;
-  // Concurrent edits: both survive, one as the kept loser, the same one everywhere.
-  await edit(b, created.id, "synthetic-concurrent-folder"); await sync(b); await edit(c, created.id, "synthetic-concurrent-cosmic"); await sync(c); await settle([a, b, c]);
+  // Concurrent edits: both survive, one as the kept loser, the same one everywhere. The second computer of A takes part too: a loser is dismissed on each computer, and one it has not met yet would stay.
+  await edit(b, created.id, "synthetic-concurrent-folder"); await sync(b); await edit(c, created.id, "synthetic-concurrent-cosmic"); await sync(c); await settle([a, b, c, a2]);
   await same(a, b, c); assert.equal((await losers(a)).length, 1); assert.equal((await a.api.entries.get(created.id)).entry.note, "synthetic-concurrent-cosmic"); checks += 2;
   const loser = (await losers(a))[0]; for (const v of [a, b, c, a2]) await v.api.sync.dismiss(loser).catch(() => undefined); await settle([a, b, c, a2]); assert.deepEqual(await losers(a), []); checks++;
   // A master password change travels both ways.
