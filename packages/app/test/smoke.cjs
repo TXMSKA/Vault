@@ -593,7 +593,7 @@ async function phonesScenario({ connect, startService, tokens }) {
     say("one, three and five phones, and a long name");
     await devices(w); check.equal(await rows(), 1); await capture(`phones-${language}-one`);
     await addPhone("Ana's Pixel"); await addPhone("Office iPad"); await devices(w); check.equal(await rows(), 3); await capture(`phones-${language}-three`);
-    // Unpair is behind each row's "...", reached by the keyboard too: the ring shows, Enter opens the menu, Escape closes it and gives the focus back.
+    // Rename and Unpair are behind each row's "...", reached by the keyboard too: the ring shows, Enter opens the menu, Escape closes it and gives the focus back.
     await evaluate(`document.querySelector(".settings-phones").scrollIntoView({ block: "center" })`); await settleMotion();
     await focused(async () => {
       const key = async (keyCode, modifiers = []) => { for (const type of ["keyDown", "keyUp"]) page().sendInputEvent({ type, keyCode, modifiers }); await wait(250); };
@@ -601,7 +601,7 @@ async function phonesScenario({ connect, startService, tokens }) {
       plain("the keyboard focus ring shows", await evaluate(`(() => { const s = getComputedStyle(${dots(0)}); return [document.activeElement === ${dots(0)}, s.outlineStyle + " " + s.outlineWidth]; })()`), [true, "solid 2px"]);
       await capture(`phones-${language}-three-focus`);
       await keyOn("Enter"); await poll("the row's menu", () => exists(".popover .menu-item"));
-      plain("Unpair is the only thing in it", await evaluate(`[...document.querySelectorAll(".popover .menu-item")].map(item => item.textContent.trim())`), [w.phoneUnpair]);
+      plain("Rename and Unpair are what it holds", await evaluate(`[...document.querySelectorAll(".popover .menu-item")].map(item => item.textContent.trim())`), [w.phoneRename, w.phoneUnpair]);
       await menuEscape(); await menuClosed();
       check.equal(await evaluate(`document.activeElement === ${dots(0)}`), true);
     });
@@ -645,7 +645,8 @@ const proving = (api, secret) => {
   // a call that always asks for it carries it from then on, so the service's count of requests is not doubled.
   const withProof = (parent, key, call, args) => {
     if (key.endsWith("exportToFile")) return call.call(parent, args[0], args[1], { ...args[2], proof: proof() });
-    const index = call.length - 1; if (index < 0 || args[index] !== undefined) return undefined;
+    // What follows the proof of apps.allow is the card it answers.
+    const index = key === "apps.allow" ? 1 : call.length - 1; if (index < 0 || args[index] !== undefined) return undefined;
     const again = [...args]; while (again.length < index) again.push(undefined); again[index] = proof(); return call.apply(parent, again);
   };
   const wrap = (parent, key, call) => async (...args) => {
@@ -2483,6 +2484,21 @@ async function polishScenario({ core, startService, as }) {
   };
   const shown = async total => { await evaluate("window.dispatchEvent(new Event('focus'))"); await poll(`${total} entries`, async () => (await count(".erow")) === total); };
 
+  say("the list coming back late leaves an edit already started as it is");
+  {
+    await saveEntry("key", "Slow list"); await shown(1);
+    const list = service.vault.list; let late = 0;
+    service.vault.list = async function (...args) { const rows = await list.apply(this, args); late++; await wait(2500); late--; return rows; };
+    try {
+      await click(w.dockSettings); await click(w.dockEntries); await poll("the list on its way", async () => late > 0);
+      await choose("Slow list"); await click(w.edit); await set('input[name="title"]', "Typed meanwhile");
+      await poll("the list answered", async () => late === 0); await wait(1500);
+      plain("what was typed is still there", await evaluate(`document.querySelector('form.formpane input[name="title"]')?.value ?? null`), "Typed meanwhile");
+    } finally { service.vault.list = list; }
+    await click(w.save); await poll("the new title in the list", async () => (await rowsText()).some(row => row[0] === "Typed meanwhile"));
+    const row = await rowOf("Typed meanwhile"); await manager.entries.remove(row.entry.id, row.version); await shown(0);
+  }
+
   say("pinned rows lead the list, under every filter");
   for (const [kind, name] of [["login", "Northwind Mail"], ["card", "Atlas Card"], ["note", "Home Wi-Fi"]]) await saveEntry(kind, name);
   await shown(3);
@@ -2532,9 +2548,12 @@ async function polishScenario({ core, startService, as }) {
     const table = () => evaluate(`[document.querySelectorAll(".sigrow").length, !!document.querySelector(".sigfoot:not([hidden])"), document.querySelector(".sigfoot .range")?.textContent ?? null, !!document.querySelector(".sigtop input[name=signatures]"), document.querySelector(".sigtop .badge")?.textContent]`);
     // Every row by its file, in order: a page or a search that lost or doubled a row fails here, not only one that miscounted.
     const labels = () => evaluate(`[...document.querySelectorAll(".sigrow .strong")].map(node => node.textContent)`), clock = (...ns) => ns.map(n => `clock-1.0.${n}.m1w`);
-    await choose("Updates"); await showing(w.signNone);
-    plain("no signatures: the message, no search, no pages", await table(), [0, false, null, false, "0"]);
+    await choose("Updates"); await poll("the key without signatures", () => evaluate(`document.querySelector(".entry h1")?.textContent === "Updates"`), 60000);
+    plain("no signatures: no table", await evaluate(`!!document.querySelector(".sigs:not([hidden])")`), false);
     plain("the kind and the public key on one line", await evaluate(`[document.querySelector(".entry .kind").textContent, /^[A-Za-z0-9+/]+=*$/.test(document.querySelectorAll(".entry .frow .value")[0].textContent)]`), [w.kindName("signing"), true]);
+    // The first signature, made while the key is open, brings the table.
+    await service.vault.signingSign("Updates", Buffer.from("update 1"), "update-1.0.1.json", "Nebula");
+    await evaluate("window.dispatchEvent(new Event('focus'))"); await poll("the first signature shown", async () => (await table())[0] === 1, 60000);
     await choose("Catalog"); await showing("catalog-1.0.3.json");
     plain("three signatures, newest first, no pages", [...await table(), await evaluate(`document.querySelector(".sigrow .strong").textContent`)], [3, false, null, false, "3", "catalog-1.0.3.json"]);
     // An app signing while the key stays open: the table gains the rows at the next refresh, and its pages once there are six.
@@ -3293,7 +3312,7 @@ async function rowMenuSpanish(w) {
  * ignored. The window is left on the list.
  */
 async function menuScenario(w, language) {
-  const version = (await running.compose()).version.replace(/ \(build \d+\)$/, "");
+  const version = (await running.compose()).version;
   check.match(version, /^\d+\.\d+\.\d+/);
   const leave = async () => { await click(w.dockEntries); await listShown(); };
   const row = `[...document.querySelectorAll('#settings-general .settings-row')].find(node => node.querySelector('strong')?.textContent === ${JSON.stringify(w.updatesRow)})`;
@@ -3474,7 +3493,7 @@ async function main() {
   { const { screen } = require("electron"), displays = screen.getAllDisplays(); plain("the display the window is on", displays.length > 1 && screen.getDisplayMatching(win.getBounds()).id === screen.getPrimaryDisplay().id, false); }
   check.equal(wc.getURL(), "app://vault/"); check.equal(win.getTitle(), "Vault");
   check.deepEqual(await evaluate("[typeof require, typeof process, typeof module, typeof Buffer, typeof ipcRenderer, typeof window.electron]"), ["undefined", "undefined", "undefined", "undefined", "undefined", "undefined"]);
-  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["accountDisconnect","accountStatus","allowAll","allowAllWithHello","allowImport","allowImportWithHello","appAllow","appRevoke","approvalRules","approveAll","approveAllHeld","approveAllWithHello","approveHeld","approveRun","approveRunWithHello","apps","askAnswer","askChoose","askDropped","askRemove","automaticApprovals","batchPrompts","cancelClose","changePassword","checkUpdate","chooseBackup","close","confirmClose","create","disableHello","dismissPrompt","dismissTour","enableHello","entries","entryAttach","entryAttachDropped","entryCode","entryCodeUri","entryCopy","entryCopyCode","entryCopySelection","entryDiscard","entryDownload","entryFavorite","entryOpen","entryOpenSite","entryPaste","entryRemove","entryReveal","entrySave","entryUndo","eraseControl","eraseOpen","erasePreview","eraseStart","exportBackup","exportCancel","finishSetup","fitRequest","importCancel","importChoose","importCommit","importDetail","importDropped","importEnv","importPreview","installUpdate","interact","keyApprove","keyApproveWithHello","keyRevoke","keyUsage","localCancelJoin","localChange","localChooseJoin","localDefault","localJoin","localRetry","localStatus","lock","minimize","onState","openVault","passkeyApprove","passkeyApproveWithHello","passkeySettings","pickApprove","pickApproveHeld","pickApproveWithHello","printRecoverySheet","recover","rejectAll","remotePairCancel","remotePairStart","remotePairWait","remotePhoneRemove","remotePhoneUnlock","remotePhones","restoreBackup","restoreInto","retry","revokeApprovalRule","saveComputer","saveRecoverySheet","saveSettings","setListWidth","sshHostAdd","sshHostDrop","sshHostUse","sshHosts","state","stopAllowAll","stopHello","stopPhoneUnlock","syncAcceptance","syncAcceptanceOpen","syncAcceptanceWait","syncCancel","syncConflictDismiss","syncConflictRestore","syncConflicts","syncEnable","syncJoin","syncNow","syncSignIn","syncSignInOpen","syncWait","toggleMaximize","unlock","unlockWithHello","unlockWithPhone"]);
+  check.deepEqual(await evaluate("Object.keys(window.vault).sort()"), ["accountDisconnect","accountStatus","allowAll","allowAllWithHello","allowImport","allowImportWithHello","appAllow","appRevoke","approvalRules","approveAll","approveAllHeld","approveAllWithHello","approveHeld","approveRun","approveRunWithHello","apps","askAnswer","askChoose","askDropped","askRemove","automaticApprovals","batchPrompts","cancelClose","changePassword","checkUpdate","chooseBackup","close","confirmClose","create","disableHello","dismissPrompt","dismissTour","enableHello","entries","entryAttach","entryAttachDropped","entryCode","entryCodeUri","entryCopy","entryCopyCode","entryCopySelection","entryDiscard","entryDownload","entryFavorite","entryOpen","entryOpenSite","entryPaste","entryRemove","entryReveal","entrySave","entryUndo","eraseControl","eraseOpen","erasePreview","eraseStart","exportBackup","exportCancel","finishSetup","fitRequest","importCancel","importChoose","importCommit","importDetail","importDropped","importEnv","importPreview","installUpdate","interact","keyApprove","keyApproveWithHello","keyRevoke","keyUsage","localCancelJoin","localChange","localChooseJoin","localDefault","localJoin","localRetry","localStatus","lock","minimize","onState","openVault","passkeyApprove","passkeyApproveWithHello","passkeySettings","pickApprove","pickApproveHeld","pickApproveWithHello","printRecoverySheet","recover","rejectAll","remotePairCancel","remotePairStart","remotePairWait","remotePhoneRemove","remotePhoneRename","remotePhoneUnlock","remotePhones","restoreBackup","restoreInto","retry","revokeApprovalRule","saveComputer","saveRecoverySheet","saveSettings","setListWidth","sshHostAdd","sshHostDrop","sshHostUse","sshHosts","state","stopAllowAll","stopHello","stopPhoneUnlock","syncAcceptance","syncAcceptanceOpen","syncAcceptanceWait","syncCancel","syncConflictDismiss","syncConflictRestore","syncConflicts","syncEnable","syncJoin","syncNow","syncSignIn","syncSignInOpen","syncWait","toggleMaximize","unlock","unlockWithHello","unlockWithPhone"]);
   check.equal(await evaluate("Object.isFrozen(window.vault)"), true);
   check.equal(await evaluate("(() => { try { window.vault.create = () => 0; } catch {} return typeof window.vault.create; })()"), "function");
   check.equal(await evaluate("typeof window.vault.invoke"), "undefined");

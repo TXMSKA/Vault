@@ -1,1 +1,1 @@
-{ "name": "vault-cli", "version": "1.0.0-beta.8", "private": true, "type": "module", "bin": { "vault": "src/main.ts" }, "scripts": { "start": "node src/main.ts" } }
+{ "name": "vault-cli", "version": "1.0.0-beta.9", "private": true, "type": "module", "bin": { "vault": "src/main.ts" }, "scripts": { "start": "node src/main.ts" } }

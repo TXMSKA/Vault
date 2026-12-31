@@ -49,9 +49,31 @@ function scrollBody(...content: HTMLElement[]) {
 function openAllow(context: Context, phone: PhoneView, done: () => void) {
   const { t } = context, close = () => view.modal(undefined);
   const step = allowStep(context, phone.id, () => { close(); done(); });
-  const { root, dialog } = dialogBox({ title: t.allowTitle, subtitle: phone.name || t.phoneUnnamed, glyph: "smartphone", onescape: close, onsubmit: () => { void step.send(dialog); } }, [scrollBody(...step.body).body],
+  const { root, dialog } = dialogBox({ title: t.allowTitle, subtitle: phone.name || t.phoneUnnamed, glyph: glyphFor(phone), onescape: close, onsubmit: () => { void step.send(dialog); } }, [scrollBody(...step.body).body],
     [button(t.cancel, { onclick: close }), button(t.allowYes, { primary: true, type: "submit" })]);
   dialog.classList.add("pairing"); view.modal(root); queueMicrotask(step.focus);
+}
+/** A tablet has its own glyph; the service says which from the name the device gave when it paired. */
+const glyphFor = (phone: PhoneView) => phone.family === "tablet" || !phone.family && phone.name === "iPad" ? "tablet" : "smartphone";
+/** The person's own name for a device: the current one selected, Save off until it says something else, and a failure said in the dialog. */
+function openRename({ t }: Context, phone: PhoneView, done: () => void) {
+  const close = () => { if (!dialog.hasAttribute("aria-busy")) view.modal(undefined); };
+  const name = field({ label: t.phoneNameLabel, name: "name", value: phone.name, t }), slot = div("slot");
+  const save = button(t.save, { primary: true, type: "submit", disabled: true }), typed = () => name.input.value.trim();
+  const changed = () => !!typed() && typed() !== phone.name;
+  name.input.maxLength = 40; name.input.addEventListener("input", () => { save.disabled = !changed(); slot.replaceChildren(); });
+  async function send(form: HTMLElement) {
+    if (!changed() || form.hasAttribute("aria-busy")) return;
+    slot.replaceChildren();
+    const result = await busy(form, () => bridge.remotePhoneRename({ id: phone.id, name: typed() }).catch(unavailable));
+    // A lock may already have replaced the dialog while the save was on its way.
+    if (!root.isConnected) return;
+    if (result.ok) { close(); done(); return; }
+    name.input.focus(); slot.replaceChildren(notice("circleAlert", reason(t, result.code, { invalid: t.phoneNameInvalid }), "error"));
+  }
+  const { root, dialog } = dialogBox({ title: t.phoneRename, subtitle: phone.name || t.phoneUnnamed, glyph: "pencil", closeLabel: t.close, onescape: close, onsubmit: () => { void send(dialog); } },
+    [name.root, slot], [button(t.cancel, { onclick: close }), save]);
+  view.modal(root); queueMicrotask(() => { name.input.focus(); name.input.select(); });
 }
 /** When a phone was last used, in words; nothing when the date cannot be read. */
 export function lastUsed(iso: string, language: "en" | "es", now = Date.now()): string {
@@ -75,7 +97,7 @@ export function phonesSection(context: Context, hooks: { failed(code: string): v
   root.hidden = true;
   async function unpair(phone: PhoneView) {
     const name = phone.name || t.phoneUnnamed;
-    if (!await confirm(t, { title: t.phoneUnpairTitle, body: t.phoneUnpairBody(name), yes: t.phoneUnpair, danger: true, glyph: "smartphone", solid: true })) return;
+    if (!await confirm(t, { title: t.phoneUnpairTitle, body: t.phoneUnpairBody(name), yes: t.phoneUnpair, danger: true, glyph: glyphFor(phone), solid: true })) return;
     const result = await bridge.remotePhoneRemove({ id: phone.id }).catch(() => ({ ok: false as const, code: "unavailable" }));
     if (!active) return;
     if (result.ok) await load(); else hooks.failed(result.code);
@@ -90,14 +112,14 @@ export function phonesSection(context: Context, hooks: { failed(code: string): v
     const more = h("button", { class: "v-dots", type: "button", "aria-label": words.optionsOf(name), title: words.optionsOf(name), "aria-haspopup": "menu", "aria-expanded": "false" }, icon("ellipsis", 16));
     more.addEventListener("click", () => {
       if (opened(more)) { closePopovers(); return; }
-      openMenu(more, [{ label: t.phoneUnpair, glyph: "x", danger: true, run: () => { void unpair(phone); } }], { width: 192, align: "right", label: words.optionsOf(name) });
+      openMenu(more, [{ label: t.phoneRename, glyph: "pencil", run: () => { openRename(context, phone, () => { void load(false, phone.id); }); } }, { label: t.phoneUnpair, glyph: "x", danger: true, run: () => { void unpair(phone); } }], { width: 192, align: "right", label: words.optionsOf(name) });
     });
     const control = phone.unlock === "on" ? toggle(t.phoneDisallowFrom(name), true, false, () => { void disallow(phone); })
       : phone.unlock === "ready" ? h("button", { class: "btn primary allow", type: "button", "aria-label": t.phoneAllowFrom(name), onclick: () => { openAllow(context, phone, () => { void load(); }); } }, t.allow)
       : null;
     const line = phone.unlock === "ready" ? h("span", { class: "v-line warn" }, words.unlockMissing) : phone.unlock === "off" ? h("span", { class: "v-line" }, words.unlockOnPhone) : null;
     return div("phone-row",
-      div("v-s", div("v-gi", icon("smartphone", 18)), div("v-tx", h("strong", { title: name }, name), h("span", { title: used }, used)), more),
+      div("v-s", div("v-gi", icon(glyphFor(phone), 18)), div("v-tx", h("strong", { title: name }, name), h("span", { title: used }, used)), more),
       div("v-s sub", div("v-tx", h("strong", {}, words.unlockVault), line), control));
   }
   function paint() {
@@ -114,11 +136,17 @@ export function phonesSection(context: Context, hooks: { failed(code: string): v
     hooks.listed?.(phones.length);
   }
   /** What a card's controls depend on. */
-  const shape = (list: PhoneView[]) => JSON.stringify(list.map(phone => [phone.id, phone.name, phone.unlock]));
-  async function load(quiet = false) {
+  const shape = (list: PhoneView[]) => JSON.stringify(list.map(phone => [phone.id, phone.name, phone.unlock, phone.family]));
+  let latest = 0;
+  async function load(quiet = false, renamed?: string) {
+    const request = ++latest;
     const result = await Promise.resolve().then(() => bridge.remotePhones()).catch(() => undefined);
-    if (!active || !result?.ok || quiet && shape(result.phones) === shape(phones)) return;
+    if (!active || request !== latest) return;
+    if (!result?.ok) { if (renamed) hooks.failed(result?.code ?? "unavailable"); return; }
+    if (quiet && shape(result.phones) === shape(phones)) return;
     phones = result.phones; root.hidden = false; paint();
+    // Repainting replaces the button that opened the dialog.
+    if (renamed) painted.get(renamed)?.querySelector("button")?.focus();
   }
   // A phone sets up unlocking on its own screen: the cards follow while the section is on screen, and are drawn again only when one changes.
   const follow = setInterval(() => { if (root.isConnected) void load(true); }, 3000);

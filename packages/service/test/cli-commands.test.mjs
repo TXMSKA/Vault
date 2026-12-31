@@ -56,12 +56,12 @@ async function run(args, answers = [], { tty = true, signal } = {}) {
 }
 const clients = [];
 const tokens = () => { let value; return { async get() { return value; }, async set(token) { value = token; } }; };
-const as = async (id, kind = "cosmic") => { const api = await connect({ home: scratch, app: { id, name: `Synthetic ${id}`, kind }, tokens: tokens() }); clients.push(api); return api; };
+const as = async (id, kind = "cosmic", options = {}) => { const api = await connect({ home: scratch, app: { id, name: `Synthetic ${id}`, kind }, tokens: tokens(), ...options }); clients.push(api); return api; };
 try {
   stubHelper(); process.env.VAULT_HOME = scratch; process.env.LC_ALL = "en"; process.env.VAULT_SSH_CONFIG_HOME = join(scratch, "ssh-home");
   relay = await startRelay({ port: 0, limits: { rateMax: 1000 } });
   service = await startService({ home: scratch, now: () => clock.time, idleMs: 1e12, presenceMs: 1e12, remote: { origin: relay.url, pollMs: 15, pingMs: 1e9, computer: "Test PC" } });
-  const owner = await as("vault-app"), cli = await as("vault-cli"), agent = await as("claude-code", "agent"), stranger = await as("synthetic-app", "app");
+  const owner = await as("vault-app"), cli = await as("vault-cli"), agent = await as("claude-code", "agent"), stranger = await as("synthetic-app", "app", { waitForAccess: false });
   hello = { available: process.platform === "win32" }; await owner.create(master); await owner.status(); await new Promise(done => setTimeout(done, 300));
 
   // ---- the service: the console shows the person's proof; an agent is refused everywhere that is not a run ----
@@ -178,9 +178,11 @@ try {
   // The list of phones is read before a code is made: when it cannot be read, no pairing is left open.
   const asked = [], unread = { remote: { phones: async () => { asked.push("phones"); throw Object.assign(new Error("unavailable"), { code: "unavailable" }); }, pairStart: async () => { asked.push("start"); throw new Error("started"); } } };
   await rejects(pairPhone(unread, { write() {}, error() {}, ask: async () => master, isTTY: () => true }), "unavailable"); check(asked, ["phones"]);
+  result = await run(["phones", "rename", randomUUID(), "Studio"]); check([result.code, result.err[0]], [1, "No paired device has that id."]);
   result = await run(["phones", "remove", randomUUID()]); check([result.code, result.err[0]], [1, "Entry or field not found."]);
   check((await run(["phones", "remove"])).code, 2); check((await run(["phones", "bogus"])).code, 2);
   process.env.LC_ALL = "es"; clock.time += 1;
+  result = await run(["phones", "rename", randomUUID(), "Estudio"]); check([result.code, result.err[0]], [1, "No hay un dispositivo vinculado con ese id."]);
   result = await run(["phones"]); check(result.out, ["No hay celulares vinculados. Para vincular uno: vault phones pair"]); process.env.LC_ALL = "en";
   // The QR is the app's encoder over the same link, drawn two rows to a line.
   const matrix = encodeQr("https://example.test/#p=abc"); check(qrLines(matrix).length, Math.ceil((matrix.size + 4) / 2));

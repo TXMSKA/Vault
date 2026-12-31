@@ -72,6 +72,10 @@ try {
   const row = await ui.entries.get(login.id);
   check.equal(row.entry.passkeys.length, 1); check.equal(row.entry.passkeys[0].userName, "alex.rivera"); check.equal(Object.hasOwn(row.entry.passkeys[0], "privateKey"), false);
   check.equal(JSON.stringify(await ui.entries.list()).includes("privateKey"), false);
+  const extension = await as("browser-edge", "app"); await ui.apps.allow("browser-edge"); await extension.present();
+  const filled = await extension.getLogin(login.id);
+  check.equal(filled.entry.passkeys[0].credentialId, made.result.credentialId);
+  check.equal(Object.hasOwn(filled.entry.passkeys[0], "privateKey"), false);
   check.equal(JSON.stringify(await bridge.passkeys.cache()).includes("privateKey"), false); check.equal((await bridge.passkeys.cache()).length, 1);
 
   // Saving what an app read keeps the key; an app cannot add or change a passkey, only leave it out.

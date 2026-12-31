@@ -43,23 +43,10 @@ export const view = {
   /** The back arrow of the title bar, while one column shows only an open entry, form or category; none takes it away. */
   back: (_go?: () => void) => {},
   /** What the keyboard shortcuts reach on the screen in view; the screen sets it and it is dropped with the screen. */
-  commands: {} as { search?(): void; add?(): void },
+  commands: {} as { search?(): void; add?(): void; open?(): void },
   /** Runs `next` once a form with unsaved changes has been asked about; the screen that holds the form replaces it. */
   guard: (next: () => void) => next(),
 };
-/**
- * Fades the top of a scrolling list while rows are hidden above and its bottom while rows follow below, by the classes fade-top and fade-bottom;
- * nothing fades when everything fits. Returns the function that reads the scroll position again, to call after the list is drawn.
- */
-export function fadeEdges(list: HTMLElement): () => void {
-  const update = () => {
-    const room = list.scrollHeight - list.clientHeight;
-    list.classList.toggle("fade-top", room > 1 && list.scrollTop > 1);
-    list.classList.toggle("fade-bottom", room > 1 && list.scrollTop < room - 1);
-  };
-  list.addEventListener("scroll", update, { passive: true });
-  if (typeof ResizeObserver !== "undefined") new ResizeObserver(update).observe(list);
-  return update;
-}
+export { fadeEdges } from "./fade.ts";
 /** Moves to another screen of a flow. */
 export function go(change: () => void) { change(); view.redraw(); }

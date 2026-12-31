@@ -146,11 +146,11 @@ export function prepare(options: StartOptions = {}): (() => Promise<Running>) | 
   if (args.quit) { platform.stopAgent(); app.quit(); return undefined; }
   app.enableSandbox();
   protocol.registerSchemesAsPrivileged([{ scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
-  return () => run(args.prompts, home, platform, options.clipboardMs, options.noUpdates === true, options.env ?? process.env, options.updater);
+  return () => run(args.prompts, args.entry, home, platform, options.clipboardMs, options.noUpdates === true, options.env ?? process.env, options.updater);
 }
 /** Prepares, then opens the window once Electron is ready. */
 export async function start(options: StartOptions = {}): Promise<Running | undefined> { return prepare(options)?.(); }
-async function run(promptsOnly: boolean, home: string, platform: Platform, clipboardMs: number | undefined, noUpdates: boolean, env: NodeJS.ProcessEnv, testUpdater?: () => Promise<UpdaterPort>): Promise<Running> {
+async function run(promptsOnly: boolean, firstEntry: string | undefined, home: string, platform: Platform, clipboardMs: number | undefined, noUpdates: boolean, env: NodeJS.ProcessEnv, testUpdater?: () => Promise<UpdaterPort>): Promise<Running> {
   await app.whenReady();
   app.setAppUserModelId("com.txmska.vault"); Menu.setApplicationMenu(null); startAgent();
   const here = dirname(fileURLToPath(import.meta.url)), root = join(here, "..", "renderer"), icon = join(here, "..", "..", "..", "..", "assets", "icon", "vault-icon-512.png");
@@ -233,10 +233,13 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   let requestWindow = false, openedByHand = false, requestShown = false, requestHeight = 0, deferredArrival = false, requestTimer: NodeJS.Timeout | undefined;
   const eraseInFront = (snapshot = link.snapshot()) => snapshot.erase?.checking || !!(snapshot.erase?.operation && "phase" in snapshot.erase.operation);
   const workArea = () => screen.getDisplayMatching(window.getBounds()).workArea;
+  // The entry an `--entry` argument asked for. The window gets it once Vault is open, and takes each asking once, by its number.
+  let asked: { id: string; seq: number } | undefined = firstEntry ? { id: firstEntry, seq: 1 } : undefined;
   const compose = (): AppState => {
     const snapshot = link.snapshot();
     return {
       phase: snapshot.phase, problem: snapshot.problem, created: snapshot.created, unlocked: snapshot.unlocked, hello: snapshot.hello, helloAvailable: snapshot.helloAvailable, proofValid: snapshot.proof, settings: snapshot.settings,
+      ...asked && snapshot.unlocked ? { openEntry: asked } : {},
       ...(snapshot.erase ? { erase: snapshot.erase } : {}), ...snapshot.approveAll ? { approveAll: snapshot.approveAll } : {}, ...snapshot.lifetime ? { lifetime: snapshot.lifetime } : {}, ...snapshot.serving ? { serving: true as const } : {},
       ...snapshot.helloWait ? { helloWait: snapshot.helloWait } : {}, ...snapshot.phoneUnlock ? { phoneUnlock: true as const } : {}, ...snapshot.phoneWait ? { phoneWait: true as const } : {},
       ...helloDue && !requestWindow && snapshot.phase === "ready" && snapshot.created && !snapshot.unlocked && snapshot.hello && !snapshot.prompt && unlockMemory.last() === "hello" ? { askHello: true as const } : {},
@@ -338,11 +341,12 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
   // From the moment the window is gone until the service has been left, Vault still holds its single-instance lock: an icon pressed then is remembered and opens a fresh Vault.
   let installing = false; autoUpdater.on("before-quit-for-update", () => { installing = true; });
   const going = () => window.isDestroyed() || stopping !== undefined;
-  const reopen = createReopen({ refused: () => quitAsked || installing, relaunch: () => app.relaunch({ args: process.argv.slice(1).filter(arg => !["--prompts", "--quit"].includes(arg)) }) });
+  const reopen = createReopen({ refused: () => quitAsked || installing, relaunch: () => app.relaunch({ args: process.argv.slice(1).filter(arg => !["--prompts", "--quit"].includes(arg) && !arg.startsWith("--entry=")) }) });
   app.on("second-instance", (_event, argv) => {
     if (parseArgs(argv).quit) { quit(); return; } if (parseArgs(argv).prompts) return;
     if (going()) { reopen.press(); return; }
     if (!window.isVisible() || window.isMinimized()) helloDue = true;
+    const wanted = parseArgs(argv).entry; if (wanted) asked = { id: wanted, seq: (asked?.seq ?? 0) + 1 };
     openedByHand = true; idle?.interact(); leaveRequest(); reveal(); push();
   });
   // Closing while the recovery key is on screen and was neither saved nor printed asks first; the window shows the question and answers it.
@@ -421,6 +425,7 @@ async function run(promptsOnly: boolean, home: string, platform: Platform, clipb
     remotePairCancel: ({ id }) => link.remotePairCancel(id),
     remotePhones: () => link.remotePhones(),
     remotePhoneRemove: ({ id }) => link.remotePhoneRemove(id),
+    remotePhoneRename: ({ id, name }) => link.remotePhoneRename(id, name),
     remotePhoneUnlock: ({ id, password }) => link.remotePhoneUnlock(id, password),
     syncConflicts: () => read(link.syncConflicts()),
     syncConflictRestore: ({ id }) => read(link.syncConflictRestore(id)),

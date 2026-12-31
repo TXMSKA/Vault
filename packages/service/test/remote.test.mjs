@@ -1,13 +1,14 @@
 import "../../../test/guard.mjs";
 import "./privacy-fixture.mjs";
 import assert from "node:assert/strict";
-import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { encryptJson, newEntry } from "vault-core";
 import { connect, VaultClientError } from "../../client/dist/index.js";
 import { startService } from "../src/server.ts";
+import { parseRequest, KIND_IDS } from "../../../remote/web/core.js";
 import { describe, remoteOrigin } from "../src/remote.ts";
 import { authenticator } from "./phone-fixture.mjs";
 import { startRelay } from "../../../remote/relay/mock.mjs";
@@ -25,7 +26,7 @@ assert.equal(describe({ id: "x", kind: "ssh", app: { id: "ssh-a", name: "ssh" },
 const scratch = await mkdtemp(join(resolve(tmpdir()), "service-remote-")), clients = [], services = [];
 const password = randomBytes(30).toString("base64");
 let checks = 0, stage = "start";
-const check = Object.fromEntries(["equal", "deepEqual", "ok", "match", "notEqual", "throws"].map(name => [name, (...args) => { checks++; return assert[name](...args); }]));
+const check = Object.fromEntries(["equal", "deepEqual", "ok", "match", "notEqual", "throws", "rejects"].map(name => [name, (...args) => { checks++; return assert[name](...args); }]));
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const until = async (probe, what = "condition") => { for (let tries = 0; tries < 400; tries++) { const value = await probe(); if (value) return value; await wait(10); } throw new Error(`timeout: ${what}`); };
 const sha = x => createHash("sha256").update(x).digest();
@@ -57,7 +58,7 @@ const call = async (op, { method = "POST", body, query = "", token } = {}) => { 
 
 async function begin(name, options = {}) {
   const home = join(scratch, name), service = await startService({ home, now: () => clock.time, idleMs: IDLE, presenceMs: 1e12, prompts: { waitMs: 5 }, remote: { origin: ORIGIN, pollMs: 15, pingMs: 1e9, fetch: spy, computer: "Test PC", debug: (event, fields) => debugs.push({ event, ...fields }) }, ...options }); services.push(service);
-  const as = async (id, kind = "cosmic") => { const api = await connect({ home, app: { id, name: `Synthetic ${id}`, kind }, tokens: tokens() }); clients.push(api); return api; };
+  const as = async (id, kind = "cosmic", name = `Synthetic ${id}`) => { const api = await connect({ home, app: { id, name, kind }, tokens: tokens() }); clients.push(api); return api; };
   const ui = await as("vault-app"), cli = await as("vault-cli"), agent = await as("synthetic-agent", "agent"), lyra = await as("lyra");
   await ui.apps.allow("synthetic-agent"); await ui.apps.allow("lyra"); await ui.create(password);
   return { home, service, as, ui, cli, agent, lyra };
@@ -108,7 +109,7 @@ try {
   check.deepEqual(Object.keys(first.start).sort(), ["code", "computer", "expiresAt", "id", "link"]);
   check.match(first.start.code, /^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/); check.equal(first.start.computer, "Test PC"); check.equal(first.start.expiresAt, new Date(clock.time + CODE_TTL_MS).toISOString());
   check.deepEqual((await ui.remote.pairWait(first.start.id)).phone, "Alex's phone");
-  const listed = await ui.remote.phones(); check.equal(listed.length, 1); check.deepEqual(Object.keys(listed[0]).sort(), ["id", "lastSeen", "name", "pairedAt", "unlock"]); check.equal(listed[0].unlock, "off"); check.equal(listed[0].name, "Alex's phone");
+  const listed = await ui.remote.phones(); check.equal(listed.length, 1); check.deepEqual(Object.keys(listed[0]).sort(), ["family", "id", "lastSeen", "name", "pairedAt", "unlock"]); check.equal(listed[0].family, "phone"); check.equal(listed[0].unlock, "off"); check.equal(listed[0].name, "Alex's phone");
   // Only the app lists and pairs; nothing the relay holds is a secret.
   await assert.rejects(() => agent.remote.phones(), VaultClientError); await assert.rejects(() => cli.remote.pairStart(), VaultClientError);
   const sealedText = await readFile(join(A.home, "remote.sealed"), "latin1");
@@ -184,6 +185,20 @@ try {
   const asker = await A.as("synthetic-app", "app"); await ui.apps.allow("synthetic-app"); await asker.present();
   const permTicket = await asker.permissions.request(), permReq = await phone.request("perm"); check.equal(JSON.parse(permReq.req).id, permTicket.id); check.equal(JSON.parse(permReq.req).fields.app, "Synthetic synthetic-app");
   check.equal(await phone.approve(permReq), 200); check.equal((await phone.result(permTicket.id)).status, "accepted"); check.ok((await asker.apps.self()).permissions.includes("import"));
+  // app: an app never allowed asks for something; the phone allows it and the same call goes through.
+  const stranger = await A.as("synthetic-stranger", "app"), strangers = stranger.entries.list(), appReq = await phone.request("app"), app = JSON.parse(appReq.req);
+  check.equal(app.action, "Allow Synthetic synthetic-stranger"); check.deepEqual(app.fields, { app: "Synthetic synthetic-stranger", reads: "app", computer: "Test PC" });
+  check.equal(await phone.approve(appReq), 200); check.equal((await phone.result(app.id)).status, "accepted"); check.ok(Array.isArray(await strangers));
+  check.equal(service.apps.list().find(row => row.id === "synthetic-stranger").status, "granted");
+  // A page from before app cards still sees the id and signs exactly what it received.
+  const longest = await A.as("long-app", "app", "x".repeat(120)), resumed = longest.entries.list(), message = await phone.request("app");
+  const index = KIND_IDS.indexOf("app"); KIND_IDS.splice(index, 1);
+  try {
+    const old = parseRequest(message.req, "Test PC");
+    check.equal(old.kind, "generic"); check.ok(old.sub.includes("long-app")); check.ok(old.sub.includes("x".repeat(120)));
+    check.equal(await phone.approve({ ...message, req: old.raw }), 200);
+    check.equal((await phone.result(old.id)).status, "accepted"); check.ok(Array.isArray(await resumed));
+  } finally { KIND_IDS.splice(index, 0, "app"); }
   // mk and sign: a signing key is made, then a file is signed.
   const made = await agent.signing.create("Phone signing"), mkReq = await phone.request("mk"); check.deepEqual(JSON.parse(mkReq.req).fields, { caller: "synthetic-agent", label: "Phone signing", computer: "Test PC" });
   check.equal(await phone.approve(mkReq), 200); check.equal((await phone.result(made.id)).status, "accepted"); check.equal((await agent.signing.wait(made.id)).state, "done");
@@ -206,7 +221,7 @@ try {
       const text = JSON.stringify(row.body); for (const plain of ["Test PC", "Sprout", "synthetic-agent", "deploy@host", "Phone key", "Phone signing", "Release 1", "alex.rivera", "example.com", "request"]) check.equal(text.includes(plain), false, plain);
       const message = await unseal({ pairId: phone.pairId, encKey: phone.keys.encKey }, "phone", row.body.body); if (message.type === "request") kinds.push(JSON.parse(message.req).kind);
     }
-    for (const kind of ["run", "ssh", "key", "perm", "mk", "sign", "passkey"]) check.equal(kinds.includes(kind), true, kind);
+    for (const kind of ["run", "ssh", "key", "perm", "app", "mk", "sign", "passkey"]) check.equal(kinds.includes(kind), true, kind);
   }
 
   stage = "deny";
@@ -401,6 +416,38 @@ try {
     await assert.rejects(() => ui.remote.phones(), error => error.code === "locked");
     const wiped = service.remote; check.equal(Array.isArray(wiped.phonesList), true); check.equal(wiped.phonesList.length, 0); check.equal(wiped.slots.size, 0); check.equal(wiped.mirrors.size, 0); check.equal(wiped.pinged.size, 0); check.equal(wiped.pairing, null); check.equal(wiped.loaded, null);
     await cli.unlock(password); check.equal((await ui.remote.phones()).length, 1); await until(() => wire.recvs > frozen, "polling resumes");
+  }
+
+  stage = "a name of the person's own";
+  {
+    const { phone: tablet } = await pairQr(ui, "iPad"), row = async () => (await ui.remote.phones()).find(p => p.id === id), id = (await ui.remote.phones()).find(p => p.name === "iPad").id;
+    check.equal((await row()).family, "tablet");
+    await ui.remote.phoneRename(id, "  Ana's  "); check.deepEqual([(await row()).name, (await row()).family], ["Ana's", "tablet"]);
+    // Two devices may share a name.
+    const other = (await ui.remote.phones()).find(p => p.id !== id);
+    await ui.remote.phoneRename(id, other.name); check.equal((await row()).name, other.name);
+    await ui.remote.phoneRename(other.id, "iPad of Ana"); check.equal((await ui.remote.phones()).find(p => p.id === other.id).family, "phone");
+    await ui.remote.phoneRename(other.id, other.name);
+    for (const bad of ["", "   ", "x".repeat(41), "two\nlines", "hidden\u200bmark", "trailing\n", 5]) await assert.rejects(() => ui.remote.phoneRename(id, bad), error => error.code === "invalid");
+    await assert.rejects(() => ui.remote.phoneRename(randomUUID(), "Nobody"), error => error.code === "not_found");
+    await assert.rejects(() => cli.remote.phoneRename(randomUUID(), "Nobody"), error => error.code === "not_found");
+    await assert.rejects(() => agent.remote.phoneRename(id, "Agent's"), VaultClientError);
+    await cli.lock(); await assert.rejects(() => ui.remote.phoneRename(id, "Closed"), error => error.code === "locked"); await cli.unlock(password);
+    check.deepEqual([(await row()).name, (await row()).family], [other.name, "tablet"]);
+    const remote = service.remote, write = remote.writeStore.bind(remote);
+    remote.writeStore = async () => { throw new Error("no_space"); };
+    try { await check.rejects(() => ui.remote.phoneRename(id, "Lost"), VaultClientError); }
+    finally { remote.writeStore = write; }
+    check.deepEqual([(await row()).name, (await row()).family], [other.name, "tablet"]);
+    // Reopen while the rename is still writing. The new sitting must read the resulting file.
+    const gate = Promise.withResolvers(), writing = Promise.withResolvers();
+    remote.writeStore = async (...args) => { writing.resolve(); await gate.promise; return write(...args); };
+    const change = ui.remote.phoneRename(id, "Studio");
+    try { await writing.promise; await cli.lock(); await cli.unlock(password); await wait(100); }
+    finally { gate.resolve(); remote.writeStore = write; }
+    await change;
+    check.deepEqual([(await row()).name, (await row()).family], ["Studio", "tablet"]);
+    await ui.remote.phoneRemove(id); await tablet.drain();
   }
 
   stage = "remove closes the slot and says removed first";

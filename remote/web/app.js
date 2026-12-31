@@ -3,8 +3,8 @@ import {
   b64u, unb64u, sha256, utf8, sendMsg, recvMsgs, relay, RelayError,
   normalizeCode, isCode, parseLinkFragment, kvGet, kvSet, kvDel, kvMove, kvChange, parseRequest, pairKeys, sendUnlockMsg, answerWithin,
 } from './core.js';
-import * as ui from './ui.js?v=15';
-import { t, dateText } from './i18n.js?v=15';
+import * as ui from './ui.js?v=16';
+import { t, dateText } from './i18n.js?v=16';
 import { shown } from './text.js';
 import { BATCH_CHALLENGE_PREFIX, PAIR_CHALLENGE_PREFIX } from './protocol/labels.js';
 import { slotIdentity, splitCode } from './protocol/code.js';
@@ -210,7 +210,10 @@ function listRows(fresh) {
 // A plain label for this phone, shown in the Vault's list of paired phones and in the Cosmic account. No identifier: the platform family only.
 function deviceName() {
   const ua = navigator.userAgent || '';
-  return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android phone' : 'Phone';
+  if (/iPhone/.test(ua)) return 'iPhone';
+  // An iPad's Safari says it is a Mac, and an Android tablet leaves "Mobile" out.
+  if (/iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+  return /Android/.test(ua) ? (/Mobile/.test(ua) ? 'Android phone' : 'Android tablet') : 'Phone';
 }
 
 // ---------- the account ----------
@@ -284,7 +287,7 @@ function addHistory(r, outcome, at = Date.now()) {
   setEnded(r);
   const commands = r.kind === 'run' && r.fields && r.fields.commands;
   const cmd = commands && commands.length ? commands[0].slice(0, 200) : '';
-  const entry = { id: r.id, pairId: r.pairId, kind: r.kind, title: r.title, sub: r.sub, ...cmd ? { cmd } : {}, ...commands ? { count: commands.length } : {}, ...r.fields && r.fields.passkey ? { passkey: r.fields.passkey } : {}, outcome, at };
+  const entry = { id: r.id, pairId: r.pairId, kind: r.kind, title: r.title, sub: r.sub, ...cmd ? { cmd } : {}, ...commands ? { count: commands.length } : {}, ...r.fields && r.fields.passkey ? { passkey: r.fields.passkey } : {}, ...r.fields && r.fields.reads ? { reads: r.fields.reads, app: r.fields.app } : {}, outcome, at };
   const add = (list) => [entry, ...listOf(list)].slice(0, HISTORY_MAX);
   entries = add(entries);
   kvChange('history', add).catch(() => {});

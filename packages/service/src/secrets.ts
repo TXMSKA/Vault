@@ -3,8 +3,9 @@ import fs from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readCapped, atomicJson } from "../../client/src/files.ts";
 import { privateFile } from "../../client/src/private.ts";
+import { isReason } from "../../client/src/prompts.ts";
 import { appIdPattern } from "../../client/src/paths.ts";
-import { agentName } from "../../client/src/agents.ts";
+import { agentName, browserName, isBrowserId } from "../../client/src/agents.ts";
 import type { AppIdentity, AppView, Kind, Permission } from "../../client/src/types.ts";
 import { object, text, ServiceError } from "./errors.ts";
 const all: Kind[] = ["login", "card", "doc", "note", "key", "custom", "env"];
@@ -18,6 +19,8 @@ const keyReaderIds = new Set(["lyra", "hivem1nd"]);
 export const keyReader = (app: AppIdentity) => app.kind === "cosmic" && keyReaderIds.has(app.id);
 // An agent never receives values: once allowed, it can only propose runs that a person approves.
 export const isAgent = (app: AppIdentity) => app.kind === "agent";
+/** The Vault extension in a browser: it reads and saves website logins and nothing else (see BROWSER_ROUTES). */
+export const isBrowser = (app: AppIdentity) => app.kind === "app" && isBrowserId(app.id);
 export const hashToken = (value: string) => createHash("sha256").update(value).digest("hex");
 export function matches(input: string, expected: string) {
   const a = Buffer.from(hashToken(input), "hex"), b = Buffer.from(expected, "hex"); return b.length === a.length && timingSafeEqual(a, b);
@@ -38,17 +41,22 @@ export class Apps {
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw new ServiceError("unavailable", 500); }
     if (!Array.isArray(value) || value.length > 100) throw new ServiceError("unavailable", 500);
     let migrated = false;
+    // A `browser-` id this version does not know, from a newer one or from before those ids were kept, is left out: it never stops Vault. The app asks again.
+    const strange = (row: any) => typeof row?.app?.id === "string" && row.app.id.startsWith("browser-") && !(isBrowserId(row.app.id) && row.app.kind === "app");
+    if (value.some(strange)) { value = value.filter((row: any) => !strange(row)); migrated = true; }
     for (const row of value) {
       object(row, "app,tokenHash"); object(row.app, Object.hasOwn(row.app ?? {}, "permissions") ? "id,kind,kinds,name,permissions,status" : "id,kind,kinds,name,status");
       // Older Lyra registrations were blocked ordinary apps; their existing status still needs to be respected.
       if (row.app.id === "lyra" && row.app.kind === "app" && ["pending", "revoked"].includes(row.app.status)) row.app.kind = "cosmic";
       // A legacy ordinary row keeps its token and status. Grants the narrow policy cannot honor are dropped. An agent row is not promoted.
       if (row.app.id === "hivem1nd" && row.app.kind === "app") { row.app.kind = "cosmic"; row.app.permissions = []; migrated = true; }
+      // Older versions accepted direction marks. Show the id instead of letting a name rearrange a card.
+      if (typeof row.app.name === "string" && !isReason(row.app.name)) { row.app.name = row.app.id; migrated = true; }
       row.app.name = identity({ id: row.app.id, name: row.app.name, kind: row.app.kind }).name;
       if (!/^[a-f0-9]{64}$/.test(row.tokenHash) || !["granted", "pending", "revoked"].includes(row.app.status)) throw new ServiceError("unavailable", 500);
       row.app.kinds = kinds(row.app); if (blocked(row.app) && row.app.status === "granted") throw new ServiceError("unavailable", 500);
       // Rows written before permissions existed have none.
-      const permissions = row.app.permissions ?? [];
+      const permissions = isBrowser(row.app) ? [] : row.app.permissions ?? [];
       if (!Array.isArray(permissions) || permissions.length > 4096 || permissions.some(item => !permissionAllowed(row.app, item)) || new Set(permissions).size !== permissions.length || permissions.length && (blocked(row.app) || isAgent(row.app))) throw new ServiceError("unavailable", 500);
       row.app.permissions = permissions;
     }
@@ -83,8 +91,10 @@ export class Apps {
     await atomicJson(this.filename, rows); this.rows = rows;
     return { app: next.app, token };
   }); }
-  async setStatus(id: string, status: "granted" | "revoked") { return this.exclusive(async () => {
+  async setStatus(id: string, status: "granted" | "revoked", pendingOnly = false) { return this.exclusive(async () => {
     const row = this.rows.find(row => row.app.id === id); if (!row) throw new ServiceError("not_found", 404);
+    // Recheck inside the write queue so an earlier revocation always wins over a card.
+    if (pendingOnly && row.app.status !== "pending") throw new ServiceError("not_pending", 409);
     if (status === "granted" && blocked(row.app)) throw new ServiceError("forbidden", 403);
     const app = { ...row.app, status, permissions: status === "revoked" ? [] : row.app.permissions }, rows = this.rows.map(current => current === row ? { ...row, app } : current);
     await atomicJson(this.filename, rows); this.rows = rows; if (status === "revoked") this.loans.delete(id); return app;
@@ -111,13 +121,15 @@ export class Apps {
     await atomicJson(this.filename, rows); this.rows = rows; return app;
   }); }
 }
-const permissionAllowed = (app: AppIdentity, permission: unknown) => typeof permission === "string" && (permission === "import" ? !keyReaderIds.has(app.id) : keyReaderIds.has(app.id) && /^key:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(permission));
-function kinds(app: AppIdentity): Kind[] { return blocked(app) || isAgent(app) || app.id === "lyra" || app.id === "hivem1nd" ? [] : app.id === "horizon" ? ["login"] : app.id === "nova" ? ["env"] : manages(app) ? [...all, "apikey", "ssh", "signing"] : [...all]; }
+const permissionAllowed = (app: AppIdentity, permission: unknown) => typeof permission === "string" && (permission === "import" ? !keyReaderIds.has(app.id) && !isBrowser(app) : keyReaderIds.has(app.id) && /^key:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(permission));
+function kinds(app: AppIdentity): Kind[] { return blocked(app) || isAgent(app) || app.id === "lyra" || app.id === "hivem1nd" ? [] : app.id === "horizon" || isBrowser(app) ? ["login"] : app.id === "nova" ? ["env"] : manages(app) ? [...all, "apikey", "ssh", "signing"] : [...all]; }
 // Held by policy, never by request, so no app can ask to keep Vault unlocked.
 export const holds = (app: string) => app === "horizon";
 export function identity(value: unknown): AppIdentity {
   const v = object(value, "id,kind,name"), id = text(v.id, 40), name = text(v.name, 120), kind = text(v.kind, 6);
-  if (!appIdPattern.test(id) || !name.trim() || /[\r\n\x00-\x1f]/.test(name) || !["cosmic", "app", "agent"].includes(kind) || (kind === "cosmic") !== trusted.has(id)) throw new ServiceError("invalid");
-  // An agent is shown by the name its id has, never by the one it sends, so an allowed agent cannot appear on a card as another.
-  return { id, name: kind === "agent" ? agentName(id) : name, kind: kind as AppIdentity["kind"] };
+  if (!appIdPattern.test(id) || !isReason(name) || !["cosmic", "app", "agent"].includes(kind) || (kind === "cosmic") !== trusted.has(id)) throw new ServiceError("invalid");
+  // The `browser-` ids are kept for the browsers Vault knows, so no other program can register one that looks like a browser.
+  const browser = isBrowserId(id); if (id.startsWith("browser-") && !browser || browser && kind !== "app") throw new ServiceError("invalid");
+  // An agent or a browser is shown by the name its id has, never by the one it sends, so an allowed one cannot appear on a card as another.
+  return { id, name: kind === "agent" ? agentName(id) : browser ? browserName(id) : name, kind: kind as AppIdentity["kind"] };
 }

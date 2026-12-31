@@ -12,6 +12,8 @@ export type RequestsDictionary = {
   apiKey: string;
   sshKey: string;
   sshWants(app: string): string;
+  appAsk(name: string): string; appAgentSub: string; appBrowserSub: string;
+  appAgentReads: string; appAgentNote: string; appBrowserReads: string; appBrowserNote: string; appAllReads: string; appAllNote: string;
   requestsTitle(count: number): string;
   viewAll: string;
   rejectEvery: string;
@@ -104,6 +106,8 @@ export const enRequests: RequestsDictionary = {
   apiKey: "API key",
   sshKey: "SSH key",
   sshWants: app => `${app} wants to connect over SSH`,
+  appAsk: name => `Allow ${name}`, appAgentSub: "First request to Vault", appBrowserSub: "Vault extension",
+  appAgentReads: "Ask for commands and keys", appAgentNote: "Each request is approved apart", appBrowserReads: "Website passwords", appBrowserNote: "Fill and save", appAllReads: "Every entry", appAllNote: "Read and save",
   requestsTitle: n => count(n, "1 request", `${n} requests`),
   viewAll: "View all",
   rejectEvery: "Reject all",
@@ -196,6 +200,8 @@ export const esRequests: RequestsDictionary = {
   apiKey: "Clave de API",
   sshKey: "Clave SSH",
   sshWants: app => `${app} quiere conectar por SSH`,
+  appAsk: name => `Permitir ${name}`, appAgentSub: "Primer pedido a Vault", appBrowserSub: "Extensión de Vault",
+  appAgentReads: "Pedir comandos y claves", appAgentNote: "Cada pedido se aprueba aparte", appBrowserReads: "Claves de sitios web", appBrowserNote: "Completar y guardar", appAllReads: "Todas las entradas", appAllNote: "Leer y guardar",
   requestsTitle: n => count(n, "1 pedido", `${n} pedidos`),
   viewAll: "Ver todos",
   rejectEvery: "Rechazar todo",

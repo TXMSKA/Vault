@@ -1,7 +1,7 @@
 // Vault phone app: screen templates. Pure functions returning HTML strings.
 // No inline style or script anywhere (the CSP forbids both): layout lives in style.css, sizes are set by app.js through the CSSOM.
 import { ICONS } from './icons.js';
-import { t, tn, dateText, titleOf } from './i18n.js?v=15';
+import { t, tn, dateText, titleOf } from './i18n.js?v=16';
 import { shown, cmdShort } from './text.js';
 export { cmdShort, titleOf };
 
@@ -30,8 +30,17 @@ export const KINDS = {
   mk: { icon: 'passkey', a: ['Approve', 'Reject'] },
   sign: { icon: 'signature', a: ['Approve', 'Reject'] },
   passkey: { icon: 'passkey', a: ['Approve', 'Reject'] },
+  app: { icon: 'layers', a: ['Allow', 'Deny'] },
   generic: { icon: 'shield', a: ['Approve', 'Reject'] },
 };
+// A new app's glyph says what it is: an agent, a browser or a program. A history row keeps what it reads on itself.
+const iconOf = (r) => {
+  const reads = r.kind === 'app' && ((r.fields && r.fields.reads) || r.reads);
+  return reads === 'agent' ? 'bot' : reads === 'browser' ? 'globe' : (KINDS[r.kind] || KINDS.generic).icon;
+};
+// What a new app gets once allowed, in the words of the computer's card: [what stands under it, what it is].
+const APP_READS = { agent: ['appAgentNote', 'appAgent'], browser: ['appBrowserNote', 'appBrowser'], app: ['appAllNote', 'appAll'] };
+const readsWords = (r) => APP_READS[r.fields.reads] || APP_READS.app;
 // The canonical (English) answers drive the logic; answerLabel is what the person reads.
 export const answers = (r) => KINDS[r.kind].a;
 const ANSWER_KEY = { Approve: 'approve', Reject: 'reject', Allow: 'allow', Deny: 'deny', Unlock: 'unlock' };
@@ -102,6 +111,7 @@ function factsOf(r) {
     case 'sign': return [...appRow(r, f.caller), ...(f.key ? [[t('fKey'), f.key]] : []), [t('fLabel'), f.label || ''], [t('fSha'), f.sha256 || '', 1]];
     case 'passkey': return [[t('fSite'), f.site || ''], [t('fAccount'), f.account || '']];
     case 'perm': return appRow(r, f.app);
+    case 'app': return [[t(readsWords(r)[0]), t(readsWords(r)[1])]];
     case 'unlock': return unlockRows(f);
     default: return [];
   }
@@ -169,14 +179,14 @@ export function paired(name, { pairId = '', notify, notifyNote = '', unlock = ''
 
 // ---------- requests ----------
 // The requests one assertion can approve together on the phone: a run's commands are on that list in full, and a passkey is the site's own choice.
-const BATCH_KINDS = ['run', 'key', 'perm', 'ssh', 'mk', 'sign'];
+const BATCH_KINDS = ['run', 'key', 'perm', 'ssh', 'mk', 'sign', 'app'];
 /** An ssh connection that names no key yet and a run that cannot start are answered on their own, as the Vault asks. */
 export const inBatch = (r) => BATCH_KINDS.includes(r.kind) && !(r.kind === 'ssh' && !r.fields.target) && !(r.kind === 'run' && (r.fields.apart === '1' || !(r.fields.commands && r.fields.commands.length)));
 const rowSub = (r) => (r.kind === 'run' && r.fields.commands && r.fields.commands.length ? cmdShort(r.fields.commands[0]) : r.kind === 'ssh' && r.fields.target ? r.fields.target : subShort(r.sub));
 function row(r, now, selected) {
   // An unlock sent with its request is listed with the same words as its card.
   const s = secsLeft(r, now), sel = r.key === selected, card = behindLock(r) || r;
-  return `<button class="rq ${urg(s)}${sel ? ' sel' : ''}" type="button" data-act="open" data-id="${esc(r.id)}" data-pair="${esc(r.pairId)}" data-testid="request-row" data-kind="${r.kind}"${sel ? ' aria-current="true"' : ''}>${hdr({ icon: KINDS[card.kind].icon, title: titleOf(card), sub: rowSub(card), mono: card.kind === 'run', end: `<span class="tm ${urg(s)}" data-exp="${r.expiresAt}">${mmss(s)}</span>` })}</button>`;
+  return `<button class="rq ${urg(s)}${sel ? ' sel' : ''}" type="button" data-act="open" data-id="${esc(r.id)}" data-pair="${esc(r.pairId)}" data-testid="request-row" data-kind="${r.kind}"${sel ? ' aria-current="true"' : ''}>${hdr({ icon: iconOf(card), title: titleOf(card), sub: rowSub(card), mono: card.kind === 'run', end: `<span class="tm ${urg(s)}" data-exp="${r.expiresAt}">${mmss(s)}</span>` })}</button>`;
 }
 // The one button under a list of two or more: the requests are answered one by one from the first.
 const resolveAll = '<div class="bulkbar"><button class="btn pri big" type="button" data-act="resolve-all" data-testid="resolve-all">';
@@ -213,7 +223,7 @@ export function list(items, groups, now, tabN, selected = '') {
 }
 
 // "View all": every request one approval can answer, each with what it asks for in full, all ticked. The ones that cannot go together are not here.
-const askedBy = (r) => (r.kind === 'run' ? r.sub : r.fields.app || r.fields.caller || r.sub);
+const askedBy = (r) => (r.kind === 'run' || r.kind === 'app' ? r.sub : r.fields.app || r.fields.caller || r.sub);
 // What a row asks for, whole: nothing that is approved is left off it. The app and the project stand above, in the row or over its group.
 const asks = (r) => {
   const f = r.fields, line = (v) => (v ? `<span class="ln">${esc(v)}</span>` : ''), path = (v) => (v ? `<span class="ln m">${wrapPath(v)}</span>` : '');
@@ -223,11 +233,12 @@ const asks = (r) => {
     case 'ssh': return line(f.target);
     case 'mk': return line(f.label);
     case 'sign': return `${line(f.label)}${line(f.key)}${path(f.sha256)}`;
+    case 'app': return line(t(readsWords(r)[1]));
     default: return '';
   }
 };
 const tick = (on) => `<span class="ck${on ? ' on' : ''}">${on ? ic('check', 16, 3) : ''}</span>`;
-const reviewRow = (r, on, named) => `<button class="rl${on ? '' : ' off'}" type="button" role="checkbox" aria-checked="${on}" data-act="tick" data-key="${esc(r.key)}" data-testid="review-item" data-id="${esc(r.id)}" data-kind="${r.kind}"><span class="ico">${ic(KINDS[r.kind].icon, 20)}</span><span class="rt"><b>${esc(titleOf(r))}</b>${named ? `<span class="ln">${esc(askedBy(r))}</span>` : ''}${asks(r)}</span>${tick(on)}</button>`;
+const reviewRow = (r, on, named) => `<button class="rl${on ? '' : ' off'}" type="button" role="checkbox" aria-checked="${on}" data-act="tick" data-key="${esc(r.key)}" data-testid="review-item" data-id="${esc(r.id)}" data-kind="${r.kind}"><span class="ico">${ic(iconOf(r), 20)}</span><span class="rt"><b>${esc(titleOf(r))}</b>${named ? `<span class="ln">${esc(askedBy(r))}</span>` : ''}${asks(r)}</span>${tick(on)}</button>`;
 // Past this many, the rows stand under who asks, and no name is said twice.
 const GROUP_PAST = 5;
 function reviewBody(items, off) {
@@ -294,7 +305,7 @@ const allowRow = (r, allow, busy) => (choosable(r) ? `<button class="allowrow" t
 export function focus(r, { n, idx, note = '', busy = false, retry = false, act = 'approve', now = Date.now(), many = false, all = false, standing = false, allow = 'once' }) {
   const s = secsLeft(r, now), total = Math.max(1, Math.round((r.expiresAt - r.createdAt) / 1000));
   const card = behindLock(r) || r;
-  const hero = `<div class="hero ${urg(s)}">${ring(s, total, KINDS[card.kind].icon)}<h1 data-testid="request-title">${esc(titleOf(card))}</h1><p data-testid="request-sub">${esc(who(card))}</p><span class="tmr${s < 3600 ? '' : ' hrs'}" data-left="${r.expiresAt}" data-testid="request-expiry">${leftHtml(s)}</span></div>`;
+  const hero = `<div class="hero ${urg(s)}">${ring(s, total, iconOf(card))}<h1 data-testid="request-title">${esc(titleOf(card))}</h1><p data-testid="request-sub">${esc(who(card))}</p><span class="tmr${s < 3600 ? '' : ' hrs'}" data-left="${r.expiresAt}" data-testid="request-expiry">${leftHtml(s)}</span></div>`;
   // The place among the ones that wait, and the way to all of them: neither for a request that is alone.
   const nav = n > 1 ? `<b class="of" data-testid="focus-count">${t('ofN', idx + 1, n)}</b>${all ? `<button class="vt" type="button" data-act="view-all" data-testid="view-all">${t('viewAll')}</button>` : '<i></i>'}` : '';
   const sending = busy && note === 'Sending' ? act : '';
@@ -430,7 +441,7 @@ function dayLabel(ms, now) {
 const historyRow = (h) => {
   const [label, tone, glyph] = OUT[h.outcome] || OUT.failed;
   const what = h.kind === 'run' && typeof h.cmd === 'string' ? cmdShort(h.cmd) : subShort(h.sub);
-  return `<div class="row" data-testid="history-row" data-outcome="${esc(h.outcome)}"><div class="mk ${tone}" aria-hidden="true">${ic(glyph, 12, 3)}</div>${hdr({ icon: (KINDS[h.kind] || KINDS.generic).icon, title: titleOf(h), sub: [t(label), what].filter(Boolean).join(' · '), end: `<span class="tm">${hhmm(h.at)}</span>` })}</div>`;
+  return `<div class="row" data-testid="history-row" data-outcome="${esc(h.outcome)}"><div class="mk ${tone}" aria-hidden="true">${ic(glyph, 12, 3)}</div>${hdr({ icon: iconOf(h), title: titleOf(h), sub: [t(label), what].filter(Boolean).join(' · '), end: `<span class="tm">${hhmm(h.at)}</span>` })}</div>`;
 };
 export function history(entries, filter, now, tabN) {
   const rows = entries.filter((h) => inFilter(h, filter));

@@ -3,11 +3,10 @@ import { readCapped, VaultClientError } from "../../client/src/index.ts";
 import type { Approved, Client, Prompt, RunProgress, RunRequest, RunSummary } from "../../client/src/types.ts";
 import { minutesTyped } from "./settings.ts";
 import { copy, yes, no, windows } from "./copy.ts";
-import { proofLabel } from "./proof.ts";
+import { proofLabel, proven } from "./proof.ts";
 import { foregroundWindow } from "./window.ts";
 import type { CliIO } from "./main.ts";
-import { AGENTS } from "../../client/src/agents.ts";
-export { AGENTS };
+export { AGENTS } from "../../client/src/agents.ts";
 export type RunOptions = { project?: string; agent?: string; batch?: string; attach?: string; command?: string[] };
 const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 const flags: Record<string, "project" | "agent" | "batch" | "attach"> = { "--project": "project", "--agent": "agent", "--batch": "batch", "--attach": "attach" };
@@ -134,16 +133,19 @@ export async function run(api: Client, io: CliIO, options: RunOptions, agent?: s
     throw error;
   }
 }
-type Asked = Extract<Prompt, { kind: "key" | "permission" }>;
-/** What a key or permission request says, in the person's terminal: who asks and for what. Never a secret value. */
+type Asked = Extract<Prompt, { kind: "key" | "permission" | "app" }>;
+const access = { agent: ["It may ask for commands and keys; each request is approved apart.", "Puede pedir comandos y claves; cada pedido se aprueba aparte."], browser: ["It may fill and save website passwords.", "Puede completar y guardar claves de sitios web."], app: ["It may read and save every entry.", "Puede leer y guardar todas las entradas."] } as const;
+/** What a key, permission or new-app request says, in the person's terminal: who asks and for what. Never a secret value. */
 function describeAsked(io: CliIO, prompt: Asked, now = Date.now()) {
   const minutes = Math.max(0, Math.ceil((Date.parse(prompt.expiresAt) - now) / 60000)), name = visible(prompt.app.name);
   if (prompt.kind === "key") io.write(copy(`${name} asks to read the key "${visible(prompt.summary.label)}".`, `${name} pide leer la clave "${visible(prompt.summary.label)}".`));
+  else if (prompt.kind === "app") { io.write(copy(`${name} (${visible(prompt.app.id)}) asks to use Vault.`, `${name} (${visible(prompt.app.id)}) pide usar Vault.`)); const [en, es] = access[prompt.summary.reads]; io.write(copy(en, es)); }
   else io.write(copy(`${name} asks for permission to import entries into Vault.`, `${name} pide permiso para importar entradas en Vault.`));
   io.write(copy(`Request ${prompt.id}, expires in ${minutes} min.`, `Pedido ${prompt.id}, vence en ${minutes} min.`));
 }
 /** The proof of a key or permission request, asked as for a run: the master password typed here, or Windows Hello over this window. */
 async function proveAsked(api: Client, io: CliIO, prompt: Asked): Promise<void> {
+  if (prompt.kind === "app") { await proven(io, proof => api.apps.allow(prompt.app.id, proof, prompt.id)); return; }
   if (await standing(api, () => prompt.kind === "key" ? api.keys.approveHeld(prompt.id) : api.permissions.importHeld(prompt.app.id, prompt.id))) return;
   const typed = await io.ask(proofLabel());
   try {
@@ -183,7 +185,7 @@ async function ahead(api: Client, io: CliIO, send: (password: string, allow: str
 /**
  * Lists the waiting requests in the person's terminal and approves or rejects each one: runs, requests to read a key and requests for the import permission. "a" approves this
  * request and every one after it, and `--all` approves every waiting request without the menu: both ask for the master password once and send the whole list to Vault with that one
- * proof (each request is still approved on its own, and one that fails is said on its own line). Signing, SSH, passkeys, picking a key and typing a value
+ * proof. New apps are answered individually. Signing, SSH, passkeys, picking a key and typing a value
  * for an agent stay in the Vault app, which shows what they act on.
  */
 export async function approve(api: Client, io: CliIO, everything = false): Promise<number> {
@@ -191,17 +193,18 @@ export async function approve(api: Client, io: CliIO, everything = false): Promi
   // This process keeps the confirmation its own proof gives it, for the time the person chose; only a person at a terminal gets one.
   if (io.isTTY()) api.confirmation.keep();
   const waiting = (await api.runs.list()).filter(batch => batch.status === "pending");
-  const asked = (await api.prompts.list(true)).filter((prompt): prompt is Asked => prompt.kind === "key" || prompt.kind === "permission");
+  const asked = (await api.prompts.list(true)).filter((prompt): prompt is Asked => prompt.kind === "key" || prompt.kind === "permission" || prompt.kind === "app");
   if (!waiting.length && !asked.length) { io.write(copy("No requests are waiting.", "No hay pedidos esperando.")); return 0; }
   const question = () => io.ask(copy("Approve? (y/n, a approves this and the rest, p allows ahead of time, Enter leaves it waiting): ", "¿Aprobar? (s/n, t aprueba este y los demás, p permite por adelantado, Enter lo deja esperando): "));
   const every = (answer: string) => ["a", "all", "t", "todo", "todos", "todas"].includes(answer.trim().toLowerCase());
-  type Item = { id: string; show(): void; done(): string; name: string; one(): Promise<void>; reject(): Promise<unknown>; allow(password: string, choice: string): Promise<Approved> };
+  type Item = { id: string; show(): void; done(): string; name: string; one(): Promise<void>; reject(): Promise<unknown>; allow?(password: string, choice: string): Promise<Approved> };
   const items: Item[] = [
     ...waiting.map((batch): Item => ({ id: batch.id, show: () => describe(io, batch), name: visible(batch.app.name), done: () => copy("Approved. The commands are running; their output goes to whoever asked.", "Aprobado. Los comandos se están ejecutando; la salida le llega a quien lo pidió."), one: () => prove(api, io, batch.id), reject: () => api.runs.reject(batch.id), allow: (password, choice) => api.runs.approve(batch.id, password, choice) })),
     ...asked.map((prompt): Item => ({ id: prompt.id, show: () => describeAsked(io, prompt), name: visible(prompt.app.name),
-      done: () => prompt.kind === "key" ? copy(`${visible(prompt.app.name)} can now read the key "${visible(prompt.summary.label)}".`, `${visible(prompt.app.name)} ya puede leer la clave "${visible(prompt.summary.label)}".`) : copy(`${visible(prompt.app.name)} can now import entries into Vault.`, `${visible(prompt.app.name)} ya puede importar entradas en Vault.`),
+      done: () => prompt.kind === "key" ? copy(`${visible(prompt.app.name)} can now read the key "${visible(prompt.summary.label)}".`, `${visible(prompt.app.name)} ya puede leer la clave "${visible(prompt.summary.label)}".`) : prompt.kind === "app" ? copy(`${visible(prompt.app.name)} can now use Vault.`, `${visible(prompt.app.name)} ya puede usar Vault.`) : copy(`${visible(prompt.app.name)} can now import entries into Vault.`, `${visible(prompt.app.name)} ya puede importar entradas en Vault.`),
       one: () => proveAsked(api, io, prompt), reject: () => api.prompts.dismiss(prompt.id),
-      allow: async (password, choice) => {
+      // A new app is allowed on its own: never ahead of time, never with the rest.
+      allow: prompt.kind === "app" ? undefined : async (password, choice) => {
         if (prompt.kind === "key") return api.keys.approve(prompt.id, password, choice);
         const { kept } = await api.permissions.importWithPassword(password, prompt.app.id, prompt.id, choice);
         return { ok: true, kept };
@@ -209,7 +212,10 @@ export async function approve(api: Client, io: CliIO, everything = false): Promi
   ];
   // One proof for the rest: the whole list goes to Vault in one call, and each request answers on its own.
   let failed = 0;
-  const together = async (rest: Item[], ask: boolean) => {
+  const together = async (all: Item[], ask: boolean) => {
+    const rest = all.filter(item => item.allow);
+    for (const item of all) if (!item.allow) io.write(copy(`${item.name} was left waiting: a new app is allowed on its own, with vault approve.`, `${item.name} quedó esperando: una app nueva se permite por separado, con vault approve.`));
+    if (!rest.length) return;
     // One yes for what was just printed: only the requests in this list are sent.
     if (ask && !yes(await io.ask(copy(`Approve the ${rest.length === 1 ? "request" : `${rest.length} requests`} shown above? (y/n): `, `¿Aprobar ${rest.length === 1 ? "el pedido mostrado" : `los ${rest.length} pedidos mostrados`}? (s/n): `)))) throw new VaultClientError("cancelled");
     let results: Awaited<ReturnType<Client["prompts"]["approveAll"]>>["results"] = [];
@@ -229,10 +235,10 @@ export async function approve(api: Client, io: CliIO, everything = false): Promi
   }
   for (const [index, item] of items.entries()) {
     item.show();
-    const answer = await question();
+    const answer = item.allow ? await question() : await io.ask(copy("Allow this app? (y/n, Enter leaves it waiting): ", "¿Permitir esta app? (s/n, Enter la deja esperando): "));
     if (every(answer)) { for (const rest of items.slice(index + 1)) { rest.show(); io.write(""); } await together(items.slice(index), true); return failed ? 1 : 0; }
     // Ahead of time is for a person at a terminal only.
-    if (answer.trim().toLowerCase() === "p" && io.isTTY()) {
+    if (answer.trim().toLowerCase() === "p" && io.isTTY() && item.allow) {
       const chosen = await ahead(api, io, item.allow);
       if (!chosen) { io.write(copy("Left waiting.", "Quedó esperando.")); continue; }
       io.write(item.done());

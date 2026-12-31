@@ -17,7 +17,8 @@ import { visible } from "../src/renderer/filter.ts";
 import { formPane } from "../src/renderer/form.ts";
 import { en, es } from "../src/renderer/i18n.ts";
 import { ADD_ORDER } from "../src/renderer/kinds.ts";
-import { request } from "../src/renderer/requests.ts";
+import { reviewList } from "../src/renderer/review.ts";
+import { glyphOf, request } from "../src/renderer/requests.ts";
 import { bridge, view } from "../src/renderer/ui.ts";
 
 export const counts = { checks: 0 };
@@ -234,6 +235,27 @@ for (const mode of ["password", "hello", "deny", "close"]) {
   check(mode === "deny" || mode === "close" ? dismissed.includes(id) && !proof : !dismissed.length);
   if (mode === "close") check(dismissed.includes(waiting.id));
 }
+
+// The card of an app never allowed: what it may do in one row, the same two answers, and no "how long".
+for (const t of [en, es]) {
+  const base = { id: randomUUID(), kind: "app", expiresAt: new Date(Date.now() + 60000).toISOString() };
+  for (const [reads, id, name, glyph, subtitle, what, note] of [
+    ["agent", "codex", "Codex", "bot", t.appAgentSub, t.appAgentReads, t.appAgentNote],
+    ["browser", "browser-edge", "Edge", "globe", t.appBrowserSub, t.appBrowserReads, t.appBrowserNote],
+    ["app", "field-notes", "Field Notes", "layers", "field-notes", t.appAllReads, t.appAllNote]]) {
+    const card = request(context(t), { ...base, app: { id, name }, reads });
+    try {
+      for (const text of [t.appAsk(name), subtitle, what, note, t.allow, t.deny]) check(has(card.root, text));
+      check(!has(card.root, t.unlockAllow) && !card.root.all().some(node => node.classList.contains("allow-row")) && glyphOf({ kind: "app", reads }) === glyph);
+    } finally { card.dispose(); }
+  }
+  const locked = request({ ...context(t), state: { ...context(t).state, unlocked: false } }, { ...base, app: { id: "browser-edge", name: "Edge" }, reads: "browser" });
+  try { check(has(locked.root, t.unlockAllow)); } finally { locked.dispose(); }
+  const same = ["first-app", "second-app"].map(id => ({ ...base, id: randomUUID(), app: { id, name: "Edge" }, reads: "app" }));
+  const review = drawn(reviewList(t, same, new Set(), new Set(), () => {}));
+  check(same.every(prompt => review.includes(prompt.app.id)));
+}
+check(es.appAsk("Edge") === "Permitir Edge" && en.appAsk("Edge") === "Allow Edge");
 
 // The card that unlocks and connects names no key: its title is its own, its subtitle is the program alone, and an unlock card of an SSH program never shows the hash id.
 for (const t of [en, es]) {

@@ -10,7 +10,6 @@ import { busy, button, field, notice, reason, setToggle, toggle } from "./parts.
 import { allowedText, dock } from "./dock.ts";
 import { house } from "./house-words.ts";
 import { listSeparator } from "./list-split.ts";
-import { withoutBuild } from "./text.ts";
 import { allowEverything, proofDialog, timeSelect } from "./times.ts";
 import type { Time } from "./times.ts";
 import { session } from "./session.ts";
@@ -220,7 +219,7 @@ export function settingsScreen(context: Context): HTMLElement {
       div("v-gi", icon(glyph, 18)), div("v-tx", h("strong", {}, title), typeof line === "string" ? h("span", { title: line }, line) : line), icon("chevronRight", 16));
     return control;
   };
-  const version = state.version ? withoutBuild(state.version) || state.version : "";
+  const version = state.version;
   const checked = h("span", { class: "line", "aria-live": "polite" }, version);
   let checking = false;
   const check = button(words.checkNow, { onclick: () => {
@@ -256,7 +255,7 @@ export function settingsScreen(context: Context): HTMLElement {
   });
   // A downloaded update comes first, on every category.
   const updateCard = (next: AppState) => next.update === null ? null : h("button", { class: "v-update-card", type: "button", onclick: () => { void bridge.installUpdate(); } },
-    icon("circleArrowUp", 20), div("v-tx", h("strong", {}, words.updateVault), h("span", {}, words.updateReady(withoutBuild(next.update)))));
+    icon("circleArrowUp", 20), div("v-tx", h("strong", {}, words.updateVault), h("span", {}, words.updateReady(next.update))));
   const update = div("v-update-slot");
   const paintUpdate = (next: AppState) => { const card = updateCard(next); update.replaceChildren(...card ? [card] : []); };
   paintUpdate(state);

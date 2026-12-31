@@ -1,6 +1,6 @@
 // Every Spanish text a person reads in Vault is neutral and impersonal: no voseo and no tuteo.
 // This check reads the Spanish side of every copy pair in the command line, the client and the service, the Spanish instruction of the recovery kit
-// (packages/client/src/kit.ts), the Spanish strings of the installer (packages/app/installer/installer.nsh), the Spanish half of the release notes
+// (packages/client/src/kit.ts), the words of the browser extension (packages/extension/src/i18n.ts and its Spanish locale), the Spanish strings of the installer (packages/app/installer/installer.nsh), the Spanish half of the release notes
 // (docs/release-notes.md) and the Spanish signing lines of the release (scripts/release-files.mjs), and fails on second-person pronouns, voseo and
 // tuteo verb forms and Rioplatense words. The app's dictionary and its update question have their own check in packages/app/test/units.test.mjs.
 // A new word that only looks like a second-person form goes into `allowed`.
@@ -32,6 +32,15 @@ for (const folder of ["cli", "client", "service"]) for (const file of walk(join(
   while ((match = pair.exec(text))) english(match[1].slice(1, -1).replace(/\$\{[^}]*\}/g, " "), `${relative(root, file)}:${text.slice(0, match.index).split("\n").length}`), judge(match[2].slice(1, -1).replace(/\$\{[^}]*\}/g, " ").replace(/\\n/g, " "), `${relative(root, file)}:${text.slice(0, match.index).split("\n").length}`);
 }
 if (!checked) problems.push("no Spanish copy found: the pattern no longer matches the copy calls");
+
+// The browser extension: its words are pairs in one file, and its name and description are the browser's own messages.
+{
+  const file = "packages/extension/src/i18n.ts", text = readFileSync(join(root, file), "utf8"), before = checked; let match;
+  pair.lastIndex = 0;
+  while ((match = pair.exec(text))) { const where = `${file}:${text.slice(0, match.index).split("\n").length}`; english(match[1].slice(1, -1), where); judge(match[2].slice(1, -1), where); }
+  if (checked - before < 50) problems.push(`${file}: the extension's words were not found`);
+  for (const [language, run] of [["en", english], ["es", judge]]) for (const { message } of Object.values(JSON.parse(readFileSync(join(root, `packages/extension/_locales/${language}/messages.json`), "utf8")))) run(message, `packages/extension/_locales/${language}/messages.json`);
+}
 
 // The recovery kit is one bilingual template, not a copy() pair. Judge the Spanish line the function returns immediately after the English paragraph.
 const recoveryKey = "synthetic-recovery-key", englishKit = "Keep this kit offline in a safe place. It can replace your master password.", kitFile = "packages/client/src/kit.ts";

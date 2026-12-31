@@ -85,7 +85,6 @@ try {
   }
 
   stage = "settings";
-  stage = "settings";
   {
     const c = clock(), { home, service } = await begin("settings", c);
     const ui = await as(home, "vault-app"), cli = await as(home, "vault-cli"), plain = await joined(home, ui, "synthetic-app"), agent = await joined(home, ui, "synthetic-agent", "agent");
@@ -134,7 +133,7 @@ try {
     c.time += 299000; check.equal((await third.status()).unlocked, true); c.time += 1000; check.equal((await third.status()).unlocked, false);
     await third.unlock(password); await third.settings.set(defaults); await third.close(); check.equal(open(service), false);
     // Prompts and their polling never count as use of the key.
-    const fourth = await as(home, "vault-app"), asker = await joined(home, fourth, "synthetic-app"); await fourth.unlock(password); c.time += 200000;
+    const fourth = await as(home, "vault-app"); await fourth.unlock(password); const asker = await joined(home, fourth, "synthetic-app"); c.time += 200000;
     await asker.permissions.request(); await asker.prompts.unlock("synthetic reason"); service.prompts.limits.waitMs = 100; note(await fourth.prompts.list());
     const idleCheck = await asker.prompts.unlock(); await fourth.prompts.dismiss((await fourth.prompts.list()).find(p => p.kind === "permission").id); check.deepEqual(await asker.prompts.wait(idleCheck.id), { state: "done" });
     c.time += 99999; check.equal((await fourth.status()).unlocked, true); c.time += 1; check.equal((await fourth.status()).unlocked, false);
@@ -304,7 +303,7 @@ try {
     const ui = await as(home, "vault-app"), login = newEntry("login"), project = newEntry("env");
     login.title = "Synthetic"; login.fields.find(field => field.id === "password").value = canary;
     project.title = "synthetic-project"; project.fields = [{ id: "SYNTHETIC_CLI_VALUE", name: "Synthetic variable", secret: true, value: canary }];
-    await ui.create(password); await ui.entries.save(login, 0); await ui.entries.save(project, 0); await ui.lock(); await joined(home, ui, "claude-code", "agent");
+    await ui.create(password); await ui.entries.save(login, 0); await ui.entries.save(project, 0); await joined(home, ui, "claude-code", "agent"); await ui.lock();
     process.env.VAULT_HOME = home; process.env.LC_ALL = "en";
     const output = [], errors = [], asked = [], answers = [];
     const io = { isTTY: () => true, async ask(label) { asked.push(label); if (!answers.length) throw new Error("unexpected_prompt"); return answers.shift(); }, write(value) { output.push(value); }, error(value) { errors.push(value); }, out(value) { output.push(value); }, err(value) { errors.push(value); } };

@@ -6,8 +6,8 @@ import { readFileSync } from 'node:fs';
 const classes = new Set();
 globalThis.document = { body: { classList: { contains: (name) => classes.has(name) } }, documentElement: {} };
 Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US', languages: ['en-US'] }, configurable: true });
-const ui = await import('../web/ui.js?v=15');
-const { EN, ES } = await import('../web/i18n.js?v=15');
+const ui = await import('../web/ui.js?v=16');
+const { EN, ES } = await import('../web/i18n.js?v=16');
 const { parseRequest } = await import('../web/core.js');
 
 const read = (name) => readFileSync(new URL(`../web/${name}`, import.meta.url), 'utf8');
@@ -227,4 +227,22 @@ test('a time of an hour or more is said with its hours, and the large clock can 
   const long = ui.focus(request('ssh', { target: 'srv' }, { expiresAt: at + 3872000 }), { n: 1, idx: 0, now: at });
   assert.match(long, /class="tmr hrs"[^>]*>1:04:32<i> left<\/i>/);
   assert.equal(ui.leftHtml(272), '4:32<i> left</i>');
+});
+
+test('a new app says what it may do once allowed, and takes its glyph from what it is', () => {
+  const name = 'A'.repeat(120), detail = 'first-app · ' + name;
+  const long = request('app', { app: name, reads: 'app' }, { action: 'Allow A…', detail });
+  assert.equal(ui.titleOf(long), 'Allow ' + name);
+  assert.ok(ui.review([long], {}).includes('first-app'));
+  for (const [reads, icon, title] of [['agent', 'bot', 'appAgent'], ['browser', 'globe', 'appBrowser'], ['app', 'layers', 'appAll'], [undefined, 'layers', 'appAll']]) {
+    const r = request('app', { app: 'Synthetic', reads, computer: 'PC' }, { action: 'Allow Synthetic', detail: 'Synthetic' });
+    assert.deepEqual(ui.answers(r), ['Allow', 'Deny']);
+    const cells = card(r);
+    assert.equal(cells.length, 1, String(reads));
+    assert.deepEqual(cells[0].slice(0, 2).sort(), [EN[title], EN[title + 'Note']].sort());
+    assert.ok(ui.focus(r, { n: 1, idx: 0 }).includes(ui.ic(icon, 32, 1.8)));
+    assert.equal(ui.choosable(r), null);
+    assert.equal(ui.inBatch(r), true);
+    assert.ok(ui.focus(r, { n: 1, idx: 0 }).includes('Synthetic'));
+  }
 });

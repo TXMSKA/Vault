@@ -47,7 +47,8 @@ export type Entry = {
 export type PasskeyView = { credentialId: string; rpId: string; rpName: string; userId: string; userName: string; displayName: string; signCount: number; created: string };
 /** `hasCode` tells the console an entry keeps a 2FA key; its code is read with reveal("@code"). */
 export type EntryRow = { entry: Entry; version: number; hasCode?: true };
-export type LoginSummary = { id: string; version: number; title: string; username: string; website: string };
+/** `icon` is a glyph icon; a picture is only announced, and read with the login. `hasCode`: the login has a 2FA key. */
+export type LoginSummary = { id: string; version: number; title: string; username: string; website: string; icon?: string; picture?: true; hasCode: boolean };
 export type AppIdentity = { id: string; name: string; kind: "cosmic" | "app" | "agent" };
 export type Permission = "import" | `key:${string}`;
 export type AppView = AppIdentity & { status: "granted" | "pending" | "revoked"; kinds: Kind[]; permissions: Permission[] };
@@ -87,6 +88,8 @@ export type Prompt =
   | PromptBase & { kind: "unlock"; summary: { reason: string | null; wants?: { kind: "key"; name: string } } }
   | PromptBase & { kind: "run"; summary: { project: string; cwd: string; commands: string[][] } }
   | PromptBase & { kind: "permission"; summary: { permission: "import" } }
+  /** An app never allowed asked for something: what it would read once allowed. */
+  | PromptBase & { kind: "app"; summary: { reads: "agent" | "browser" | "app" } }
   | PromptBase & { kind: "key"; summary: { entry: string; label: string } }
   | PromptBase & { kind: "ssh"; summary: { entry: string; label: string } }
   | PromptBase & { kind: "pick"; summary: Record<string, never> }
@@ -112,7 +115,7 @@ export type EntryAskWait = { state: PromptState; saved?: boolean; entry?: string
 export type RemotePairStart = { id: string; link: string; code: string; computer: string; expiresAt: string };
 export type RemotePairWait = { state: "pending" | "paired" | "failed" | "expired"; phone?: string };
 /** `unlock`: `on` the phone unlocks Vault, `ready` it has set its half and waits to be turned on from the computer, `off` it has not. */
-export type RemotePhone = { id: string; name: string; pairedAt: string; lastSeen: string; unlock: "on" | "ready" | "off" };
+export type RemotePhone = { id: string; name: string; pairedAt: string; lastSeen: string; unlock: "on" | "ready" | "off"; family?: "phone" | "tablet" };
 export type PromptState = "pending" | "done" | "cancelled" | "expired";
 /** The answer to one request of "Approve all": approved, or the code that says why not. */
 export type BatchResult = { id: string; ok: true } | { id: string; ok: false; code: string };
@@ -123,7 +126,11 @@ export type PromptTicket = { id: string; expiresAt: string };
 export type ServiceRecord = { version: 1; pid: number; port: number; serviceVersion: string; startedAt: string };
 export type InstallRecord = { version: 1; command: string; args: string[]; helper?: string; app?: string };
 export interface TokenStore { get(): Promise<string | undefined>; set(token: string): Promise<void> }
-export type ConnectOptions = { app: AppIdentity; tokens?: TokenStore; home?: string; startTimeoutMs?: number; heartbeatMs?: number; requestOnly?: () => boolean };
+export type ConnectOptions = { app: AppIdentity; tokens?: TokenStore; home?: string; startTimeoutMs?: number; heartbeatMs?: number; requestOnly?: () => boolean;
+  /** A call from an app never allowed waits for the person's answer and is sent again; false throws `pending` with the prompt id instead. */
+  waitForAccess?: boolean;
+  /** Told once, when a call starts waiting for the person to allow the app. */
+  onAccess?: (prompt: string) => void };
 export type ImportFormat = "1password" | "bitwarden" | "chrome" | "edge" | "firefox" | "apple" | "keepass" | "csv";
 /** What a person may name as the source of a file: a format, or "auto" to let the file say. */
 export type ImportSource = ImportFormat | "auto";
@@ -237,6 +244,7 @@ export interface Client {
     pairCancel(id: string): Promise<{ ok: true }>;
     phones(): Promise<RemotePhone[]>;
     phoneRemove(id: string): Promise<{ ok: true }>;
+    phoneRename(id: string, name: string): Promise<{ ok: true }>;
     /** Lets a phone that is `ready` unlock Vault, with the master password; without it, takes that away. */
     phoneUnlock(id: string, password?: string): Promise<{ ok: true }>;
   };
@@ -289,7 +297,9 @@ export interface Client {
     approval(id: string): Promise<EraseApproval>;
   };
   restoreFromFile(path: string, password: string, proof?: ExportProof): Promise<ImportCount>;
-  apps: { list(): Promise<AppView[]>; self(): Promise<AppView>; allow(id: string, proof?: ExportProof): Promise<AppView>; revoke(id: string): Promise<AppView> };
+  apps: { list(): Promise<AppView[]>; self(): Promise<AppView>; allow(id: string, proof?: ExportProof, requestId?: string): Promise<AppView>; revoke(id: string): Promise<AppView>;
+    /** Allows the app of a waiting card, with the person's proof; the window sends none while its sitting stands. */
+    approve(id: string, proof: { password: string } | { hwnd: string } | Record<string, never>, signal?: AbortSignal): Promise<AppView> };
   /** `app` names the app that receives the permission; only vault-app and vault-cli may name one, after their own proof. */
   permissions: { importWithPassword(password: string, app?: string, requestId?: string, allow?: string): Promise<AppView & { kept?: false }>; importHeld(app: string, requestId: string): Promise<AppView>; importWithHello(hwnd: string, app?: string, requestId?: string, allow?: string, signal?: AbortSignal): Promise<AppView>; request(): Promise<PromptTicket> };
   /** A longer time asks for `proof`; "never" (null) asks for the master password itself. */

@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { id } from "vault-core";
 import type { AppView, EntryAskKind, Prompt, PromptState, PromptTicket } from "../../client/src/types.ts";
 import { ServiceError } from "./errors.ts";
+import { isAgent, isBrowser } from "./secrets.ts";
 import type { Runs } from "./runs.ts";
+/** Cards of apps never allowed that may wait at once, and how long a denied app raises no new one. */
+export const APP_CARDS = 5, DENIED_MS = 5 * 60 * 1000;
 export const PROMPT_LIMITS = { total: 50, perApp: 5, expiresMs: 15 * 60 * 1000, keepMs: 2 * 60 * 1000, kept: 200, waitMs: 25000 };
 export type PromptLimits = typeof PROMPT_LIMITS;
 /** `unlocked` says whether the key is open now, `viewable` whether it is also open to view; `start` brings up the Vault app when nobody is there to answer. */
@@ -20,7 +23,7 @@ export type PasskeyAsk = { rpId: string; rpName: string; userName: string; creat
 export type Wants = { kind: "key"; name: string };
 /** How long the key allowed on an unlock card may still be read without its own card. */
 export const WANTED_MS = 60 * 1000;
-type Asked = { wants?: Wants; id: string; kind: "unlock" | "permission" | "key" | "ssh" | "pick" | "signcreate" | "sign" | "passkeycreate" | "passkeyget" | "entryask"; app: { id: string; name: string }; reason: string | null; key?: KeySummary; chosen?: KeySummary; signing?: Signing; passkey?: PasskeyAsk; ask?: EntryAsk; createdAt: number; expiresAt: number; state: PromptState; endedAt?: number; byLock?: boolean };
+type Asked = { wants?: Wants; id: string; kind: "unlock" | "permission" | "key" | "ssh" | "pick" | "signcreate" | "sign" | "passkeycreate" | "passkeyget" | "entryask" | "app"; reads?: "agent" | "browser" | "app"; app: { id: string; name: string }; reason: string | null; key?: KeySummary; chosen?: KeySummary; signing?: Signing; passkey?: PasskeyAsk; ask?: EntryAsk; createdAt: number; expiresAt: number; state: PromptState; endedAt?: number; byLock?: boolean };
 const iso = (time: number) => new Date(time).toISOString();
 /**
  * What waits for a person, in memory only. Unlock, import and key requests are asked here; a run is the pending run of Runs, so it
@@ -31,6 +34,8 @@ export class Prompts {
   taken = new Set<string>();
   asked = new Map<string, Asked>(); sleepers = new Set<() => void>(); stopped = false; now: () => number; runs: Runs; hooks: PromptHooks; limits: PromptLimits;
   private sshRequests = 0;
+  /** Until when a denied app raises no new card. */
+  denied = new Map<string, number>();
   /** How long a new request waits: the person's choice, unless the limits name a time. */
   private lifetime: () => number;
   private granting = new Set<string>();
@@ -60,6 +65,7 @@ export class Prompts {
         : row.kind === "passkeycreate" ? { ...base, kind: "passkeycreate", summary: { rpId: row.passkey!.rpId, rpName: row.passkey!.rpName, userName: row.passkey!.userName, targets: row.passkey!.create!.targets.map(target => ({ ...target })) } }
         : row.kind === "passkeyget" ? { ...base, kind: "passkeyget", summary: { rpId: row.passkey!.rpId, rpName: row.passkey!.rpName, accounts: row.passkey!.get!.accounts.map(account => ({ ...account })) } }
         : row.kind === "entryask" ? { ...base, kind: "entryask", summary: { kind: row.ask!.kind, name: row.ask!.name, note: row.ask!.note, fields: [...row.ask!.fields], ...row.ask!.files ? { files: [...row.ask!.files] } : {}, exists: row.ask!.exists } }
+        : row.kind === "app" ? { ...base, kind: "app", summary: { reads: row.reads! } }
         : { ...base, kind: "permission", summary: { permission: "import" } };
     });
     const runs = this.runs.list().filter(run => run.status === "pending").map((run): Prompt => ({ id: run.id, app: { ...run.app }, createdAt: run.createdAt, expiresAt: run.expiresAt, kind: "run", summary: { project: run.project, cwd: run.cwd, commands: run.commands } }));
@@ -74,12 +80,13 @@ export class Prompts {
   }
   /** Wakes the calls that wait for a new prompt and starts the app when nobody is there. */
   announce() { this.hooks.claim?.(); this.wake(); if (!this.taken.size || this.pending(true).length) this.hooks.start(); }
-  private open(app: Asked["app"], kind: Asked["kind"], reason: string | null, answered: boolean, key?: KeySummary, signing?: Signing, passkey?: PasskeyAsk, ask?: EntryAsk): PromptTicket {
+  private open(app: Asked["app"] | AppView, kind: Asked["kind"], reason: string | null, answered: boolean, key?: KeySummary, signing?: Signing, passkey?: PasskeyAsk, ask?: EntryAsk): PromptTicket {
     this.sweep(); if (!answered) this.room(app.id);
     const created = this.now(), row: Asked = { id: randomUUID(), kind, app: { id: app.id, name: app.name }, reason, ...key ? { key } : {}, ...signing ? { signing } : {}, ...passkey ? { passkey } : {}, ...ask ? { ask } : {}, createdAt: created, expiresAt: created + this.lifetime(), state: answered ? "done" : "pending", ...answered ? { endedAt: created } : {} };
     // Answered prompts stay for their waiters; when there are many, the oldest go first.
     const finished = [...this.asked.values()].filter(old => old.endedAt !== undefined).sort((a, b) => a.endedAt! - b.endedAt!);
     for (const old of finished.slice(0, Math.max(0, finished.length - this.limits.kept + 1))) this.asked.delete(old.id);
+    if (kind === "app" && "kind" in app) row.reads = isAgent(app) ? "agent" : isBrowser(app) ? "browser" : "app";
     this.asked.set(row.id, row); if (!answered) this.announce();
     return { id: row.id, expiresAt: iso(row.expiresAt) };
   }
@@ -127,6 +134,35 @@ export class Prompts {
     this.sweep(); const row = [...this.asked.values()].find(row => row.kind === "ssh" && row.state === "pending" && row.app.id === app.id && row.key!.entry === key.entry && row.key!.label === key.label);
     return row ? { id: row.id, expiresAt: iso(row.expiresAt) } : this.open(app, "ssh", null, false, key);
   }
+  /** The one card of an app never allowed; null when none may open now: too many wait, the queue is full, or the person just denied this app. */
+  access(app: AppView): string | null {
+    this.sweep(); const cards = [...this.asked.values()].filter(row => row.kind === "app" && row.state === "pending"), own = cards.find(row => row.app.id === app.id);
+    if (own) return own.id;
+    const until = this.denied.get(app.id); if (until !== undefined && this.now() < until) return null;
+    this.denied.delete(app.id);
+    // Leave the last place for a request from an app already allowed.
+    if (cards.length >= APP_CARDS || this.pending(true).length >= this.limits.total - 1) return null;
+    try { return this.open(app, "app", null, false).id; }
+    catch (error) { if (error instanceof ServiceError && error.code === "limited") return null; throw error; }
+  }
+  accessPending(value: unknown) {
+    this.sweep(); const row = this.asked.get(id(value).toLowerCase());
+    if (row?.kind !== "app") throw new ServiceError("not_found", 404);
+    if (row.state !== "pending" || this.granting.has(row.id)) throw new ServiceError("not_pending", 409);
+    return row;
+  }
+  /** Once the grant is being written, a timeout or another answer must not tell the waiter it lost. */
+  async grantAccess<T>(id: string, grant: (appId: string) => Promise<T>) {
+    const row = this.accessPending(id); this.granting.add(row.id);
+    try { const result = await grant(row.app.id); this.accessGranted(row.app.id); return result; }
+    finally { this.granting.delete(row.id); this.wake(); }
+  }
+  /** The app was allowed, by its card, Settings or the console: its card is answered. */
+  accessGranted(appId: string) { this.denied.delete(appId); this.endAccess(appId, "done"); }
+  /** The app was revoked: its card goes. */
+  accessRevoked(appId: string) { this.denied.delete(appId); this.accessReplaced(appId); }
+  accessReplaced(appId: string) { this.endAccess(appId, "cancelled"); }
+  private endAccess(appId: string, state: PromptState) { this.sweep(); for (const row of this.asked.values()) if (row.state === "pending" && row.kind === "app" && row.app.id === appId) this.end(row, state); this.wake(); }
   sshPending(value: unknown) {
     this.sweep(); const row = this.asked.get(id(value).toLowerCase());
     if (row?.kind !== "ssh") throw new ServiceError("not_found", 404);
@@ -291,7 +327,7 @@ export class Prompts {
   /** vault-app turns a prompt down: a waiter hears `cancelled`, a run is rejected like any rejection. */
   dismiss(value: unknown) {
     const key = id(value).toLowerCase(); this.sweep(); const row = this.asked.get(key);
-    if (row) { if (row.state !== "pending" || this.granting.has(key)) throw new ServiceError("not_pending", 409); if (!this.defer(row, "cancelled")) this.end(row, "cancelled"); this.wake(); return; }
+    if (row) { if (row.state !== "pending" || this.granting.has(key)) throw new ServiceError("not_pending", 409); if (row.kind === "app") this.denied.set(row.app.id, this.now() + DENIED_MS); if (!this.defer(row, "cancelled")) this.end(row, "cancelled"); this.wake(); return; }
     if (!this.runs.list().some(run => run.id === key && run.status === "pending")) throw new ServiceError("not_found", 404);
     this.runs.reject(key);
   }

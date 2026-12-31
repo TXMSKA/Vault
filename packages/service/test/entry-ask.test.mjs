@@ -300,7 +300,8 @@ try {
     check.equal(await refusing, 3); check.deepEqual(lines.err.at(-1), "denied"); check.equal(lines.out.join(""), "");
     const waiting = command(["ask", "apikey", "CLI late", "--field", "Token", "--agent", "synthetic-agent"]); await pendingId(ui, "entryask"); now += PROMPT_LIMITS.expiresMs;
     check.equal(await waiting, 4); check.equal(lines.err.at(-1), "expired");
-    check.equal(await command(["ask", "apikey", "CLI unknown", "--field", "Token", "--agent", "not-allowed-yet"]), 1); check.equal(lines.err.at(-1), "pending");
+    const unknown = command(["ask", "apikey", "CLI unknown", "--field", "Token", "--agent", "not-allowed-yet"]); await ui.prompts.dismiss((await pendingId(ui, "app")).id);
+    check.equal(await unknown, 3); check.equal(lines.err.length, 2); check.equal(lines.err.at(-1), "denied");
     process.env.VAULT_HOME = join(scratch, "no-vault"); check.equal(await command(["ask", "apikey", "CLI none", "--field", "Token", "--agent", "synthetic-agent"]), 5); check.deepEqual(lines.err, ["unavailable"]); process.env.VAULT_HOME = home;
 
     stage = "command line, any entry";

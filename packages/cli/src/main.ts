@@ -10,12 +10,13 @@ import { serve } from "../../service/src/main.ts";
 import { familyOf, keyApps } from "vault-core";
 import { appIdPattern } from "../../client/src/paths.ts";
 import { hiddenPrompt } from "./prompt.ts";
-import { AGENTS, approve, run, runOptions, visible } from "./run.ts";
+import { agentName } from "../../client/src/agents.ts";
+import { approve, run, runOptions, visible } from "./run.ts";
 import { copy, spanish, useLanguage, windows, yes } from "./copy.ts";
 import { mainHelp } from "./help.ts";
 import { extraMessages } from "./messages.ts";
 import { proven } from "./proof.ts";
-import { listPhones, pairPhone, removePhone, unlockPhone } from "./phones.ts";
+import { listPhones, pairPhone, removePhone, renamePhone, unlockPhone } from "./phones.ts";
 import { addEntry, editEntry, listEntries, removeEntry } from "./entries.ts";
 import { generateCommand } from "./generate.ts";
 import { runSsh, sshWithoutAgent } from "./ssh.ts";
@@ -26,7 +27,9 @@ import { findEntry } from "./refs.ts";
 import { parseFlags } from "./opts.ts";
 import { runImport } from "./import.ts";
 import { installLauncher } from "./launcher.ts";
-import { appFile, install, layout, uninstall } from "./install.ts";
+import { appFile, browserAccess, install, layout, uninstall } from "./install.ts";
+import { runBrowserHost } from "./browser-host.ts";
+import { browserClip } from "./browser-clip.ts";
 import { unlocked } from "./unlock.ts";
 import { choicesOf, chosenLanguage, minutesTyped, neverWarning, settingLines, weakens, withSetting } from "./settings.ts";
 import { changePassword } from "./password.ts";
@@ -84,6 +87,7 @@ const messages: Record<string, [string, string]> = {
   unlock_expired: ["Nobody unlocked Vault in time. Try again.", "Nadie desbloqueó Vault a tiempo. Se puede volver a intentar."],
   not_installed: ["Run vault dev-install first.", "Primero hay que ejecutar vault dev-install."],
   pending: ["This app is awaiting approval.", "Esta app espera autorización."],
+  denied: ["The request was denied. Nothing ran.", "Se denegó el pedido. No se ejecutó nada."],
   revoked: ["This app's access was revoked.", "Se revocó el acceso de esta app."],
   forbidden: ["This app does not have permission.", "Esta app no tiene permiso."],
   terminal_required: ["A terminal is required for input and value access.", "Se necesita una terminal para ingresar datos y acceder a valores."],
@@ -220,6 +224,9 @@ async function entryNamed(api: Client, io: CliIO, ref: string): Promise<string> 
 }
 export async function main(args = process.argv.slice(2), io: CliIO = terminal): Promise<number> {
   const home = resolveHome(); let api: Client | undefined;
+  // The browser extension's side, reached before anything is read, printed or asked; neither command is in the help.
+  if (args[0] === "browser-host") return runBrowserHost(args.slice(1));
+  if (args.length === 1 && args[0] === "browser-clip") return browserClip(home, process.stdin, copied => { process.stdout.on("error", () => {}); process.stdout.write(copied ? "1" : "0"); });
   // The language of Vault's settings, when the person chose one, rules every word this command prints; else the system's does.
   useLanguage(chosenLanguage(home));
   try {
@@ -247,11 +254,12 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
     if (command === "dev-install" && args.length === 1) {
       prepareHome(home); await atomicJson(join(home, "install.json"), { version: 1, command: process.execPath, args: [fileURLToPath(new URL(`../../service/src/main${extname(import.meta.url)}`, import.meta.url))], ...process.platform === "win32" ? { helper: fileURLToPath(new URL("../../helper/bin/vault-helper.exe", import.meta.url)) } : {} });
       const manual = await installLauncher(home, fileURLToPath(import.meta.url));
+      await browserAccess(home, process.execPath, fileURLToPath(import.meta.url), line => io.error(line));
       io.write(manual ? copy(`Development installation saved. Add ${manual} to PATH to use vault.`, `Se guardó la instalación de desarrollo. Para usar vault, agregar ${manual} al PATH.`) : copy("Development installation saved. Open a new terminal to use vault.", "Se guardó la instalación de desarrollo. vault ya se puede usar en una terminal nueva.")); return 0;
     }
     if (command === "install" && (args.length === 1 || args.length === 3 && sub === "--app")) {
       const place = layout(); if (!place) throw new VaultClientError("not_packaged");
-      const manual = await install(home, place, args.length === 3 ? appFile(third) : undefined);
+      const manual = await install(home, place, args.length === 3 ? appFile(third) : undefined, line => io.error(line));
       io.write(manual ? copy(`Vault is installed. Add ${manual} to PATH to use vault.`, `Vault quedó instalado. Para usar vault, agregar ${manual} al PATH.`) : copy("Vault is installed. Open a new terminal to use vault.", "Vault quedó instalado. vault ya se puede usar en una terminal nueva.")); return 0;
     }
     if (command === "uninstall" && (args.length === 1 || args.length === 2 && sub === "--remove-data")) {
@@ -269,6 +277,12 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
       const person = await connect({ home, app: { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } });
       try { await unlocked(person, io, agent || installedApp(home) !== undefined, copy(...reason), !windows && installedApp(home) === undefined, true); } finally { await person.close().catch(() => undefined); }
     };
+    // An agent that was never allowed waits on its card in Vault; it says so once.
+    const callerApp = (agent?: string): Parameters<typeof connect>[0] => {
+      if (!agent) return { home, app: { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } };
+      const name = agentName(agent);
+      return { home, app: { id: agent, name, kind: "agent" }, onAccess: () => io.error(copy(`Waiting for Vault to allow ${visible(name)}.`, `Esperando que Vault permita a ${visible(name)}.`)) };
+    };
     // A caller of the signing commands reads one fixed word on the last line, never the help, so a malformed one answers `invalid` too.
     let signing: ReturnType<typeof signingCommand>;
     try { signing = signingCommand(args, appIdPattern); if (!signing && command === "signing" || signing && flagged) throw new VaultClientError("invalid"); }
@@ -277,7 +291,7 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
       // Without a terminal, or when named, the caller is an agent; a person's terminal opens Vault in its window first when it needs to.
       const agent = signing.agent !== undefined || !io.isTTY() ? signing.agent ?? "agent" : undefined;
       try {
-        api = await connect({ home, app: agent ? { id: agent, name: AGENTS[agent] ?? agent, kind: "agent" } : { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } });
+        api = await connect(callerApp(agent));
         if (!agent && signing.action === "public") await unlocked(api, io, installedApp(home) !== undefined, "vault signing", false, true, true);
         return await runSigning(api, io, signing, io.input ?? (() => readInput(process.stdin)), !windows && installedApp(home) === undefined, agent ? () => unlockForAgent(true, PUBLIC_UNLOCK_REASON) : undefined);
       } catch (error) {
@@ -293,7 +307,7 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
     if (asking) {
       const agent = asking.agent !== undefined || !io.isTTY() ? asking.agent ?? "agent" : undefined;
       try {
-        api = await connect({ home, app: agent ? { id: agent, name: AGENTS[agent] ?? agent, kind: "agent" } : { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } });
+        api = await connect(callerApp(agent));
         return await runAsk(api, io, asking, () => unlockForAgent(!!agent, ASK_UNLOCK_REASON), !windows && installedApp(home) === undefined);
       } catch (error) { const shown = askFailure(error); io.error(shown); return SIGNING_EXITS[shown] ?? 1; }
     }
@@ -304,12 +318,12 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
     if (command === "update") { if (args.length !== 1) throw new VaultClientError("invalid"); return await runUpdate(io); }
     if (["phones", "add", "edit", "rm", "list", "ssh", "file", "erase"].includes(command)) {
       const rest = args.slice(1), viaApp = !flagged && installedApp(home) !== undefined;
-      if (command === "phones" && !(rest.length === 0 || rest.length === 1 && rest[0] === "pair" || rest.length === 2 && rest[0] === "remove" || rest[0] === "unlock" && (rest.length === 2 || rest.length === 3 && rest[2] === "off")) || command === "file" && rest[0] !== "get" || command === "erase" && rest.length) throw new VaultClientError("invalid");
+      if (command === "phones" && !(rest.length === 0 || rest.length === 1 && rest[0] === "pair" || rest.length === 2 && rest[0] === "remove" || rest.length === 3 && rest[0] === "rename" || rest[0] === "unlock" && (rest.length === 2 || rest.length === 3 && rest[2] === "off")) || command === "file" && rest[0] !== "get" || command === "erase" && rest.length) throw new VaultClientError("invalid");
       const noAgent = command === "ssh" ? sshWithoutAgent(io, rest) : undefined;
       if (noAgent !== undefined) return noAgent;
       api = await connect({ home, app: { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } });
       if (command !== "erase" && !(command === "ssh" && rest[0] === "status")) await unlocked(api, io, viaApp, `vault ${command}`);
-      if (command === "phones") { if (rest[0] === "pair") return await pairPhone(api, io, io.signal); if (rest[0] === "remove") await removePhone(api, io, rest[1]); else if (rest[0] === "unlock") await unlockPhone(api, io, rest[1], rest.length === 2); else await listPhones(api, io); return 0; }
+      if (command === "phones") { if (rest[0] === "pair") return await pairPhone(api, io, io.signal); if (rest[0] === "remove") await removePhone(api, io, rest[1]); else if (rest[0] === "rename") await renamePhone(api, io, rest[1], rest[2]); else if (rest[0] === "unlock") await unlockPhone(api, io, rest[1], rest.length === 2); else await listPhones(api, io); return 0; }
       if (command === "add") return await addEntry(api, io, rest);
       if (command === "edit") return await editEntry(api, io, rest);
       if (command === "rm") return await removeEntry(api, io, rest);
@@ -349,7 +363,7 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
     if ((command === "approve" || command === "approvals") && !io.isTTY()) throw new VaultClientError("terminal_required");
     // Without a terminal, or when named, the caller is an agent: it may only propose runs for a person to approve.
     const agent = options && (options.agent !== undefined || !io.isTTY()) ? options.agent ?? "agent" : undefined;
-    api = await connect({ home, app: agent ? { id: agent, name: AGENTS[agent] ?? agent, kind: "agent" } : { id: "vault-cli", name: "Vault CLI", kind: "cosmic" } });
+    api = await connect(callerApp(agent));
     if (command === "approvals") {
       await unlocked(api, io, false, "vault approvals");
       const { rules } = await api.approvals.always(), { approveAll } = await api.status();
@@ -499,6 +513,10 @@ export async function main(args = process.argv.slice(2), io: CliIO = terminal): 
     // A person at a terminal is told what is wrong with what was typed; a program reads the line it always read.
     const wrong = code === "invalid" && io.isTTY() ? diagnose(args, formOf) : undefined;
     if (wrong) { io.error(wrong); return 2; }
+    if (args[0] === "phones" && args[1] === "rename") {
+      if (code === "not_found") { io.error(copy("No paired device has that id.", "No hay un dispositivo vinculado con ese id.")); return 1; }
+      if (code === "invalid") { io.error(copy("Use a name of 1 to 40 characters without hidden characters.", "Usar un nombre de 1 a 40 caracteres sin caracteres invisibles.")); return 2; }
+    }
     const message = args[0] === "export" && code === "local_inside_home"
       ? copy("Choose a backup destination outside the Vault data folders.", "Elegir un destino para la copia fuera de las carpetas de datos de Vault.")
       : copy(...messages[code] ?? ["Vault could not complete the operation.", "Vault no pudo completar la operación."]);

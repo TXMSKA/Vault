@@ -19,6 +19,8 @@ Approving in advance
 Approvals
 - A phone can approve requests from vault.txmska.com while Vault is unlocked on the device: commands to run, API keys, SSH connections, signatures and permission to import. A phone or tablet is paired in Settings, Devices, with a QR or a code, and can receive a notification when a request waits.
 - A paired phone can also unlock Vault, once it is allowed on the device with the master password; a locked Vault contacts the relay only while a request waits.
+- A program that was never allowed opens a request card the first time it asks for something, and goes on by itself once it is allowed. Until now it had to be allowed in Settings first.
+- Each paired phone or tablet can be renamed in Settings, Devices, or with `vault phones rename`.
 - An agent can ask for any entry except SSH and signing keys with a request card in Vault, with fields and files in one request. When an environment of that name already exists, saving updates its variables and adds the files.
 - An app can ask to choose an existing API key from a searchable list, and is allowed for that key once it is chosen.
 - After an unlock or an approval, the following requests are approved with one click until the confirmation time passes.
@@ -34,6 +36,7 @@ Keys
 - The servers that use an SSH key and the apps that may read an entry share one table. Revoke appears on the row under the pointer.
 
 Vault and its entries
+- An edit started while the list was still loading keeps what was typed. Until now it could be lost.
 - The first screen offers Create new, Use existing and Use Cosmic.
 - Entries are grouped as Key, Card, Note, Environment, SSH and signing keys, and the list can be filtered by them. Older vaults open as before.
 - Favourites are now called pinned entries. A right click on a row opens its menu, with Edit, Pin and Delete, and Open for an entry with a website.
@@ -119,6 +122,8 @@ Aprobar por adelantado
 Aprobaciones
 - Un celular puede aprobar pedidos desde vault.txmska.com mientras Vault está desbloqueado en el dispositivo: comandos para ejecutar, claves de API, conexiones SSH, firmas y el permiso de importar. El celular o la tablet se vincula en Ajustes, Dispositivos, con un QR o un código, y puede recibir una notificación cuando un pedido espera.
 - Un celular vinculado también puede desbloquear Vault, una vez que se permite en el dispositivo con la contraseña maestra; Vault bloqueado se conecta al relay solo mientras un pedido espera.
+- Un programa que nunca se permitió abre una tarjeta de pedido la primera vez que pide algo, y sigue solo cuando se lo permite. Hasta ahora había que permitirlo antes en Ajustes.
+- Cada celular o tablet vinculado se puede renombrar en Ajustes, Dispositivos, o con `vault phones rename`.
 - Un agente puede pedir cualquier entrada salvo claves SSH y de firma con una tarjeta de pedido en Vault, con campos y archivos en un mismo pedido. Cuando ya existe un entorno con ese nombre, al guardar se actualizan sus variables y se agregan los archivos.
 - Una app puede pedir que se elija una clave de API existente en una lista con búsqueda, y queda permitida para esa clave al elegirla.
 - Después de desbloquear o de aprobar, los pedidos siguientes se aprueban con un clic hasta que pasa el tiempo de confirmación.
@@ -134,6 +139,7 @@ Claves
 - Los servidores que usan una clave SSH y las apps que pueden leer una entrada comparten una tabla. Revocar aparece en la fila bajo el puntero.
 
 Vault y sus entradas
+- Una edición empezada mientras la lista se cargaba conserva lo escrito. Hasta ahora se podía perder.
 - La primera pantalla ofrece Crear nueva, Usar existente y Usar Cosmic.
 - Las entradas se agrupan en Clave, Tarjeta, Nota, Entorno, SSH y claves de firma, y la lista se puede filtrar por esos grupos. Las bóvedas anteriores se abren igual que antes.
 - Las favoritas ahora se llaman destacadas. Con clic derecho sobre una fila se abre su menú, con Editar, Destacar y Eliminar, y Abrir en una entrada con sitio web.

@@ -78,7 +78,9 @@ for (const type of ["dragover", "drop"] as const) globalThis.addEventListener?.(
   if (event.target instanceof Element && event.target.closest(".askdrop")) return;
   event.preventDefault(); event.dataTransfer.dropEffect = "none";
 });
-export const GLYPH: Record<PromptView["kind"], IconName> = { run: "squareTerminal", permission: "download", key: "keyRound", ssh: "server", pick: "keyRound", unlock: "lock", signcreate: "signature", sign: "signature", passkeycreate: "passkey", passkeyget: "passkey", entryask: "key" };
+export const GLYPH: Record<PromptView["kind"], IconName> = { run: "squareTerminal", permission: "download", key: "keyRound", ssh: "server", pick: "keyRound", unlock: "lock", signcreate: "signature", sign: "signature", passkeycreate: "passkey", passkeyget: "passkey", entryask: "key", app: "layers" };
+/** The mark of a request: a new app's says what it is, an agent, a browser or a program. */
+export const glyphOf = (prompt: PromptView): IconName => prompt.kind === "app" && prompt.reads !== "app" ? prompt.reads === "agent" ? "bot" : "globe" : GLYPH[prompt.kind];
 
 /**
  * A request that waits for the person: a ring that empties with the time it has, what is asked and who asks, the things it names as their own rows, Reject and
@@ -137,7 +139,7 @@ function ring(glyph: IconName): { root: HTMLElement; left(share: number): void }
   return { root: div("rtile", art, icon(glyph, 22)), left(share) { arc.setAttribute("stroke-dashoffset", String(length * (1 - Math.min(1, Math.max(0, share))))); } };
 }
 /** The requests that take no choice of how long: a pick, a typed secret, a passkey, a plain unlock, and a card with nothing to allow. */
-const quickless = (prompt: PromptView, empty: boolean) => empty || prompt.kind === "ssh" && !prompt.entry || prompt.kind === "pick" || prompt.kind === "entryask" || prompt.kind === "unlock" || prompt.kind === "passkeycreate" || prompt.kind === "passkeyget" || prompt.kind === "run" && prompt.problem !== null;
+const quickless = (prompt: PromptView, empty: boolean) => empty || prompt.kind === "ssh" && !prompt.entry || prompt.kind === "pick" || prompt.kind === "entryask" || prompt.kind === "unlock" || prompt.kind === "passkeycreate" || prompt.kind === "passkeyget" || prompt.kind === "run" && prompt.problem !== null || prompt.kind === "app";
 export function request({ state, t }: Context, prompt: PromptView): Dialog {
   const ask = prompt.kind === "entryask" ? prompt : undefined;
   let hello = state.hello && !flow.helloOff && !ask, limit = COMMANDS_SHOWN;
@@ -156,14 +158,15 @@ export function request({ state, t }: Context, prompt: PromptView): Dialog {
   const passkey = prompt.kind === "passkeycreate" || prompt.kind === "passkeyget" ? prompt : undefined;
   let chosen = prompt.kind === "passkeycreate" ? prompt.targets[0]?.entry ?? "new" : prompt.kind === "passkeyget" ? prompt.accounts[0]?.id : undefined;
   const name = visible(prompt.app.name), titleId = "dialog-title", inWindow = state.requestWindow;
-  const title = ask ? ask.secret === "env" ? t.askEnv : ask.secret === "apikey" ? t.askKey : t.askEntry(ask.secret) : passkey ? prompt.kind === "passkeycreate" ? t.passkeySaveAsk : t.passkeySignInAsk : signing ? prompt.kind === "sign" ? t.signAsk : t.signCreateAsk : run ? t.runAsk(run.commands.length) : key?.kind === "ssh" ? key.entry === "" ? t.sshUnlockAsk : t.sshAsk : key ? t.keyAsk : pick ? t.pickAsk : unlock ? t.unlockAsk : t.permissionAsk;
+  const title = ask ? ask.secret === "env" ? t.askEnv : ask.secret === "apikey" ? t.askKey : t.askEntry(ask.secret) : passkey ? prompt.kind === "passkeycreate" ? t.passkeySaveAsk : t.passkeySignInAsk : signing ? prompt.kind === "sign" ? t.signAsk : t.signCreateAsk : run ? t.runAsk(run.commands.length) : key?.kind === "ssh" ? key.entry === "" ? t.sshUnlockAsk : t.sshAsk : key ? t.keyAsk : pick ? t.pickAsk : unlock ? t.unlockAsk : prompt.kind === "app" ? t.appAsk(name) : t.permissionAsk;
   // Who asks, and the project or site it is for. What has a row of its own in the card is not said again here.
   const subtitle = (): string => ask ? `${name} · ${visible(ask.name)}` : run ? `${name} · ${visible(run.project)}` : key?.kind === "ssh" && key.entry === "" && shut ? t.sshWants(name)
-    : unlock ? `${shown(prompt.app.id, name)}${unlock.reason !== null ? ` · ${visible(unlock.reason)}` : ""}` : prompt.kind === "permission" ? shown(prompt.app.id, name) : name;
+    : unlock ? `${shown(prompt.app.id, name)}${unlock.reason !== null ? ` · ${visible(unlock.reason)}` : ""}` : prompt.kind === "permission" ? shown(prompt.app.id, name)
+    : prompt.kind === "app" ? prompt.reads === "agent" ? t.appAgentSub : prompt.reads === "browser" ? t.appBrowserSub : visible(prompt.app.id) : name;
   // The time left is a chip in the head that counts down by the second ("10:00", "09:59") in the mono font, so the digits do not shift; it is read in full
   // ("Expires in 10 minutes."). Once the request expires the chip goes and the card says so above the answers.
   const countdown = h("span", {}), chip = h("div", { class: "rcount rtime mono", role: "timer" }, countdown), late = div("slot");
-  const clock = ring(ask ? KIND_GLYPH[familyOf(ask.secret)] : GLYPH[prompt.kind]), whole = state.lifetime ?? (state.settings?.requestMinutes ?? 15) * 60000;
+  const clock = ring(ask ? KIND_GLYPH[familyOf(ask.secret)] : glyphOf(prompt)), whole = state.lifetime ?? (state.settings?.requestMinutes ?? 15) * 60000;
   const queue = h("span", { class: "rqueue" });
   // The values the person types and the files they choose live as long as the card: drawing the card again keeps them.
   // A field of the kind goes under the form's own word, and is typed and checked as in the form.
@@ -453,6 +456,7 @@ export function request({ state, t }: Context, prompt: PromptView): Dialog {
     else if (pick) body = pickBody();
     else if (unlock?.wants) body = div("rbody", row("keyRound", visible(unlock.wants), t.apiKey));
     else if (prompt.kind === "permission") body = h("p", { class: "rtext" }, t.permissionNote);
+    else if (prompt.kind === "app") body = div("rbody", prompt.reads === "agent" ? row("shield", t.appAgentReads, t.appAgentNote) : prompt.reads === "browser" ? row("keyRound", t.appBrowserReads, t.appBrowserNote) : row("layers", t.appAllReads, t.appAllNote));
     const canAnswer = () => !expired && canSave() && (shownEnd || !!ask || !!pick) && (!passkey || chosen !== undefined) && (!run || limit >= run.commands.length) && (!pick || draw(pick.options, pickedId, "").canAllow);
     const everything = !!allow && allow.startsWith("all:");
     answer = button(everything ? t.approveEverything : ask ? t.save : passkey ? prompt.kind === "passkeycreate" ? t.passkeySave : t.passkeyContinue : run ? shut ? t.unlockApprove : t.approve : unlock ? t.unlock : shut && key?.kind === "ssh" ? t.unlockConnect : shut && signing ? t.unlockSign : shut ? t.unlockAllow : prompt.kind === "sign" ? t.signAction : prompt.kind === "signcreate" ? t.signCreate : t.allow, { primary: true, large: true, type: "submit", disabled: !canAnswer(), glyph: hello ? "fingerprint" : undefined });
@@ -474,7 +478,7 @@ export function request({ state, t }: Context, prompt: PromptView): Dialog {
     };
     const refuse = onceToo ? button(t.askOnce, { large: true, disabled: expired, onclick: () => { void send("once"); } }) : ask ? button(t.cancel, { large: true, onclick: dismiss }) : button(run || signing || key?.kind === "ssh" && shut ? t.reject : empty ? t.close : unlock || passkey ? t.cancel : t.deny, { large: true, onclick: dismiss });
     // "Approve all (n)": every waiting request of this kind with one proof, the same one this card asks (the password typed above, Windows Hello, or none while the sitting's proof stands).
-    const eligible = !empty && (run && !run.problem || key && !(key.kind === "ssh" && key.entry === "") || signing || prompt.kind === "permission");
+    const eligible = !empty && (run && !run.problem || key && !(key.kind === "ssh" && key.entry === "") || signing || prompt.kind === "permission" || prompt.kind === "app");
     const everyone = async () => {
       tick(); if (expired || !reviewing || dialog.hasAttribute("aria-busy") || !seenEnd) return;
       const ids = pickedAll(reviewing, picked); if (!ids.length) return;
@@ -590,7 +594,7 @@ export function request({ state, t }: Context, prompt: PromptView): Dialog {
         : run
         ? hello ? bridge.approveRunWithHello({ id: prompt.id, ...chosenFor() }) : bridge.approveRun({ id: prompt.id, password: typed!, ...chosenFor() })
         : pick ? hello ? bridge.pickApproveWithHello({ id: prompt.id, entry: pickedId!, label: pickedLabel() }) : bridge.pickApprove({ id: prompt.id, entry: pickedId!, label: pickedLabel(), password: typed! })
-        : key || signing ? hello ? bridge.keyApproveWithHello({ id: prompt.id, ...chosenFor() }) : bridge.keyApprove({ id: prompt.id, password: typed!, ...chosenFor() })
+        : key || signing || prompt.kind === "app" ? hello ? bridge.keyApproveWithHello({ id: prompt.id, ...chosenFor() }) : bridge.keyApprove({ id: prompt.id, password: typed!, ...chosenFor() })
         : hello ? bridge.allowImportWithHello({ id: prompt.id, ...chosenFor() }) : bridge.allowImport({ id: prompt.id, password: typed!, ...chosenFor() }));
       if (hello) swapLine(); resume?.(); tick();
       if (result.ok && (result as { kept?: boolean }).kept === false) ruleLost = true;

@@ -18,6 +18,7 @@ try {
   await timed("crypto, model and memory", () => import("./vault.test.mjs"));
   await timed("file store regressions", () => import("./file-store.test.mjs"));
   await timed("key families", () => import("./family.test.mjs"));
+  await timed("site matching", () => import("./site.test.mjs"));
   await timed("shared base", () => import("./shared.test.mjs"));
   await timed("sync packages", () => import("./sync.test.mjs"));
 } catch (error) {

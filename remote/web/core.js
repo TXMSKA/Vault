@@ -119,7 +119,7 @@ export async function recvMsgs(ctx) {
 }
 
 // ---------- requests ----------
-export const KIND_IDS = ['run', 'ssh', 'key', 'perm', 'unlock', 'mk', 'sign', 'passkey'];
+export const KIND_IDS = ['run', 'ssh', 'key', 'perm', 'unlock', 'mk', 'sign', 'passkey', 'app'];
 const str = (v, max) => (typeof v === 'string' && v.length <= max ? v : null);
 
 // Parses the exact request string the Vault sent. The phone keeps `raw` and never re-serializes it.
@@ -136,7 +136,7 @@ export function parseRequest(raw, fallbackComputer) {
   const f = {};
   if (r.fields && typeof r.fields === 'object' && !Array.isArray(r.fields)) {
     // Every field is kept whole, never cut: the passkey signs the whole request.
-    for (const k of ['agent', 'project', 'folder', 'target', 'app', 'key', 'caller', 'label', 'sha256', 'computer', 'site', 'account', 'passkey', 'reason', 'waits', 'action', 'what', 'epk', 'about', 'whole', 'apart', 'once']) {
+    for (const k of ['agent', 'project', 'folder', 'target', 'app', 'key', 'caller', 'label', 'sha256', 'computer', 'site', 'account', 'passkey', 'reason', 'waits', 'action', 'what', 'epk', 'about', 'whole', 'apart', 'once', 'reads']) {
       const v = str(r.fields[k], 16000);
       if (v !== null) f[k] = v;
     }

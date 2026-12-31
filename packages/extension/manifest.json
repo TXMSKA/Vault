@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_name__",
+  "description": "__MSG_description__",
+  "version": "1.0.0.0",
+  "default_locale": "en",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0lVMCJlQIomMN4ZLy8Kq/g/KfgI4WB1FFIn/MWr8M+5adGu4SXpy80i0OJDvUBJtJQwWKYXZ3DE0dcBB+71L5tz+Tkv1Lvejx2sSV3e6qCABdqkr1gIyyg1wi7yaxTjyzA9OAw7KQ9Kx9oXcXjFoJFr6BWIiKYVa/EOJm85aLxWlaOPl2urVZ/sPKsp+Xvwy6Wo971n7evtw0bA95Kpn4Uk+j5jk5VJxziXtMSagRaVRKVDtLwuiPD3jpEoygn2MjJCmSh+/esXkGzLIgWGsIlodbMGhl+TW1FqXtKIe9YL/nMgLbyVYVFcqZZT7uXDbupEkXKCl3/1KBOfVdnZr5wIDAQAB",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_popup": "popup.html", "default_title": "Vault", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "background": { "service_worker": "extension/src/worker.js", "type": "module" },
+  "content_scripts": [{ "matches": ["https://*/*", "http://*/*"], "js": ["content.js"], "all_frames": true, "run_at": "document_idle" }],
+  "permissions": ["nativeMessaging", "storage"],
+  "optional_permissions": ["privacy"],
+  "web_accessible_resources": [{ "resources": ["list.html", "notice.html"], "matches": ["https://*/*", "http://*/*"], "use_dynamic_url": true }],
+  "content_security_policy": { "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:" }
+}

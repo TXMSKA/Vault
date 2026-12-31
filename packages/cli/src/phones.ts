@@ -73,6 +73,13 @@ export async function unlockPhone(api: Client, io: CliIO, id: string, on: boolea
   await api.remote.phoneUnlock(id, typed || await io.ask(copy("Master password: ", "Contraseña maestra: ")));
   io.write(copy(`Phone ${visible(phone.name)} can now unlock Vault.`, `El celular ${visible(phone.name)} ya puede desbloquear Vault.`));
 }
+/** Gives a phone or tablet the person's own name. It takes no proof: it changes no power. */
+export async function renamePhone(api: Client, io: CliIO, id: string, name: string) {
+  const before = (await api.remote.phones()).find(phone => phone.id === id)?.name;
+  if (before === undefined) throw new VaultClientError("not_found");
+  await api.remote.phoneRename(id, name);
+  io.write(copy(`${visible(before)} is now ${visible(name.trim())}.`, `${visible(before)} ahora se llama ${visible(name.trim())}.`));
+}
 /** Takes a phone away, so it can no longer approve requests. Removing needs no proof: it only takes power away. */
 export async function removePhone(api: Client, io: CliIO, id: string) {
   const name = (await api.remote.phones()).find(phone => phone.id === id)?.name;

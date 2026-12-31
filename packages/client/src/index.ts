@@ -28,15 +28,15 @@ function cosmicValue(value: unknown): CosmicPasswordValue {
   if (keys.length !== 1 || keys[0] !== "password" || typeof password !== "string") throw new VaultClientError("unavailable");
   return { password };
 }
-async function request<T>(record: ServiceRecord, method: string, route: string, auth?: string, body?: unknown, timeout = 15000, signal?: AbortSignal): Promise<T> {
+async function request<T>(record: ServiceRecord, method: string, route: string, auth?: string, body?: string, timeout = 15000, signal?: AbortSignal): Promise<T> {
   try {
-    const response = await fetch(`http://127.0.0.1:${record.port}${route}`, { method, redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout), headers: { ...(auth ? { Authorization: auth } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const response = await fetch(`http://127.0.0.1:${record.port}${route}`, { method, redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout), headers: { ...(auth ? { Authorization: auth } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body }) });
     const reader = response.body?.getReader(); if (!reader) throw new VaultClientError("unavailable");
     const parts: Uint8Array[] = []; let size = 0;
     try {
       for (;;) { const next = await reader.read(); if (next.done) break; size += next.value.length; if (size > 16 * 1024 * 1024) { await reader.cancel(); throw new VaultClientError("too_large"); } parts.push(next.value); }
       const value = JSON.parse(Buffer.concat(parts).toString("utf8"));
-      if (!response.ok) { const code = typeof value?.error?.code === "string" ? value.error.code : "unavailable"; throw new VaultClientError(code, code === "key_approval_required" && isPromptId(value?.error?.fields?.prompt) ? { prompt: value.error.fields.prompt } : code === "vault_full" ? { fields: counts(value?.error?.fields) } : undefined); }
+      if (!response.ok) { const code = typeof value?.error?.code === "string" ? value.error.code : "unavailable"; throw new VaultClientError(code, (code === "key_approval_required" || code === "pending") && isPromptId(value?.error?.fields?.prompt) ? { prompt: value.error.fields.prompt } : code === "vault_full" ? { fields: counts(value?.error?.fields) } : undefined); }
       return value as T;
     } finally { reader.releaseLock(); }
   } catch (error) { if (signal?.aborted) throw new VaultClientError("cancelled"); throw error instanceof VaultClientError ? error : new VaultClientError("unavailable"); }
@@ -56,7 +56,7 @@ async function register(record: ServiceRecord, home: string, app: ConnectOptions
   const keyFile = join(home, "secrets", "bootstrap.key"); await privateFileAsync(keyFile, home);
   const key = await readCapped(keyFile, 43);
   if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new VaultClientError("unavailable");
-  const result = await request<{ token: string; app: AppView }>(record, "POST", "/v1/apps/register", `Bootstrap ${key}`, app);
+  const result = await request<{ token: string; app: AppView }>(record, "POST", "/v1/apps/register", `Bootstrap ${key}`, JSON.stringify(app));
   await tokens.set(result.token); return result;
 }
 /** Whether the service of this home left a record and its process is alive, however slow it is to answer. */
@@ -74,7 +74,7 @@ export async function lockRunning(home: string, app: ConnectOptions["app"], toke
   for (let left = tries; ; left--) {
     const record = await findService(home, 10000);
     if (record) {
-      try { await request(record, "POST", "/v1/lock", `Bearer ${await tokens.get() ?? (await register(record, home, app, tokens)).token}`, system ? { system: true } : {}, 10000); return; }
+      try { await request(record, "POST", "/v1/lock", `Bearer ${await tokens.get() ?? (await register(record, home, app, tokens)).token}`, JSON.stringify(system ? { system: true } : {}), 10000); return; }
       catch (error) { if (left <= 1 || !(error instanceof VaultClientError) || !["unavailable", "busy", "rate_limited"].includes(error.code)) throw error; }
     } else if (!await serving(home)) return;
     else if (left <= 1) throw new VaultClientError("unavailable");
@@ -136,18 +136,45 @@ export async function connect(options: ConnectOptions): Promise<Client> {
   }
   // A call can wait up to 30 seconds behind a sync at the service before that answers "busy". Giving up sooner would report a failure for something still going to happen.
   const held = 35000;
-  async function call<T>(method: string, route: string, body?: unknown, timeout = held, signal?: AbortSignal): Promise<T> {
+  async function send<T>(method: string, route: string, body?: string, timeout = held, signal?: AbortSignal): Promise<T> {
     if (closed) throw new VaultClientError("closed");
     record ??= await ensureRunning(home, options.startTimeoutMs);
     try { return await request<T>(record, method, route, `Bearer ${token}`, body, timeout, signal); }
     catch (error) { if (error instanceof VaultClientError && error.code === "unavailable") record = undefined; throw error; }
   }
-  const session = randomUUID();
+  const closing = new AbortController();
+  let told = false;
+  /** Waits for the person to answer the card of an app never allowed. */
+  async function access(prompt: string, signal?: AbortSignal) {
+    if (!told) { told = true; options.onAccess?.(prompt); }
+    let state: PromptWait["state"] = "pending";
+    while (state === "pending") state = (await send<PromptWait>("GET", `/v1/prompts/wait?id=${encodeURIComponent(prompt)}`, undefined, held, signal)).state;
+    if (state !== "done") throw new VaultClientError(state === "expired" ? "expired" : "denied");
+    granted = true;
+    if (holds) await send("POST", "/v1/apps/present", JSON.stringify(presence()), 15000, signal);
+  }
+  async function call<T>(method: string, route: string, value?: unknown, timeout = held, signal?: AbortSignal): Promise<T> {
+    // The caller can edit an entry while the card is up. Retry only the bytes sent the first time.
+    const body = JSON.stringify(value);
+    try { return await send<T>(method, route, body, timeout, signal); }
+    catch (error) {
+      if (!(error instanceof VaultClientError) || error.code !== "pending" || !error.prompt || options.waitForAccess === false) throw error;
+      signal = signal ? AbortSignal.any([signal, closing.signal]) : closing.signal;
+      await access(error.prompt, signal);
+      // A refused request was never run, whatever its body, so sending it again is safe.
+      return send<T>(method, route, body, timeout, signal);
+    }
+  }
+  const session = randomUUID(), presence = () => ({ session, ...options.requestOnly?.() ? { requestOnly: true } : {} });
   // An app that shows only a request window says so at every presence, so closing that window never locks the vault.
-  const present = async () => call<{ ok: true }>("POST", "/v1/apps/present", { session, ...options.requestOnly?.() ? { requestOnly: true } : {} }, 15000);
+  const present = async () => {
+    const result = await call<{ ok: true }>("POST", "/v1/apps/present", presence(), 15000);
+    granted = true; return result;
+  };
   // An agent never keeps Vault open; it only proposes runs and reads their masked output.
   const holds = options.app.kind !== "agent";
-  if (granted && holds) await present();
+  // An app that still waits for permission is not counted as present, and connecting raises no card: its first real call does.
+  if (granted && holds) await present().catch(error => { if (!(error instanceof VaultClientError) || error.code !== "pending") throw error; granted = false; });
   const heartbeatMs = options.heartbeatMs ?? 20000;
   if (!Number.isSafeInteger(heartbeatMs) || heartbeatMs < 1 || heartbeatMs > 20000) throw new VaultClientError("invalid");
   const timer = holds ? setInterval(() => { if (!closed) void present().catch(() => undefined); }, heartbeatMs) : undefined; timer?.unref();
@@ -208,7 +235,7 @@ export async function connect(options: ConnectOptions): Promise<Client> {
     hello: { enable: password => call("POST", "/v1/unlock/hello/enable", { password }), /* Windows Hello waits for the person, up to two minutes; the signal takes its window away. */ unlock: (hwnd, prompt, signal) => call("POST", "/v1/unlock/hello", prompt === undefined ? { hwnd } : { hwnd, prompt: promptId(prompt) }, 130000, signal), disable: proof => call("POST", "/v1/unlock/hello/disable", proof === undefined ? {} : { proof }) },
     lock: options => call("POST", "/v1/lock", options?.system ? { system: true } : {}), present,
     confirmation: { keep: () => { keeping = true; }, held: () => pass !== undefined },
-    async close() { if (closed) return; clearInterval(timer); try { if (holds) await call("POST", "/v1/apps/leave", { session }, 15000); } finally { closed = true; } },
+    async close() { if (closed) return; closing.abort(); clearInterval(timer); try { if (holds && granted) await call("POST", "/v1/apps/leave", { session }, 15000).catch(error => { if (!(error instanceof VaultClientError) || error.code !== "pending") throw error; }); } finally { closed = true; } },
     logins: origin => call<EntryRow[]>("GET", `/v1/logins?origin=${encodeURIComponent(origin)}`),
     listLogins: () => call<LoginSummary[]>("GET", "/v1/logins/all"), getLogin: id => call<EntryRow>("GET", `/v1/logins/get?id=${encodeURIComponent(id)}`),
     entries: { list: () => call<EntryRow[]>("GET", "/v1/entries"), get: (id, options) => call<EntryRow>("GET", `/v1/entries/get?id=${encodeURIComponent(id)}${options?.quiet === true ? "&quiet=1" : ""}`), save: (entry, expected, proof) => call("POST", "/v1/entries", proof === undefined ? { entry, expected } : { entry, expected, proof }), remove: (id, expected, proof) => call("POST", "/v1/entries/remove", proof === undefined ? { id, expected } : { id, expected, proof }), reveal: (id, field, proof) => call("POST", "/v1/entries/reveal", { id, field, proof }, 130000) },
@@ -247,6 +274,7 @@ export async function connect(options: ConnectOptions): Promise<Client> {
       pairCancel: id => call("POST", "/v1/remote/pair/cancel", { id: promptId(id) }),
       phones: () => call("GET", "/v1/remote/phones"),
       phoneRemove: id => call("POST", "/v1/remote/phones/remove", { id: promptId(id) }),
+      phoneRename: (id, name) => call("POST", "/v1/remote/phones/rename", { id: promptId(id), name }),
       phoneUnlock: (id, password) => call("POST", "/v1/remote/phones/unlock", password === undefined ? { id: promptId(id) } : { id: promptId(id), password }, 60000),
     },
     ask: {
@@ -284,7 +312,7 @@ export async function connect(options: ConnectOptions): Promise<Client> {
       // Windows Hello waits for the person, up to two minutes.
       approveWithHello: (id, hwnd, allow, signal) => approving("/v1/runs/approve/hello", { hwnd, id, ...chosen(allow) }, true, 130000, signal), approveHeld: id => approving("/v1/runs/approve", { id }, false), reject: id => call("POST", "/v1/runs/reject", { id }),
     },
-    apps: { list: () => call<AppView[]>("GET", "/v1/apps"), self: () => call<AppView>("GET", "/v1/apps/self"), allow: (id, proof) => call("POST", `${appPath(id)}/allow`, proof === undefined ? {} : { proof }), revoke: id => call("POST", `${appPath(id)}/revoke`, {}) },
+    apps: { list: () => call<AppView[]>("GET", "/v1/apps"), self: () => call<AppView>("GET", "/v1/apps/self"), allow: (id, proof, requestId) => call("POST", `${appPath(id)}/allow`, { ...proven(proof), ...requestId === undefined ? {} : { requestId: promptId(requestId) } }), revoke: id => call("POST", `${appPath(id)}/revoke`, {}), approve: (id, proof, signal) => call("POST", "/v1/apps/approve", { ...proof, id: promptId(id) }, 130000, signal) },
     // Windows Hello waits for the person, up to two minutes.
     permissions: {
       importWithPassword: async (password, app, requestId, allow) => approving<AppView>("/v1/apps/permissions/import", { password, ...named(app), ...requestId === undefined ? {} : { requestId: promptId(requestId) }, ...chosen(allow) }, true),

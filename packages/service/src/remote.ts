@@ -12,7 +12,7 @@ import type { Sealed } from "vault-core";
 import type { AppView, Prompt, RemotePairStart, RemotePairWait, RemotePhone } from "../../client/src/types.ts";
 import { atomicJson } from "../../client/src/files.ts";
 import { readCapped } from "../../client/src/files.ts";
-import { isPromptId } from "../../client/src/prompts.ts";
+import { isPromptId, isReason } from "../../client/src/prompts.ts";
 import { ServiceError } from "./errors.ts";
 import { missingPath } from "./local-path.ts";
 import { decode, decodeFirst } from "./cbor.ts";
@@ -46,7 +46,9 @@ export type RemoteOptions = { origin?: string; pollMs?: number; pingMs?: number;
 export type Msg = Record<string, unknown>;
 type Hash = Buffer;
 /** `share` is the phone's half of unlocking (b64u, sent by the phone) and `unlocks` the permission to unlock Vault with it. */
-export type Phone = { id: string; pairId: string; secret: string; credentialId: string; jwk: JsonWebKey; signCount: number; name: string; pairedAt: number; lastSeen: number; push?: PushTarget; pushAt?: number; share?: string; unlocks?: true };
+export type Phone = { id: string; pairId: string; secret: string; credentialId: string; jwk: JsonWebKey; signCount: number; name: string; pairedAt: number; lastSeen: number; push?: PushTarget; pushAt?: number; share?: string; unlocks?: true; family?: "phone" | "tablet" };
+/** What the device is, for its glyph: set when it pairs, so a rename never changes it. One paired before is a phone, except one still named iPad. */
+const familyOf = (phone: Phone) => phone.family ?? (phone.name === "iPad" ? "tablet" as const : "phone" as const);
 /** The keys of one relay slot: its id, access token and, for an encrypted slot, the AES key. */
 type Slot = RelaySlot & { enc?: CryptoKey };
 type Pairing = {
@@ -73,7 +75,7 @@ const lockedError = () => new ServiceError("locked", 423);
 const unlockState = (phone: Phone) => phone.unlocks && phone.share ? "on" as const : phone.share ? "ready" as const : "off" as const;
 const isShare = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 /** What one "Approve all" assertion may answer on a phone. */
-const BATCH_KINDS = new Set<Prompt["kind"]>(["run", "key", "ssh", "permission", "signcreate", "sign"]);
+const BATCH_KINDS = new Set<Prompt["kind"]>(["run", "key", "ssh", "permission", "signcreate", "sign", "app"]);
 
 /** The phone app's origin and RP ID. Https, except on this computer for tests; never Cosmic's RP ID nor a parent of it. */
 export function remoteOrigin(value: string) {
@@ -105,6 +107,7 @@ export function describe(prompt: Prompt, computer: string): Described | null {
     case "ssh": return { kind: "ssh", action: "SSH", detail: cut(prompt.summary.entry ? `${app} · ${prompt.summary.label}` : app, 200), fields: { ...prompt.summary.entry ? { target: whole(prompt.summary.label) } : {}, app: whole(app), computer } };
     case "key": return { kind: "key", action: "Use an API key", detail: cut(`${app} · ${prompt.summary.label}`, 200), fields: { caller: whole(app), key: whole(prompt.summary.label), app: whole(app), computer } };
     case "permission": return { kind: "perm", action: "Import passwords", detail: cut(app, 200), fields: { app: whole(app), computer } };
+    case "app": return { kind: "app", action: `Allow ${app}`, detail: cut(app, 200), fields: { app: whole(app), reads: prompt.summary.reads, computer } };
     case "signcreate": return { kind: "mk", action: "Create signing key", detail: cut(`${app} · ${prompt.summary.name}`, 200), fields: { caller: whole(app), label: whole(prompt.summary.name), computer } };
     case "sign": return { kind: "sign", action: "Sign file", detail: cut(`${app} · ${prompt.summary.name}`, 200), fields: { caller: whole(app), key: whole(prompt.summary.name), label: whole(prompt.summary.label), sha256: whole(prompt.summary.digest), computer } };
     case "passkeycreate": {
@@ -171,6 +174,7 @@ export function checkApproval(message: Msg, mirror: Pick<Mirror, "reqJson">, pho
 
 const validPhone = (phone: unknown): phone is Phone => object(phone) && ["id", "pairId", "secret", "credentialId", "name"].every(key => typeof phone[key] === "string") && object(phone.jwk)
   && ["signCount", "pairedAt", "lastSeen"].every(key => Number.isSafeInteger(phone[key]))
+  && (phone.family === undefined || phone.family === "phone" || phone.family === "tablet")
   && (phone.share === undefined || isShare(phone.share)) && (phone.unlocks === undefined || phone.unlocks === true)
   && (phone.push === undefined || object(phone.push) && ["endpoint", "p256dh", "auth"].every(key => typeof (phone.push as Msg)[key] === "string") && object(phone.push.key));
 
@@ -282,6 +286,8 @@ export class Remote {
     if (this.loaded === ticket) return;
     if (this.loading) return this.loading;
     const run = (async () => {
+      // A quick lock and unlock can overtake a rename still on its way to disk.
+      await this.settle();
       const list = await this.readStore(this.d.vault.memory.get(ticket)), slots = new Map<string, Slot & { S: Uint8Array }>();
       for (const phone of list) slots.set(phone.id, { ...await this.phoneSlot(unb64u(phone.secret)), pairId: phone.pairId });
       if (!this.d.vault.memory.current(ticket)) throw lockedError(); this.live(epoch);
@@ -492,7 +498,9 @@ export class Remote {
         const { prompt } = entry, createdAt = Date.parse(prompt.createdAt), expiresAt = Date.parse(prompt.expiresAt), nonce = this.nonces.get(id) ?? b64u(randomBytes(16));
         // A run that cannot start as it stands says so, so the phone never lists it with the ones answered together.
         const described = await this.cannotStart(prompt) ? { ...entry.described, fields: { ...entry.described.fields, apart: "1" } } : entry.described; this.live(epoch);
-        const reqJson = JSON.stringify({ id, kind: described.kind, action: described.action, detail: described.detail, fields: described.fields, createdAt, expiresAt, nonce });
+        // Older phones only show the title and detail. Keep the title within their limit and identify a self-named app by id too.
+        const detail = prompt.kind === "app" && prompt.summary.reads === "app" ? `${prompt.app.id} · ${described.detail}` : described.detail;
+        const reqJson = JSON.stringify({ id, kind: described.kind, action: cut(described.action, 120), detail, fields: described.fields, createdAt, expiresAt, nonce });
         const slot = this.slots.get(this.phonesList[0].id), fits = !slot || await this.fits(slot, { type: "request", req: reqJson }); this.live(epoch);
         mirror = { id, reqJson, nonce, promptKind: prompt.kind, ...prompt.kind === "ssh" && !prompt.summary.entry ? { connect: true } : {}, ...described.choice !== undefined ? { choice: described.choice } : {}, expiresAt, status: fits ? "pending" : "local", sent: new Map() }; this.mirrors.set(id, mirror);
         if (fits) fresh.push(mirror);
@@ -655,7 +663,7 @@ export class Remote {
       return refuse(reason);
     }
     mirror.status = "accepted";
-    this.d.log(mirror.promptKind === "run" ? "run_approve" : mirror.promptKind === "permission" ? "app_permission" : "request", { actor: "remote", source: "remote", outcome: "allowed", requestId: mirror.id });
+    this.d.log(mirror.promptKind === "run" ? "run_approve" : mirror.promptKind === "permission" ? "app_permission" : mirror.promptKind === "app" ? "app_allow" : "request", { actor: "remote", source: "remote", outcome: "allowed", requestId: mirror.id });
     await this.reply(phone, slot, mirror.id, "accepted", kept ? undefined : "not_saved"); await this.result(mirror, phone.id, "rejected", "replay", "approved");
   }
   /** A run whose project is missing or ambiguous: approving it only ends it, so it is answered on its own card. */
@@ -712,7 +720,7 @@ export class Remote {
         mirror.status = reason === "replay" || reason === "expired" ? "ended" : "pending"; await refuse(mirror.id, reason); continue;
       }
       mirror.status = "accepted";
-      this.d.log(mirror.promptKind === "run" ? "run_approve" : mirror.promptKind === "permission" ? "app_permission" : "request", { actor: "remote", source: "remote", outcome: "allowed", requestId: mirror.id });
+      this.d.log(mirror.promptKind === "run" ? "run_approve" : mirror.promptKind === "permission" ? "app_permission" : mirror.promptKind === "app" ? "app_allow" : "request", { actor: "remote", source: "remote", outcome: "allowed", requestId: mirror.id });
       await this.reply(phone, slot, mirror.id, "accepted"); await this.result(mirror, phone.id, "rejected", "replay", "approved");
     }
   }
@@ -827,7 +835,7 @@ export class Remote {
     const checked = checkRegistration(message, slot.pairId, this.origin, this.rpIdHash);
     if ("reason" in checked) return fail(checked.reason);
     const name = cut(typeof message.name === "string" ? message.name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim() : "", REMOTE_LIMITS.name) || "Phone", now = this.d.now();
-    const phone: Phone = { id: randomUUID(), pairId: slot.pairId, secret: b64u(slot.S), credentialId: checked.credentialId, jwk: checked.jwk, signCount: checked.signCount, name, pairedAt: now, lastSeen: now };
+    const phone: Phone = { id: randomUUID(), pairId: slot.pairId, secret: b64u(slot.S), credentialId: checked.credentialId, jwk: checked.jwk, signCount: checked.signCount, name, pairedAt: now, lastSeen: now, family: /iPad|tablet/i.test(name) ? "tablet" : "phone" };
     this.phonesList.push(phone); this.slots.set(phone.id, slot);
     try { await this.persist(); this.live(epoch); }
     catch (error) { if (epoch !== this.epoch) return; this.phonesList = this.phonesList.filter(row => row !== phone); this.slots.delete(phone.id); return fail(isLocked(error) ? "locked" : "failed"); }
@@ -840,7 +848,21 @@ export class Remote {
   // ---- phones ----
   async phones(): Promise<RemotePhone[]> {
     await this.load(); this.key();
-    return this.phonesList.map(phone => ({ id: phone.id, name: phone.name, pairedAt: iso(phone.pairedAt), lastSeen: iso(phone.lastSeen), unlock: unlockState(phone) }));
+    return this.phonesList.map(phone => ({ id: phone.id, name: phone.name, pairedAt: iso(phone.pairedAt), lastSeen: iso(phone.lastSeen), unlock: unlockState(phone), family: familyOf(phone) }));
+  }
+  /** The person's own name for a device; two may share one. */
+  async rename(id: unknown, value: unknown) {
+    if (!isPromptId(id) || !isReason(value) || value.trim().length > REMOTE_LIMITS.name) throw new ServiceError("invalid");
+    const name = value.trim();
+    await this.load(); this.key(); const epoch = this.epoch;
+    return this.serial(async () => {
+      this.live(epoch);
+      const phone = this.phonesList.find(row => row.id === id); if (!phone) throw new ServiceError("not_found", 404);
+      const before = { name: phone.name, family: phone.family };
+      phone.family = familyOf(phone); phone.name = name;
+      try { await this.persist(); } catch (error) { Object.assign(phone, before); throw error; }
+      return { ok: true as const };
+    });
   }
   /** Tells the phone, closes its slot and forgets it. */
   async remove(id: unknown) {

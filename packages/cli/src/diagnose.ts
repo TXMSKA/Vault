@@ -10,7 +10,7 @@ const SPECS: Record<string, Spec> = {
   list: { max: 1, values: ["--kind"], choices: { "--kind": ["key", "card", "note", "env", "ssh", "signing"] } }, get: { min: 1, max: 2, switches: ["--reveal"] }, copy: { min: 1, max: 2 },
   add: { ...ENTRY, ...TWO, first: ["key", "card", "note", "env"] }, edit: { ...ENTRY, ...ONE, values: [...ENTRY.values!, "--title"] }, rm: ONE, generate: GENERATOR, "file get": { min: 3, max: 3 },
   approvals: NONE, approve: { switches: ["--all"] }, reject: ONE, apps: NONE, "apps allow": ONE, "apps revoke": ONE, keys: NONE, "keys revoke": TWO,
-  phones: NONE, "phones pair": NONE, "phones unlock": { min: 1, max: 2 }, "phones remove": ONE,
+  phones: NONE, "phones pair": NONE, "phones unlock": { min: 1, max: 2 }, "phones remove": ONE, "phones rename": { min: 2, max: 2 },
   "ssh status": NONE, "ssh keys": NONE, "ssh generate": ONE, "ssh import": { ...TWO, switches: ["--passphrase"] }, "ssh hosts": ONE, "ssh use": TWO, "ssh add": { min: 3, max: 4 }, "ssh drop": TWO,
   import: { ...ONE, values: ["--from", "--prefer", "--project"], choices: { "--from": SOURCES, "--prefer": ["file", "vault"] } }, export: ONE, restore: ONE,
   "sync status": NONE, "sync signin": { values: ["--api", "--site"] }, "sync signout": NONE, "sync setup": { max: 1, switches: ["--quantum"] }, "sync join": { max: 1, switches: ["--quantum", "--recovery"] }, "sync switch": { switches: ["--quantum"] },

@@ -421,6 +421,10 @@ try {
     } finally { for (const handle of handles) await handle.close(); }
   }
   const noTerminal = { ...io, isTTY: () => false, async ask() { throw new Error("unexpected_prompt"); } };
+  // An agent never allowed waits for its card. Turned down it ends, and while no new card may open the console says how to allow it.
+  const window_ = await app("vault-app"), unallowed = main(runArgs, noTerminal);
+  let card; for (let tries = 0; tries < 100 && !card; tries++) { card = (await window_.prompts.list(true)).find(prompt => prompt.kind === "app"); if (!card) await new Promise(done => setTimeout(done, 100)); }
+  await window_.prompts.dismiss(card.id); assert.equal(await unallowed, 1); errors.length = 0; checks++; await window_.close();
   assert.equal(await main(runArgs, noTerminal), 1); assert.equal(errors.some(line => line.includes("vault apps allow agent")), true);
   assert.equal(await main(["get", one.id, "password", "--reveal"], noTerminal), 1);
   assert.equal(await main(["get", one.id, "password"], noTerminal), 0);
@@ -453,7 +457,7 @@ try {
     const owner = await connect({ home: runHome, app: { id: "vault-app", name: "Synthetic app", kind: "cosmic" }, tokens: memoryTokens() }); clients.push(owner);
     await owner.create(password);
     const project = entry("env"); project.fields.push({ id: "VAULT_SYNTHETIC_SHORT", name: "Short", secret: true, value: "abc" }); await owner.entries.save(project, 0);
-    const agentApi = await connect({ home: runHome, app: { id: "claude-code", name: "Claude Code", kind: "agent" }, tokens: memoryTokens() }); clients.push(agentApi);
+    const agentApi = await connect({ home: runHome, app: { id: "claude-code", name: "Claude Code", kind: "agent" }, tokens: memoryTokens(), waitForAccess: false }); clients.push(agentApi);
     const environment = Object.fromEntries(Object.entries(process.env).filter(([name, value]) => /^[^=\0]{1,256}$/.test(name) && typeof value === "string" && value.length <= 32768));
     const ask = (commands, name = "synthetic-project", env = environment) => ({ project: name, commands, cwd: scratch, env });
     const marker = name => join(scratch, `marker-${name}.json`), printer = join(scratch, "printer.mjs"), seen = [];
@@ -819,8 +823,8 @@ Cli B,https://cli-b.example,ub,pb
     for (const value of [loginA, loginB, secretEnv, secretNote]) await admin.entries.save(value, 0, { masterPassword: password });
     const novaApp = await app("nova", "cosmic", holdHome);
     const listed = await horizonApp.listLogins(), byId = new Map(listed.map(row => [row.id, row]));
-    assert.equal(listed.length, 2); assert.deepEqual(Object.keys(listed[0]).sort(), ["id", "title", "username", "version", "website"]);
-    assert.deepEqual(byId.get(loginA.id), { id: loginA.id, version: 1, title: "First login", username: "synthetic-user", website: "https://one.example/login" });
+    assert.equal(listed.length, 2); assert.deepEqual(Object.keys(listed[0]).sort(), ["hasCode", "id", "title", "username", "version", "website"]);
+    assert.deepEqual(byId.get(loginA.id), { id: loginA.id, version: 1, title: "First login", username: "synthetic-user", website: "https://one.example/login", hasCode: true });
     assert.equal(byId.get(loginB.id).username, "other-user"); assert.equal(byId.has(secretEnv.id) || byId.has(secretNote.id), false);
     for (const hidden of [canary, "synthetic-note", "synthetic-totp", "synthetic-extra"]) assert.equal(JSON.stringify(listed).includes(hidden), false);
     assert.equal((await admin.listLogins()).length, 2); assert.equal((await horizonApp.logins("https://one.example")).length, 1); checks += 11;

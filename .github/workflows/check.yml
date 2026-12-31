@@ -26,6 +26,9 @@ jobs:
       - run: npm audit --audit-level=high
       # The packages build before the typecheck, because the service and the app read the built core and client.
       - run: npm run build
+      # The browser extension and its units. Its browser suite needs a browser and runs apart.
+      - run: node packages/extension/scripts/build.mjs
+      - run: node packages/extension/test/run.mjs
       - run: npm run typecheck
       - run: npm test
       # Builds the installer and the console zip and writes SHA256SUMS.txt. It publishes nothing.
@@ -86,6 +89,9 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run build
+      # The browser extension and its units. Its browser suite needs a browser and runs apart.
+      - run: node packages/extension/scripts/build.mjs
+      - run: node packages/extension/test/run.mjs
       - run: npm run typecheck
       - run: npm run test:linux
       - run: npm run dist:linux

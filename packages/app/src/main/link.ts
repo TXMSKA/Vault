@@ -75,7 +75,7 @@ export function createLink(options: LinkOptions) {
    * What "View all" lists and one proof answers: every waiting request a person can answer without choosing or typing anything, of any of those kinds together. A run
    * with a problem (its project is missing or named twice) and an SSH request that unlocks are left out, as are passkeys, picks, typed secrets and unlock cards.
    */
-  const together = (prompt: Prompt): boolean => prompt.kind === "run" ? !details.get(prompt.id)?.problem : prompt.kind === "ssh" ? prompt.summary.entry !== "" : prompt.kind === "key" || prompt.kind === "permission" || prompt.kind === "sign" || prompt.kind === "signcreate";
+  const together = (prompt: Prompt): boolean => prompt.kind === "run" ? !details.get(prompt.id)?.problem : prompt.kind === "ssh" ? prompt.summary.entry !== "" : prompt.kind === "key" || prompt.kind === "permission" || prompt.kind === "app" || prompt.kind === "sign" || prompt.kind === "signcreate";
   const batchOf = (): Prompt[] => {
     const prompt = shown();
     return prompt && together(prompt) ? prompts.filter(other => together(other) && Date.now() < Date.parse(other.expiresAt) && !answering.has(other.id)) : [];
@@ -453,6 +453,7 @@ export function createLink(options: LinkOptions) {
       return kind === "run" ? answer(id, "run", service => service.runs.approveHeld(id))
         : kind === "permission" ? answer(id, "permission", (service, prompt) => service.permissions.importHeld(prompt.app.id, id))
         : kind === "ssh" ? answer(id, "ssh", service => service.sshApprove(id, {}))
+        : kind === "app" ? answer(id, "app", service => service.apps.approve(id, {}))
         : signs(kind) ? answer(id, kind, service => service.signing.approve(id, {}))
         : kind === "key" ? answer(id, "key", service => service.keys.approveHeld(id))
         : Promise.resolve({ ok: false, code: "not_found" } as const);
@@ -478,8 +479,8 @@ export function createLink(options: LinkOptions) {
     approveRunWithHello: (id: string, allow?: string) => answer(id, "run", service => withHello("card", signal => service.runs.approveWithHello(id, options.handle(), allow, signal))),
     /** The permission goes to the app that asked, as named by the prompt on hand, never by the window. */
     allowImport: (id: string, password: string, allow?: string) => answer(id, "permission", (service, prompt) => service.permissions.importWithPassword(password, prompt.app.id, id, ...chosen(allow))),
-    keyApprove: (id: string, password: string, allow?: string) => signs(shown()?.kind) ? answer(id, shown()!.kind, service => service.signing.approve(id, { password, ...allow ? { allow } : {} })) : shown()?.kind === "ssh" ? answer(id, "ssh", service => service.sshApprove(id, { password, ...allow ? { allow } : {} })) : answer(id, "key", service => service.keys.approve(id, password, ...chosen(allow))),
-    keyApproveWithHello: (id: string, allow?: string) => signs(shown()?.kind) ? answer(id, shown()!.kind, service => withHello("card", signal => service.signing.approve(id, { hwnd: options.handle(), ...allow ? { allow } : {} }, signal))) : shown()?.kind === "ssh" ? answer(id, "ssh", service => withHello("card", signal => service.sshApprove(id, { hwnd: options.handle(), ...allow ? { allow } : {} }, signal))) : answer(id, "key", service => withHello("card", signal => service.keys.approveWithHello(id, options.handle(), allow, signal))),
+    keyApprove: (id: string, password: string, allow?: string) => shown()?.kind === "app" ? answer(id, "app", service => service.apps.approve(id, { password })) : signs(shown()?.kind) ? answer(id, shown()!.kind, service => service.signing.approve(id, { password, ...allow ? { allow } : {} })) : shown()?.kind === "ssh" ? answer(id, "ssh", service => service.sshApprove(id, { password, ...allow ? { allow } : {} })) : answer(id, "key", service => service.keys.approve(id, password, ...chosen(allow))),
+    keyApproveWithHello: (id: string, allow?: string) => shown()?.kind === "app" ? answer(id, "app", service => withHello("card", signal => service.apps.approve(id, { hwnd: options.handle() }, signal))) : signs(shown()?.kind) ? answer(id, shown()!.kind, service => withHello("card", signal => service.signing.approve(id, { hwnd: options.handle(), ...allow ? { allow } : {} }, signal))) : shown()?.kind === "ssh" ? answer(id, "ssh", service => withHello("card", signal => service.sshApprove(id, { hwnd: options.handle(), ...allow ? { allow } : {} }, signal))) : answer(id, "key", service => withHello("card", signal => service.keys.approveWithHello(id, options.handle(), allow, signal))),
     passkeyApprove: (id: string, choice: string, password: string) => { const kind = shown()?.kind; return kind === "passkeycreate" || kind === "passkeyget" ? answer(id, kind, service => service.passkeys.approve(id, choice, { password })) : Promise.resolve({ ok: false, code: "not_found" } as const); },
     passkeyApproveWithHello: (id: string, choice: string) => { const kind = shown()?.kind; return kind === "passkeycreate" || kind === "passkeyget" ? answer(id, kind, service => withHello("card", signal => service.passkeys.approve(id, choice, { hwnd: options.handle() }, signal))) : Promise.resolve({ ok: false, code: "not_found" } as const); },
     /** The key goes to the app the prompt names, as the prompt on hand says, never as the window says; the service checks the entry. */
@@ -492,6 +493,7 @@ export function createLink(options: LinkOptions) {
     remotePairCancel: (id: string) => act(service => service.remote.pairCancel(id)),
     remotePhones: () => act(async service => ({ phones: await service.remote.phones() })),
     remotePhoneRemove: (id: string) => act(service => service.remote.phoneRemove(id)),
+    remotePhoneRename: (id: string, name: string) => act(service => service.remote.phoneRename(id, name)),
     remotePhoneUnlock: (id: string, password?: string) => act(service => service.remote.phoneUnlock(id, password)),
     syncConflicts: () => act(async service => ({ conflicts: await service.sync.conflicts() })),
     syncConflictRestore: (id: string) => act(async service => { await service.sync.restore(id); }),

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,12 +8,13 @@ import { serviceEnv } from "../../client/src/paths.ts";
 import { atomicJson } from "../../client/src/files.ts";
 import { prepareHome } from "../../client/src/private.ts";
 import { installLauncher, removeLauncher } from "./launcher.ts";
+import { registerBrowsers, unregisterBrowsers } from "./browsers.ts";
+import type { BrowserWriter } from "./browsers.ts";
+import { alive, removeMarks } from "./host-marks.ts";
+import { copy } from "./copy.ts";
 
 const windows = process.platform === "win32", isFile = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
 const pause = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
-// Linux keeps a process that ended in its list until its parent asks for it (state Z), which a parent that is busy, or a container without an init, may never do.
-const ended = (pid: number) => { try { return process.platform === "linux" && /\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
-const alive = (pid: number) => { try { process.kill(pid, 0); return !ended(pid); } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; } };
 
 /** An installed copy keeps Node beside `lib/`, the compiled CLI and service under `lib/`, on Windows the helper too, and the app beside Node when there is one. */
 export type Layout = { root: string; node: string; cli: string; service: string; helper?: string; app?: string };
@@ -29,14 +30,24 @@ export function appFile(value: string): string {
   const path = resolve(value); if (!isFile(path)) throw new VaultClientError("invalid"); return path;
 }
 /** Records the installed copy for the client, then puts the launcher on the Path. Returns the folder still to add to the Path by hand, or null. */
-export async function install(home: string, place: Layout, app = place.app): Promise<string | null> {
+export async function install(home: string, place: Layout, app = place.app, warn: (line: string) => void = () => {}, write?: BrowserWriter): Promise<string | null> {
   prepareHome(home);
   await atomicJson(join(home, "install.json"), { version: 1, command: place.node, args: [place.service], ...place.helper ? { helper: place.helper } : {}, ...app ? { app } : {} });
-  return installLauncher(home, place.cli, place.node);
+  const manual = await installLauncher(home, place.cli, place.node);
+  await browserAccess(home, place.node, place.cli, warn, write);
+  return manual;
 }
-/** Ends the background service when one answers for its recorded process, and waits until that process is gone. */
+/** Registers Vault with the browsers of this device. A failure is said in one line and never stops an installation. */
+export async function browserAccess(home: string, node: string, cli: string, warn: (line: string) => void, write?: BrowserWriter): Promise<void> {
+  try { await registerBrowsers(home, node, cli, write); }
+  catch { warn(copy("Vault could not be registered with the browsers, so the extension cannot reach it.", "No se pudo registrar Vault en los navegadores, así que la extensión no puede usarlo.")); }
+}
+/** Ends what the browsers started, then the background service when one answers for its recorded process, and waits until each process is gone. */
 export async function stopService(home: string): Promise<void> {
-  const record = await findService(home); if (!record) return;
+  const hosts = removeMarks(home);
+  for (let i = 0; hosts.some(alive); i++) { if (i >= 100) throw new VaultClientError("busy"); await pause(50); }
+  // A computer at full load answers late, and taking that for nothing running would leave the old service alive; one that is gone refuses at once.
+  const record = await findService(home, 10000); if (!record) return;
   try { process.kill(record.pid); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw new VaultClientError("busy", { cause: error }); }
   for (let i = 0; i < 100; i++) { if (!alive(record.pid)) return; await pause(50); }
   throw new VaultClientError("busy");
@@ -59,11 +70,13 @@ async function letGo(home: string, held: string, leave: (app: string, home: stri
   throw new VaultClientError("busy");
 }
 /** Stops the service, takes the launcher and its Path entry away and forgets the installation; the data stays unless `wipe` deletes the whole data folder. Returns the folder still to remove from the Path by hand, or null. */
-export async function uninstall(home: string, wipe: boolean): Promise<string | null> {
+export async function uninstall(home: string, wipe: boolean, write?: BrowserWriter): Promise<string | null> {
   if (wipe && dirname(home) === home) throw new VaultClientError("invalid");
   if (wipe) await stopWindow(home);
   await stopService(home);
   if (wipe) await stopAgent(home);
+  // A registration that cannot be read or removed leads to a launcher that is gone: it does not stop the uninstall.
+  await unregisterBrowsers(home, write).catch(() => undefined);
   const manual = await removeLauncher(home);
   await rm(join(home, "install.json"), { force: true });
   if (wipe) await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

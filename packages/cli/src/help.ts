@@ -45,6 +45,7 @@ const GROUPS: [heading: [string, string], lines: Line[]][] = [
     ["vault phones", "list the phones that approve requests", "listar los celulares que aprueban pedidos"],
     ["vault phones pair", "pair a phone: shows a QR and a code (needs the master password or Windows Hello)", "vincular un celular: muestra un QR y un código (pide la contraseña maestra o Windows Hello)"],
     ["vault phones unlock <id> [off]", "let a paired phone unlock Vault (needs the master password), or stop it with off", "permitir que un celular vinculado desbloquee Vault (pide la contraseña maestra) o quitarlo con off"],
+    ["vault phones rename <id> <name>", "give a paired phone or tablet another name", "cambiar el nombre de un celular o tablet vinculado"],
     ["vault phones remove <id>", "remove a phone so it can no longer approve", "quitar un celular para que ya no pueda aprobar"],
   ]],
   [["SSH keys", "Claves SSH"], [
@@ -150,7 +151,7 @@ const DETAIL: Record<string, { options?: Option[]; example: string }> = {
   "signing create": { options: [AGENT], example: "vault signing create release" }, "signing public": { options: [["--json", "answer as JSON", "responder en JSON"], AGENT], example: "vault signing public release" },
   sign: { options: [["--label text", "what the person reads before approving", "lo que la persona lee antes de aprobar"], AGENT], example: "vault sign release --label \"v1\" < file.bin" },
   ask: { options: [["--field label", "one more value to ask", "un valor más para pedir"], ["--file label", "a file to ask", "un archivo para pedir"], ["--note text", "what the person reads", "lo que la persona lee"], ["--json", "answer as JSON", "responder en JSON"], AGENT], example: "vault ask apikey stripe" },
-  phones: { example: "vault phones" }, "phones pair": { example: "vault phones pair" }, "phones unlock": { options: [["off", "stop letting it unlock", "dejar de permitir que desbloquee"]], example: "vault phones unlock 3f2a" }, "phones remove": { example: "vault phones remove 3f2a" },
+  phones: { example: "vault phones" }, "phones pair": { example: "vault phones pair" }, "phones unlock": { options: [["off", "stop letting it unlock", "dejar de permitir que desbloquee"]], example: "vault phones unlock 3f2a" }, "phones remove": { example: "vault phones remove 3f2a" }, "phones rename": { example: "vault phones rename 3f2a \"Ana's iPad\"" },
   "ssh status": { example: "vault ssh status" }, "ssh keys": { example: "vault ssh keys" }, "ssh generate": { example: "vault ssh generate work" }, "ssh import": { options: [["--passphrase", "the key is sealed with a phrase", "la clave está protegida con una frase"]], example: "vault ssh import work id_ed25519" },
   "ssh hosts": { example: "vault ssh hosts work" }, "ssh use": { example: "vault ssh use work web1" }, "ssh add": { example: "vault ssh add work web1 web1.example.com deploy" }, "ssh drop": { example: "vault ssh drop work web1" },
   import: { options: [["--from source", "1password, bitwarden, chrome, edge, firefox, apple, keepass, csv or dotenv", "1password, bitwarden, chrome, edge, firefox, apple, keepass, csv o dotenv"], ["--prefer file|vault", "which version wins on a conflict", "qué versión queda ante un conflicto"], ["--project name", "with dotenv, the project of the variables", "con dotenv, el proyecto de las variables"]], example: "vault import passwords.csv" },

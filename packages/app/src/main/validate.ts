@@ -148,6 +148,7 @@ export const SHAPES = {
   remotePairCancel: { id: promptId },
   remotePhones: null,
   remotePhoneRemove: { id: promptId },
+  remotePhoneRename: { id: promptId, name: text(1, 40) },
   remotePhoneUnlock: phoneUnlock,
   syncConflicts: null,
   syncConflictRestore: { id: promptId },

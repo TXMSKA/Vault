@@ -28,3 +28,9 @@ test('a signing key request shows its label', () => {
   const r = parseRequest(JSON.stringify({ ...base, kind: 'mk', action: 'Create signing key', fields: { caller: 'Agent', label: 'release-key' } }));
   assert.equal(r.fields.label, 'release-key');
 });
+
+test('a new app request keeps what it reads, and an unknown kind is still taken as generic', () => {
+  const r = parseRequest(JSON.stringify({ ...base, kind: 'app', action: 'Allow Edge', detail: 'Edge', fields: { app: 'Edge', reads: 'browser', computer: 'PC' } }));
+  assert.deepEqual([r.kind, r.fields.app, r.fields.reads], ['app', 'Edge', 'browser']);
+  assert.equal(parseRequest(JSON.stringify({ ...base, kind: 'future', fields: {} })).kind, 'generic');
+});

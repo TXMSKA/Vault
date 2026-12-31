@@ -43,13 +43,15 @@ export function appsSection(context: Context, hooks: { failed(code: string): voi
       h("button", { class: "v-quiet danger", type: "button", "aria-label": `${t.appRevoke}: ${rule.title}`, onclick: () => { void change(() => bridge.revokeApprovalRule({ id: rule.id })); } }, t.appRevoke));
   };
   function card(app: AppView): HTMLElement {
-    const name = app.name || app.id || t.appUnnamed, line = [app.id, t.appStatus(app.status), kindsOf(app)].filter(Boolean).join(" · ");
+    // The Vault extension in a browser: its name already says which one, so its id is not shown. The ids are BROWSERS of vault-client, which this window only takes types from.
+    const browser = app.kind === "app" && /^browser-(edge|chrome|opera|brave|vivaldi|chromium)$/.test(app.id);
+    const name = app.name || app.id || t.appUnnamed, line = [browser ? "" : app.id, t.appStatus(app.status), kindsOf(app)].filter(Boolean).join(" · ");
     const control = app.status === "granted"
       ? h("button", { class: "v-quiet danger revoke", type: "button", "aria-label": t.appRevokeFrom(name), onclick: () => { void revoke(app); } }, t.appRevoke)
       : button(t.appAllow, { label: t.appAllowFor(name), primary: app.status === "pending", onclick: () => { void change(() => bridge.appAllow({ id: app.id })); } });
     const always = rules.filter(rule => rule.app.id === app.id);
     return div("v-card app-row",
-      div("v-s", div("v-gi", icon(app.kind === "agent" ? "bot" : "layers", 18)), div("v-tx", h("strong", { title: name }, name), h("span", { "data-status": app.status, title: line }, line)), control),
+      div("v-s", div("v-gi", icon(app.kind === "agent" ? "bot" : browser ? "globe" : "layers", 18)), div("v-tx", h("strong", { title: name }, name), h("span", { "data-status": app.status, title: line }, line)), control),
       ...always.length ? [h("p", { class: "v-cap inside" }, words.alwaysAllowed), ...always.map(ruleRow)] : []);
   }
   function group(title: string, list: HTMLElement[]) { return list.length ? [h("h3", { class: "v-cap" }, title), div("v-cards", ...list)] : []; }

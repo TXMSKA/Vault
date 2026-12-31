@@ -56,6 +56,9 @@ class Element extends EventTarget {
     if (parent) parent.children = parent.children.filter(node => node !== this);
   }
   focus() { document.activeElement = this; }
+  select() { this.selected = true; }
+  get value() { return this.typed ?? this.getAttribute("value") ?? ""; }
+  set value(text) { this.typed = String(text); }
   getBoundingClientRect() { return { top: this.top, left: 120, right: 260, bottom: this.top + 32 }; }
   scrollIntoView(options) { this.scrolled = options; }
 }
@@ -82,7 +85,7 @@ try {
   const { phonesSection, openPairing, PHONES_MAX } = await import("../src/renderer/phones.ts");
   const { bridge, view } = await import("../src/renderer/ui.ts");
   const originals = Object.getOwnPropertyDescriptors(bridge), previousView = { ...view };
-  const names = ["remotePhones", "remotePhoneRemove", "remotePairStart", "remotePairWait", "remotePairCancel", "remotePhoneUnlock", "entryCopySelection"];
+  const names = ["remotePhones", "remotePhoneRemove", "remotePhoneRename", "remotePairStart", "remotePairWait", "remotePairCancel", "remotePhoneUnlock", "entryCopySelection"];
   const modals = [], cleanups = [];
   view.modal = dialog => { modals.push(dialog); body.replaceChildren(...dialog ? [dialog] : []); };
   view.leave = cleanup => cleanups.push(cleanup);
@@ -193,6 +196,34 @@ try {
       await unpairOf("Phone 2");
       descendants(lastModal()).find(node => node.tag === "form").dispatchEvent(new Event("submit", { cancelable: true })); await settle(); await settle();
       check.deepEqual(failures, ["unavailable"]);
+
+      stage = `${language} rename a device`;
+      for (const leave of cleanups.splice(0)) leave();
+      let devices = [{ ...phone(1, "iPad"), family: "tablet" }]; const renames = []; let answered = { ok: false, code: "unavailable" };
+      bridge.remotePhones = async () => ({ ok: true, phones: devices });
+      bridge.remotePhoneRename = async input => { renames.push(input); if (answered.ok) devices = [{ ...devices[0], name: input.name }]; return answered; };
+      modals.length = 0; root = phonesSection(context, { failed() {} }); body.replaceChildren(root); await settle();
+      click(find(root, "aria-label", words.optionsOf("iPad"))); await settle();
+      const items = allWithClass(body, "menu-item").map(node => node.textContent); check.deepEqual(items.slice(-2), [t.phoneRename, t.phoneUnpair]);
+      click(allWithClass(body, "menu-item").find(node => node.textContent === t.phoneRename)); await settle();
+      dialog = lastModal();
+      check.equal(withClass(dialog, "h").textContent, t.phoneRename); check.equal(withClass(dialog, "rwho").textContent, "iPad");
+      const nameInput = byTag(dialog, "input")[0], saveName = byTag(dialog, "button").find(node => node.textContent === t.save);
+      check.equal(document.activeElement, nameInput); check.equal(nameInput.selected, true);
+      check.equal(nameInput.value, "iPad"); check.equal(saveName.disabled, true);
+      const typed = async value => { nameInput.value = value; nameInput.dispatchEvent(new Event("input")); await settle(); };
+      const enter = async () => { descendants(dialog).find(node => node.tag === "form").dispatchEvent(new Event("submit", { cancelable: true })); await settle(); await settle(); };
+      await typed("   "); check.equal(saveName.disabled, true); await enter(); check.equal(renames.length, 0);
+      await typed(" Studio "); check.equal(saveName.disabled, false); await enter();
+      check.deepEqual(renames.splice(0), [{ id: uuid(1), name: "Studio" }]); check.ok(lastModal(), "a failure keeps the dialog");
+      answered = { ok: false, code: "invalid" }; await enter(); check.ok(dialog.textContent.includes(t.phoneNameInvalid));
+      const saving = Promise.withResolvers();
+      bridge.remotePhoneRename = async input => { await saving.promise; devices = [{ ...devices[0], name: input.name }]; return { ok: true }; };
+      await enter();
+      dialog.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" }));
+      check.equal(lastModal(), dialog);
+      saving.resolve(); await settle(); await settle();
+      check.equal(lastModal(), undefined); check.equal(document.activeElement, find(root, "aria-label", words.optionsOf("Studio")));
 
       stage = `${language} any other question keeps the plain header and the outlined button`;
       const { confirm } = await import("../src/renderer/overlays.ts");

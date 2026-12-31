@@ -9,13 +9,13 @@ import { resolveHome, appIdPattern } from "../../client/src/paths.ts";
 import { prepareHome } from "../../client/src/private.ts";
 import { atomicJson } from "../../client/src/files.ts";
 import type { AppView } from "../../client/src/types.ts";
-import { allowedBy, routes, servedClosed, takeAllow, takePass, validateRoutes, validateInput } from "./routes.ts";
+import { allowedBy, BROWSER_ROUTES, routes, servedClosed, takeAllow, takePass, validateRoutes, validateInput } from "./routes.ts";
 import { Advance, choiceOf } from "./advance.ts";
 import type { Subject } from "./advance.ts";
 import type { Context, Route } from "./routes.ts";
 import { acquireLock } from "./lock.ts";
 import { quantumUrl } from "./quantum.ts";
-import { bootstrapKey, matches, Apps, manages, blocked, isAgent, cosmicCaller } from "./secrets.ts";
+import { bootstrapKey, matches, Apps, manages, blocked, isAgent, isBrowser, keyReader, cosmicCaller } from "./secrets.ts";
 import { Vault } from "./vault.ts";
 import { Lifecycle } from "./lifecycle.ts";
 import { Runs } from "./runs.ts";
@@ -52,7 +52,7 @@ export function providerOrigin(env: NodeJS.ProcessEnv): string {
   return new URL(site).origin;
 }
 /** The waits an app sits in for a person's answer: they hold no queue, and one whose caller goes ends there. */
-const WAITS = ["/v1/entries/ask/wait", "/v1/signing/wait", "/v1/passkeys/wait"];
+const WAITS = ["/v1/prompts/wait", "/v1/entries/ask/wait", "/v1/signing/wait", "/v1/passkeys/wait"];
 // Outside the queue they miss its cap, and held by one app they would take every connection. An app has at most 5 requests pending, so 8 is never met in use.
 const APP_WAITS = 8;
 export async function startService(options: ServiceOptions = {}) {
@@ -137,7 +137,7 @@ export async function startService(options: ServiceOptions = {}) {
     reset: async () => {
       sync = newSync(); bindSync();
       for (const app of apps.list()) if (app.id !== "vault-app") lifecycle.revoke(app.id);
-      prompts.asked.clear(); prompts.stopped = false; runs.batches.clear(); advancing.forget();
+      prompts.asked.clear(); prompts.denied.clear(); prompts.stopped = false; runs.batches.clear(); advancing.forget();
       vault.lastRead.clear(); vault.cosmicTicket = null;
       await vault.picks.load(home, () => {});
     },
@@ -187,24 +187,47 @@ export async function startService(options: ServiceOptions = {}) {
       const route = matchesPath.find(route => route.method === request.method); if (!route) throw new ServiceError("method_not_allowed", 405);
       const eraseRoute = ["/v1/erase", "/v1/erase/approval", "/v1/operations", "/v1/operations/control"].includes(route.path);
       quietAudit = eraseRoute || erase.active;
-      event = ({ "/v1/sync": "sync_status", "/v1/sync/setup": "sync_setup", "/v1/sync/join": "sync_join", "/v1/sync/now": "sync_now", "/v1/sync/conflicts": "sync_conflicts", "/v1/sync/conflicts/restore": "sync_restore", "/v1/sync/conflicts/dismiss": "sync_dismiss", "/v1/sync/leave": "sync_leave", "/v1/apps/register": "app_register", "/v1/apps/{id}/allow": "app_allow", "/v1/apps/{id}/revoke": "app_revoke", "/v1/apps/permissions/import": "app_permission", "/v1/apps/permissions/import/hello": "app_permission", "/v1/unlock": "unlock", "/v1/recover": "recovery", "/v1/create": "create", "/v1/lock": "lock", "/v1/import": "import", "/v1/import/env": "import", "/v1/export": "export", "/v1/restore": "restore", "/v1/export/file": "export", "/v1/entries/reveal": "reveal", "/v1/restore/file": "restore", "/v1/runs": "run_request", "/v1/runs/approve": "run_approve", "/v1/runs/approve/hello": "run_approve", "/v1/runs/reject": "run_reject", "/v1/keys/pick": "pick_request", "/v1/keys/pick/cancel": "pick_cancel", "/v1/keys/pick/approve": "pick_approve", "/v1/keys/pick/approve/hello": "pick_approve", "/v1/apps/permissions/import/request": "permission_request", "/v1/prompts/unlock": "prompt_unlock", "/v1/prompts/dismiss": "prompt_dismiss", "/v1/prompts/approve-all": "prompt_batch", "/v1/remote/pair/start": "remote_pair", "/v1/remote/pair/cancel": "remote_pair", "/v1/remote/phones/remove": "remote_unpair", "/v1/remote/phones/unlock": "remote_unlock_set", "/v1/settings": "settings", "/v1/cosmic/password/status": "cosmic_password_status", "/v1/cosmic/password/read": "cosmic_password_read", "/v1/approvals/all": "approve_all", "/v1/approvals/stop": "approve_all", "/v1/approvals/always/revoke": "approve_always" } as Record<string, string>)[route.method !== "GET" || route.path.startsWith("/v1/sync") ? route.path : ""] ?? "request";
+      event = ({ "/v1/sync": "sync_status", "/v1/sync/setup": "sync_setup", "/v1/sync/join": "sync_join", "/v1/sync/now": "sync_now", "/v1/sync/conflicts": "sync_conflicts", "/v1/sync/conflicts/restore": "sync_restore", "/v1/sync/conflicts/dismiss": "sync_dismiss", "/v1/sync/leave": "sync_leave", "/v1/apps/register": "app_register", "/v1/apps/{id}/allow": "app_allow", "/v1/apps/approve": "app_allow", "/v1/apps/{id}/revoke": "app_revoke", "/v1/apps/permissions/import": "app_permission", "/v1/apps/permissions/import/hello": "app_permission", "/v1/unlock": "unlock", "/v1/recover": "recovery", "/v1/create": "create", "/v1/lock": "lock", "/v1/import": "import", "/v1/import/env": "import", "/v1/export": "export", "/v1/restore": "restore", "/v1/export/file": "export", "/v1/entries/reveal": "reveal", "/v1/restore/file": "restore", "/v1/runs": "run_request", "/v1/runs/approve": "run_approve", "/v1/runs/approve/hello": "run_approve", "/v1/runs/reject": "run_reject", "/v1/keys/pick": "pick_request", "/v1/keys/pick/cancel": "pick_cancel", "/v1/keys/pick/approve": "pick_approve", "/v1/keys/pick/approve/hello": "pick_approve", "/v1/apps/permissions/import/request": "permission_request", "/v1/prompts/unlock": "prompt_unlock", "/v1/prompts/dismiss": "prompt_dismiss", "/v1/prompts/approve-all": "prompt_batch", "/v1/remote/pair/start": "remote_pair", "/v1/remote/pair/cancel": "remote_pair", "/v1/remote/phones/remove": "remote_unpair", "/v1/remote/phones/unlock": "remote_unlock_set", "/v1/settings": "settings", "/v1/cosmic/password/status": "cosmic_password_status", "/v1/cosmic/password/read": "cosmic_password_read", "/v1/approvals/all": "approve_all", "/v1/approvals/stop": "approve_all", "/v1/approvals/always/revoke": "approve_always" } as Record<string, string>)[route.method !== "GET" || route.path.startsWith("/v1/sync") ? route.path : ""] ?? "request";
       const authorization = request.headers.authorization ?? "";
       // What comes without a known key shares one limit. An app with its key has its own below, so nothing else on the computer can use it up, and asking whether Vault is there or locking it is never refused.
       const open = route.path === "/v1/health" || route.path === "/v1/lock";
       if (!open && !(authorization.startsWith("Bearer ") && apps.byToken(authorization.slice(7))?.status === "granted")) take("local", 600);
-      const authenticate = () => {
+      // `first`: true when the app still waits for permission and this route would serve it once allowed; the caller then raises its card.
+      const authenticate = (first = false) => {
         if (route.access === "bootstrap") { if (!authorization.startsWith("Bootstrap ") || !matches(authorization.slice(10), bootstrap)) throw new ServiceError("unauthenticated", 401); }
         else if (route.access !== "public") {
           app = authorization.startsWith("Bearer ") ? apps.byToken(authorization.slice(7)) : undefined;
           if (!app) throw new ServiceError("unauthenticated", 401);
-          if (app.status !== "granted") throw new ServiceError(app.status, 403);
+          if (app.status === "revoked") throw new ServiceError(app.status, 403);
+          // The call that waits for the card's answer, and an app's view of itself, are served while it waits. The wait for its own card also
+          // answers an agent once allowed, which otherwise only proposes runs.
+          const waits = route.path === "/v1/prompts/wait", card = waits ? prompts.asked.get((url.searchParams.get("id") ?? "").toLowerCase()) : undefined;
+          const own = card?.kind === "app" && card.app.id === app.id || app.status === "pending" && (waits || route.path === "/v1/apps/self");
           const secretBearing = /^\/v1\/(?:entries|logins|chunks|env|import|export|restore|runs|sync)(?:\/|$)/.test(route.path) || route.path.startsWith("/v1/apps/permissions/");
           const cosmicPath = route.path === "/v1/cosmic/password/status" || route.path === "/v1/cosmic/password/read";
-          if (blocked(app) || route.access === "manage" && !manages(app) || isAgent(app) && route.access !== "run" || app.id === "lyra" && secretBearing || app.id === "hivem1nd" && secretBearing || cosmicPath && !cosmicCaller(app)) throw new ServiceError("forbidden", 403);
+          const refused = blocked(app) || route.access === "manage" && !manages(app) || isAgent(app) && route.access !== "run" && !own || isBrowser(app) && !BROWSER_ROUTES.has(`${route.method} ${route.path}`) || app.id === "lyra" && secretBearing || app.id === "hivem1nd" && secretBearing || cosmicPath && !cosmicCaller(app);
+          // A pending app hears `pending` as before; a route it could never use raises no card.
+          if (app.status === "pending" && !own) { if (first && !refused) return true; throw new ServiceError("pending", 403); }
+          if (refused) throw new ServiceError("forbidden", 403);
         }
+        return false;
       };
       // The window asks several things for each screen it opens, so a person who moves fast through it never meets the limit meant for other apps.
-      authenticate(); if (!open) take(app?.id ?? route.access, route.access === "bootstrap" ? 30 : app?.id === "vault-app" ? 960 : 240);
+      let held = authenticate(true); if (!open) take(app?.id ?? route.access, route.access === "bootstrap" ? 30 : app?.id === "vault-app" ? 960 : 240);
+      if (held) {
+        // Opened here only, once a request and after the limits. A program that only looks (its status, its presence) or locks raises no card.
+        let card: string | null = null;
+        const looks = ["/v1/status", "/v1/apps/present", "/v1/apps/leave", "/v1/lock"].includes(route.path);
+        // Some routes also restrict the caller inside their handler. Asking for those cannot help an ordinary app.
+        const restricted = route.path === "/v1/env" && app!.id !== "nova" || route.path.startsWith("/v1/keys") && !keyReader(app!)
+          || route.access === "run" && !isAgent(app!) && !route.path.startsWith("/v1/runs");
+        if (!looks && !restricted && !erase.active && (await vault.store.envelope()).state && !erase.active && !stopping) {
+          // Permission may have arrived while the store was being read. In that case serve this call as usual.
+          if (authenticate(true)) card = prompts.access(app!);
+          else held = false;
+        }
+        if (held) throw new ServiceError("pending", 403, card ? { prompt: card } : {});
+      }
       // Whoever answers an erase that stopped has to be present: the Vault app and, where there is none, the command line.
       const guardErase = () => {
         if (erase.active && !eraseRoute && route.path !== "/v1/health" && !(route.path === "/v1/apps/present" && (app?.id === "vault-app" || consoleErase && app?.id === "vault-cli"))) throw new ServiceError("erase_in_progress", 409);

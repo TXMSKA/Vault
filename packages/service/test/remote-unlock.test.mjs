@@ -698,8 +698,11 @@ try {
       const listing = command(["keys"], [], { tty: false }); await accepted(C, mine, await mine.asked());
       check.equal(await listing.done, 0); check.match(listing.err[0], /Approve it on the paired phone/); check.equal(listing.asked.length, 0);
       const env = newEntry("env"); env.title = "Sprout"; env.fields = [{ id: "API_URL", name: "", value: "https://api.example", secret: true }]; await C.ui.entries.save(env, 0);
-      // The person allows the agent once, as for any app.
-      check.equal((await ran(["run", "--project", "Sprout", "--", process.execPath, "-v"], [], { tty: false })).code, 1); await C.ui.apps.allow("agent");
+      // The person allows the agent once, as for any app: its command waits for that, then asks for its run.
+      await mine.drain(); mine.seen.length = 0;
+      const first = command(["run", "--project", "Sprout", "--", process.execPath, "-v"], [], { tty: false });
+      await until(async () => (await C.ui.prompts.list(true)).some(prompt => prompt.kind === "app" && prompt.app.id === "agent"), "the card of a new agent");
+      await C.ui.apps.allow("agent"); await mine.approve(await mine.request("run")); check.equal(await first.done, 0); check.match(first.err[0], /^Waiting for Vault to allow Agent\.$/);
       await C.ui.lock(); clock.time += 1000; await mine.drain(); mine.seen.length = 0;
       const running = command(["run", "--project", "Sprout", "--", process.execPath, "-v"], [], { tty: false }); await accepted(C, mine, await mine.asked());
       await mine.approve(await mine.request("run")); check.equal(await running.done, 0); check.equal(running.asked.length, 0);

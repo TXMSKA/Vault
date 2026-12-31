@@ -47,6 +47,7 @@ export const EN = {
   unlockTitle: 'Unlock Vault', uReady: 'To confirm in Vault', uNone: 'Not supported', uRepair: 'Pair again to unlock',
   uNoPrf: 'This device cannot unlock Vault: its passkey gives no key for it.', uCancelled: 'Cancelled', uFailed: 'It could not be turned on. Try again.', uOffline: 'No connection. Check the connection and try again.',
   fComputer: 'Device', fFolder: 'Folder', fTarget: 'Target', fApp: 'App', fKey: 'Key', fLabel: 'Label', fSha: 'SHA-256', fSite: 'Site', fAccount: 'Account',
+  tApp: (name) => `Allow ${name}`, appAgent: 'Ask for commands and keys', appAgentNote: 'Each request is approved apart', appBrowser: 'Website passwords', appBrowserNote: 'Fill and save', appAll: 'Every entry', appAllNote: 'Read and save',
   // review before approving several
   approveN: (n) => `Approve ${n}`, approveOn: (n, name) => `Approve ${n} on ${name}`, tPasskeyNew: 'Create a passkey', tPasskeyIn: 'Sign in with passkey',
   // sheets
@@ -111,6 +112,7 @@ export const ES = {
   unlockTitle: 'Desbloquear Vault', uReady: 'Falta confirmar en Vault', uNone: 'No compatible', uRepair: 'Vincular de nuevo para desbloquear',
   uNoPrf: 'Este dispositivo no puede desbloquear Vault: su clave de acceso no da una clave para eso.', uCancelled: 'Cancelado', uFailed: 'No se pudo activar. Volver a intentar.', uOffline: 'Sin conexión. Revisar la conexión y volver a intentar.',
   fComputer: 'Dispositivo', fFolder: 'Carpeta', fTarget: 'Destino', fApp: 'App', fKey: 'Clave', fLabel: 'Etiqueta', fSha: 'SHA-256', fSite: 'Sitio', fAccount: 'Cuenta',
+  appAgent: 'Pedir comandos y claves', appAgentNote: 'Cada pedido se aprueba aparte', appBrowser: 'Claves de sitios web', appBrowserNote: 'Completar y guardar', appAll: 'Todas las entradas', appAllNote: 'Leer y guardar',
   approveN: (n) => `Aprobar ${n}`, approveOn: (n, name) => `Aprobar ${n} en ${name}`, tPasskeyNew: 'Crear clave de acceso', tPasskeyIn: 'Entrar con clave de acceso',
   unpair: 'Desvincular', cancel: 'Cancelar', unpairTitle: (n) => `Desvincular ${n}`, unpairSub: 'Deja de aprobar sus pedidos',
   unpairBody: 'También se quita en Vault y los pedidos pendientes vencen. Para volver a usarlo hay que vincular de nuevo.',
@@ -134,7 +136,7 @@ export const ES = {
   nFailed: 'No se pudieron activar las notificaciones.', pushWaits: (c) => `Un pedido espera en ${c}.`,
   unsupported: 'Navegador no compatible', unsupportedBody: 'Vault necesita claves de acceso. Abrir esta página en Safari o Chrome actualizado.',
   // titles of a request, as the desktop's cards name them (requests.ts / i18n.ts)
-  tRun: (n) => `Ejecutar ${n} ${n === 1 ? 'comando' : 'comandos'}`, tKey: 'Usar una clave de API', tPerm: 'Importar contraseñas', tMk: 'Crear clave de firma', tSign: 'Firmar archivo', tPasskey: 'Usar una clave de acceso', tUnlock: 'Desbloquear Vault',
+  tRun: (n) => `Ejecutar ${n} ${n === 1 ? 'comando' : 'comandos'}`, tKey: 'Usar una clave de API', tPerm: 'Importar contraseñas', tMk: 'Crear clave de firma', tSign: 'Firmar archivo', tPasskey: 'Usar una clave de acceso', tUnlock: 'Desbloquear Vault', tApp: (name) => `Permitir ${name}`,
 };
 EN.tRun = (n) => `Run ${n} ${n === 1 ? 'command' : 'commands'}`;
 
@@ -155,6 +157,8 @@ export function titleOf(r) {
   const passkey = r.kind === 'passkey' ? (r.fields && r.fields.passkey) || r.passkey : '';
   if (passkey === 'create') return D.tPasskeyNew;
   if (passkey === 'signin') return D.tPasskeyIn;
+  // The wire title fits older phones. The full name travels separately.
+  if (r.kind === 'app') return D.tApp((r.fields && r.fields.app) || r.app || r.sub);
   if (LANG !== 'es') return r.title;
   const n = r.fields && Array.isArray(r.fields.commands) ? r.fields.commands.length : Number.isInteger(r.count) ? r.count : (/^Run (\d+) command/.exec(r.title) || [])[1];
   switch (r.kind) {

@@ -108,7 +108,10 @@ try {
   const io = input => ({ input: async () => input, isTTY: () => false, async ask() { throw new Error("unexpected_test_input"); }, write: value => lines.out.push(`${value}\n`), error: value => lines.err.push(value), out: value => lines.out.push(value), err: value => lines.err.push(value) });
   const command = async (args, input = Buffer.alloc(0)) => { lines.out.length = 0; lines.err.length = 0; return main(args, io(input)); };
   try {
-    check.equal(await command(["signing", "public", "Widget packages", "--agent", "cli-agent"]), 1); check.deepEqual(lines.err, ["pending"]);
+    const unknown = command(["signing", "public", "Widget packages", "--agent", "cli-agent"]);
+    // A new agent waits for its card; turned down, the command ends.
+    let card; for (let tries = 0; tries < 100 && !card; tries++) { card = (await ui.prompts.list(true)).find(prompt => prompt.kind === "app"); if (!card) await new Promise(done => setTimeout(done, 100)); }
+    await ui.prompts.dismiss(card.id); check.equal(await unknown, 3); check.equal(lines.err.at(-1), "denied");
     await ui.apps.allow("cli-agent");
     check.equal(await command(["signing", "public", "Widget packages", "--agent", "cli-agent"]), 0); check.equal(lines.out.join(""), `${key.publicKey}\n`);
     check.equal(await command(["signing", "public", "Nothing", "--agent", "cli-agent"]), 6); check.deepEqual(lines.err, ["not_found"]);

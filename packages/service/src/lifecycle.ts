@@ -2,8 +2,12 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { VaultMemory } from "vault-core";
 import { ServiceError } from "./errors.ts";
 import { holds } from "./secrets.ts";
-/** `requestOnly`: the presence of the app's small request window (started for prompts), which never decides a lock when it goes. */
-type Presence = { app: string; until: number; requestOnly: boolean };
+import { isBrowserId } from "../../client/src/agents.ts";
+/**
+ * `requestOnly`: the presence of the app's small request window (started for prompts), which never decides a lock when it goes.
+ * `passive`: a browser, which also does not count as an app still there, so it never keeps Vault open.
+ */
+type Presence = { app: string; until: number; requestOnly: boolean; passive?: boolean };
 /** One confirmation: it holds while the key opened by it is still the current one. `seen` is the latest time it was checked, so a clock set back ends it. */
 type Proof = { ticket: number; at: number; seen: number };
 /** A console's confirmation, known only by the hash of the random pass its one process holds. */
@@ -38,41 +42,43 @@ export class Lifecycle {
     // While a confirmation stands the idle time closes Vault to view instead of locking it; a lock by hand, by Windows, by sleep or by the last app closing still locks.
     memory.holds = () => !!this.proof && this.stands(this.proof) || !!this.kept?.() || !!this.phoneHolds?.();
   }
-  present(app: string, session: string, requestOnly = false) {
+  /** Whether any app that counts for the lock is there. */
+  private counted() { return [...this.presences.values()].some(presence => !presence.passive); }
+  present(app: string, session: string, requestOnly = false, passive = false) {
     this.check();
     const previous = this.presences.get(session); if (previous && previous.app !== app) throw new ServiceError("forbidden", 403);
     if (!previous && this.presences.size >= 200) throw new ServiceError("limited", 429);
-    this.presences.set(session, { app, until: this.now() + this.ttl, requestOnly }); this.putOff = false;
+    this.presences.set(session, { app, until: this.now() + this.ttl, requestOnly, ...passive ? { passive } : {} }); if (!passive) this.putOff = false;
   }
   /** The lock for the last app, unless "everything" holds: then it waits for its end. */
   private lastGone() { if (this.kept?.()) this.putOff = true; else this.memory.lock(); }
   /** "Everything" ended with the vault open: a lock it put off applies now, and so does an idle time that ran out meanwhile. */
   settle() {
-    if (this.putOff && !this.presences.size && this.lockWithLastApp) this.memory.lock();
+    if (this.putOff && !this.counted() && this.lockWithLastApp) this.memory.lock();
     this.putOff = false; this.check(false);
   }
   private gone(presence: Presence) { try { this.onGone?.(presence.app); } catch {} }
-  leave(app: string, session: string) {
+  leave(app: string, session: string, passive = false) {
     const previous = this.presences.get(session); if (previous && previous.app !== app) throw new ServiceError("forbidden", 403);
     this.presences.delete(session); if (previous) this.passes.delete(session); if (previous && !this.presences.size) this.absentSince = this.now();
     if (previous && previous.app === "vault-app" && !previous.requestOnly) this.onClosed?.();
     if (previous) this.gone(previous);
     // Closing a request window never locks the vault; the idle time and Windows lock do.
-    if (!this.presences.size && this.lockWithLastApp && !previous?.requestOnly) this.lastGone();
+    if (!passive && !this.counted() && this.lockWithLastApp && !previous?.requestOnly) this.lastGone();
   }
   revoke(app: string) {
     const hadPresence = this.presences.size > 0, removed: Presence[] = [];
     for (const [session, presence] of this.presences) if (presence.app === app) { this.presences.delete(session); this.passes.delete(session); removed.push(presence); }
     if (hadPresence && !this.presences.size) this.absentSince = this.now();
     for (const presence of removed) this.gone(presence);
-    if (!this.presences.size && this.lockWithLastApp) this.lastGone();
+    if (!isBrowserId(app) && !this.counted() && this.lockWithLastApp) this.lastGone();
   }
   check(hold = true) {
     let expired = false, lastExpiry = this.absentSince, deciding = false; const gone: Presence[] = [];
     for (const [session, presence] of this.presences) if (presence.until <= this.now()) { this.presences.delete(session); this.passes.delete(session); gone.push(presence); expired = true; deciding ||= !presence.requestOnly; lastExpiry = Math.max(lastExpiry, presence.until); }
     if (expired && !this.presences.size) this.absentSince = lastExpiry;
     for (const presence of gone) this.gone(presence);
-    const last = deciding && !this.presences.size && this.lockWithLastApp;
+    const last = deciding && !this.counted() && this.lockWithLastApp;
     if (this.memory.expired()) this.memory.lock();
     else if (last) this.lastGone();
     // Only a memory that has not expired is kept alive; touch() cannot revive one that has.

@@ -14,6 +14,8 @@ export type PromptView =
   | { id: string; kind: "unlock"; app: AskingApp; reason: string | null; /** The key a read that waits as an unlock asks for next. */ wants?: string; expiresAt: string }
   | { id: string; kind: "run"; app: AskingApp; project: string; cwd: string; commands: string[][]; short: string[] | null; problem: "missing" | "ambiguous" | null; expiresAt: string }
   | { id: string; kind: "permission"; app: AskingApp; permission: "import"; expiresAt: string }
+  /** An app never allowed asked for something; `reads` says what it would get. */
+  | { id: string; kind: "app"; app: AskingApp; reads: "agent" | "browser" | "app"; expiresAt: string }
   | { id: string; kind: "key" | "ssh"; app: AskingApp; entry: string; label: string; expiresAt: string }
   | { id: string; kind: "pick"; app: AskingApp; options: PickOption[] | null; expiresAt: string }
   | { id: string; kind: "signcreate"; app: AskingApp; name: string; expiresAt: string }
@@ -47,7 +49,7 @@ export type Family = "key" | "card" | "note" | "env" | "ssh" | "signing";
 /** Who read an API key entry last, by app; never the value. */
 export type KeyUsage = { entry: string; app: string; lastRead: string };
 /** A phone that approves requests: `pairedAt` and `lastSeen` are ISO times. */
-export type PhoneView = { id: string; name: string; pairedAt: string; lastSeen: string; unlock: "on" | "ready" | "off" };
+export type PhoneView = { id: string; name: string; pairedAt: string; lastSeen: string; unlock: "on" | "ready" | "off"; /** Chooses the glyph; absent from an older service. */ family?: "phone" | "tablet" };
 /** `code` is shown 4-4-4 and `link` is what the QR holds; both end at `expiresAt`. */
 export type PairingView = { id: string; link: string; code: string; computer: string; expiresAt: string };
 /** One line of the list. `detail` is a username, a website's host, a bank or a file type: never a secret. `search` is the text a search looks through. */
@@ -94,6 +96,8 @@ export type EraseView = Exclude<EraseOperation, { state: "approval" }> | Omit<Ex
 export type EraseStatus = { operation?: EraseView; checking: boolean };
 export type AppState = {
   erase?: EraseStatus;
+  /** An entry to open, asked from outside the window; `seq` tells one asking from the next. Present while Vault is open. */
+  openEntry?: { id: string; seq: number };
   phase: "starting" | "ready" | "unavailable";
   /** Why Vault is out of reach, while `phase` is "unavailable". */
   problem: "not_installed" | "unavailable" | null;
@@ -227,6 +231,7 @@ export interface VaultBridge {
   remotePairCancel(input: { id: string }): Promise<Result>;
   remotePhones(): Promise<Result<{ phones: PhoneView[] }>>;
   remotePhoneRemove(input: { id: string }): Promise<Result>;
+  remotePhoneRename(input: { id: string; name: string }): Promise<Result>;
   /** Lets a phone that has set up unlocking unlock Vault, with the master password; without it, takes that away. */
   remotePhoneUnlock(input: { id: string; password?: string }): Promise<Result>;
   /** The sync conflicts, as `vault sync conflicts` lists them; restoring one brings it back as a new change, dismissing it discards it. */

@@ -270,7 +270,9 @@ export function listScreen(context: Context): HTMLElement {
     paintList();
     // The empty message and the entry pane are the right pane's two states: when the vault fills or empties from outside, it is drawn again, but never over a form.
     const flipped = wasEmpty !== (session.entries.length === 0) && session.mode === "view";
-    if (options.detail || removed || flipped || resigned) await paintDetail();
+    // A form opened while the list was on its way keeps what was typed in it.
+    const editing = !!form && session.mode !== "view";
+    if (!editing && (options.detail || removed || flipped || resigned)) await paintDetail();
     // The first list of a new vault is where the first-open flag of the main process ends.
     if (!session.tourDone && view.state().tour) { session.tourDone = true; void bridge.dismissTour(); }
   }
@@ -308,6 +310,8 @@ export function listScreen(context: Context): HTMLElement {
   view.watch(state => { latest = state; syncSection(); pane?.sshStatus(state.sshBusy, state.sshOwn); });
   view.guard = next => { void guard(next); };
   view.commands = {
+    // The entry the session already names, asked for from outside the window.
+    open: () => { const id = session.selected; if (id) select(id); },
     search: () => { void guard(() => { if (narrow.matches && root.classList.contains("entry-open")) returnToList(); search.focus(); }); },
     add: () => { void guard(() => { if (narrow.matches && root.classList.contains("entry-open")) returnToList(); chooseKind(addButton); }); },
   };

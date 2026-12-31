@@ -1,14 +1,14 @@
 // The offline copy of the app, and the notifications of requests that wait. A module worker: it shares the app's modules.
 import { kvGet, kvSet } from './core.js';
-import { t } from './i18n.js?v=15';
+import { t } from './i18n.js?v=16';
 import { shown } from './text.js';
 import { renewPush, tellPush } from './push.js';
 
-const CACHE = 'vault-shell-v18';
+const CACHE = 'vault-shell-v19';
 const SHELL = [
   '/',
   '/index.html',
-  '/app.js?v=15',
+  '/app.js?v=16',
   '/auth.js',
   '/push.js',
   '/qr-read.js',
@@ -23,15 +23,15 @@ const SHELL = [
   '/protocol/code.js',
   '/protocol/spake2.js',
   '/protocol/unlock.js',
-  '/ui.js?v=15',
-  '/i18n.js?v=15',
+  '/ui.js?v=16',
+  '/i18n.js?v=16',
   '/icons.js',
   '/fonts/inter.woff2',
   '/fonts/space-grotesk.woff2',
   '/fonts/jetbrains-mono.woff2',
   '/assets/vault-icon.svg',
   '/assets/cosmic-mark-small.svg',
-  '/style.css?v=15',
+  '/style.css?v=16',
   '/manifest.webmanifest',
   '/icon-192.png',
   '/icon-512.png',

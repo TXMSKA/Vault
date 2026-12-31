@@ -12,7 +12,7 @@ try {
   const { counts: house } = await import("./house.test.mjs"); counts.checks += house.checks;
   const { counts: screensNew } = await import("./house-screens.test.mjs"); counts.checks += screensNew.checks;
   // Header ink, facts with a gap and nothing wider than the window, at the four sizes in both languages, in a headless browser.
-  const layout = spawnSync(process.execPath, [fileURLToPath(new URL("./layout.mjs", import.meta.url)), "920x640/1280x800/504x640/360x336", "welcome,create,list,card,ssh,newkey,edit,generator,account,security,phones,dots,apps,data,general,allow,custom,qr,import,conflicts"], { encoding: "utf8", timeout: 6 * 60000, windowsHide: true });
+  const layout = spawnSync(process.execPath, [fileURLToPath(new URL("./layout.mjs", import.meta.url)), "920x640/1280x800/504x640/360x336", "welcome,create,list,card,ssh,newkey,edit,generator,account,security,phones,dots,apps,data,general,allow,custom,qr,import,conflicts,appcard,appcard:r=agent,appcard:r=app&k,rename"], { encoding: "utf8", timeout: 6 * 60000, windowsHide: true });
   process.stdout.write(layout.stdout ?? "");
   if (layout.status !== 0) throw Object.assign(new Error("layout"), { code: "layout_failed" });
   console.log(`Vault app: ${counts.checks} checks passed in ${((performance.now() - started) / 1000).toFixed(1)} s.`);

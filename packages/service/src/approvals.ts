@@ -61,6 +61,14 @@ export async function approveSsh(c: Deps, id: unknown, proof: Proof) {
   if (!shut) c.prompts.sshPending(prompt.id);
   c.prompts.sshGranted(prompt.id); return { ok: true };
 }
+/** Allows an app never allowed, from its card. */
+export async function approveApp(c: Deps, id: unknown, proof: Proof, privateProof = false) {
+  const prompt = c.prompts.accessPending(id), ticket = c.vault.memory.ticket(); await proof();
+  // The console proves the password in separate memory, so it may leave Vault locked.
+  if (privateProof) { if (!c.vault.memory.current(ticket)) throw new ServiceError("locked", 423); }
+  else try { c.vault.check(ticket); } catch { throw new ServiceError("locked", 423); }
+  return c.prompts.grantAccess(prompt.id, appId => c.apps.setStatus(appId, "granted", true));
+}
 /**
  * The key the person already allowed on the unlock card: the next read of that name, once. It is approved only when exactly one of the entries that list the app
  * carries the name and it is the one being read; otherwise the read's own card follows.
@@ -77,6 +85,7 @@ export async function approveAs(c: Deps, kind: string, id: string, app: AppView 
     case "ssh": return approveSsh(c, id, noProof);
     case "key": return approveKey(c, id, noProof);
     case "permission": { const prompt = c.prompts.asked.get(id.toLowerCase()); if (!prompt) throw new ServiceError("not_found", 404); return grantImport(c, prompt.app.id, id, noProof); }
+    case "app": return approveApp(c, id, noProof);
     case "signcreate": case "sign": return approveSigning(c, id, noProof);
     case "passkeycreate": case "passkeyget": return approvePasskey(c, id, choice, noProof);
     default: throw new ServiceError("invalid");
@@ -90,11 +99,11 @@ export async function grantImport(c: Deps, target: string, requestId: string | u
 }
 /** The most requests one "Approve all" answers. */
 export const BATCH_MAX = 50;
-/** What a batch can answer with one proof: runs, key reads, the import permission, SSH signatures that name a key, and signing. Passkeys, picks, typed secrets and unlock cards need their own choice or typing and are never part of a batch. */
-export type BatchKind = "run" | "key" | "permission" | "ssh" | "signing";
+/** What a batch can answer with one proof: runs, key reads, the import permission, a new app, SSH signatures that name a key, and signing. Passkeys, picks, typed secrets and unlock cards need their own choice or typing and are never part of a batch. */
+export type BatchKind = "run" | "key" | "permission" | "ssh" | "signing" | "app";
 export type BatchResult = { id: string; ok: true } | { id: string; ok: false; code: string };
 export type BatchOptions = {
-  /** The caller. A run is read as this app; SSH and signing are answered only by the desktop app (`desk`). */
+  /** The caller. A run is read as this app; New apps, SSH and signing are answered only by the desktop app (`desk`). */
   app: AppView; desk: boolean;
   /** The one proof of the batch. */
   proof: Proof;
@@ -110,6 +119,7 @@ export function batchKind(c: Deps, value: string, desk: boolean): { kind: BatchK
   if (row.state === "expired") return { code: "expired" };
   if (row.state !== "pending") return { code: "not_pending" };
   if (row.kind === "key") return { kind: "key" };
+  if (row.kind === "app") return desk ? { kind: "app" } : { code: "forbidden" };
   if (row.kind === "permission") return { kind: "permission" };
   if (row.kind === "ssh" && row.key!.entry !== "") return desk ? { kind: "ssh" } : { code: "forbidden" };
   if (row.kind === "sign" || row.kind === "signcreate") return desk ? { kind: "signing" } : { code: "forbidden" };
@@ -138,6 +148,7 @@ export async function approveBatch(c: Deps, value: unknown, options: BatchOption
         case "key": await approveKey(c, item.id, proof); break;
         case "ssh": await approveSsh(c, item.id, proof); break;
         case "signing": await approveSigning(c, item.id, proof); break;
+        case "app": await approveApp(c, item.id, proof); break;
         case "permission": { const prompt = c.prompts.asked.get(item.id); if (!prompt) throw new ServiceError("not_found", 404); await grantImport(c, prompt.app.id, item.id, proof); break; }
       }
       results.push({ id: item.id, ok: true });

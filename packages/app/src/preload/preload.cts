@@ -63,6 +63,7 @@ const bridge = {
   remotePairCancel: input => call("remotePairCancel", input),
   remotePhones: () => call("remotePhones"),
   remotePhoneRemove: input => call("remotePhoneRemove", input),
+  remotePhoneRename: input => call("remotePhoneRename", input),
   remotePhoneUnlock: input => call("remotePhoneUnlock", input),
   syncConflicts: () => call("syncConflicts"),
   syncConflictRestore: input => call("syncConflictRestore", input),

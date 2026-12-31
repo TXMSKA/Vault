@@ -16,7 +16,7 @@ import { ImportFlow } from "./import-flow.ts";
 import type { Parsed } from "./import-model.ts";
 import { MAX_VARIABLES } from "./dotenv.ts";
 import { appIdPattern } from "../../client/src/paths.ts";
-import { manages, keyReader } from "./secrets.ts";
+import { isBrowser, manages, keyReader } from "./secrets.ts";
 import type { Prompts } from "./prompts.ts";
 import { PickJournal } from "./pick.ts";
 import { signingEntry, signingFields, signingName, signWith, withoutPrivate } from "./signing.ts";
@@ -151,6 +151,15 @@ function keepWithheld(input: Entry, stored: Entry): Entry {
   const fields = input.fields.map(field => { const old = field && typeof field === "object" ? stored.fields.find(item => item.id === field.id) : undefined; return old && secretField(stored, old) && field.value === "" ? { ...field, value: old.value } : field; });
   return { ...input, fields, note: secretNote(stored) && input.note === "" ? stored.note : input.note, totp: input.totp === "" ? stored.totp : input.totp, recovery: Array.isArray(input.recovery) && input.recovery.length === 0 ? stored.recovery : input.recovery };
 }
+const CREATED_MS = 5 * 60 * 1000;
+/** A browser changes a saved login's username, password, website and title and nothing else: every other part stays as it is stored, whatever it sends. */
+function browserChange(input: Entry, stored: Entry, updatedAt: string): Entry {
+  const sent = Array.isArray(input?.fields) ? input.fields : [], ids = ["username", "password", "website"];
+  const fields = stored.fields.map(field => { const next = ids.includes(field.id) ? sent.find(item => item?.id === field.id) : undefined; return next ? { ...field, value: next.value } : field; });
+  // A login stored without one of the three takes it.
+  for (const name of ids) { const next = sent.find(item => item?.id === name); if (next && !fields.some(field => field.id === name)) fields.push({ id: name, name: "", value: next.value, secret: name === "password" }); }
+  return { ...stored, title: input?.title, fields, updatedAt };
+}
 const unshared = (app: AppView, row: EntryRow): EntryRow => manages(app) || !row.entry.fields.some(field => field.id === APPS_FIELD) ? row : { ...row, entry: { ...row.entry, fields: row.entry.fields.filter(field => field.id !== APPS_FIELD) } };
 const batchIds = (value: unknown) => { if (!Array.isArray(value) || value.length < 1 || value.length > 64) throw new ServiceError("invalid"); return value.map(value => id(value).toLowerCase()); };
 const backupPath = (value: string) => { const path = text(value, 4096); if (!isAbsolute(path)) throw new ServiceError("invalid"); return path; };
@@ -235,13 +244,16 @@ export class Vault {
   /** The console (vault-cli) never reads a secret value without proof. */
   private console(app: AppView) { return app.id === "vault-cli" && !this.consoleReadsSecrets; }
   private shown(app: AppView, entry: Entry) { return outward(this.console(app) ? withheld(app, entry) : entry); }
+  /** The logins each browser made a moment ago, the only ones it may remove again (an undo). Forgotten on a lock. */
+  private created = new Map<string, Map<string, number>>();
+  private fresh(app: AppView, entryId: string) { return (this.created.get(app.id)?.get(entryId.toLowerCase()) ?? -Infinity) > this.now() - CREATED_MS; }
   /** A row as the caller may see it. The console learns that an entry has a 2FA key, never the key: the code comes through reveal. */
   private view(app: AppView, row: EntryRow, entry: Entry): EntryRow { return { ...row, entry: this.shown(app, entry), ...this.console(app) && entry.totp ? { hasCode: true as const } : {} }; }
   /** Ticket captured for an in-flight Cosmic password read. A later unlock does not revive it. */
   cosmicTicket: number | null = null;
   constructor(home: string, now: () => number, idle: number, logger: VaultLogger, cosmicOrigin: string) {
     this.store = new FileVaultStore(home); this.memory = new VaultMemory(now, idle); this.auth = createVaultUnlock(this.store, { memory: this.memory, clock: now, logger }); this.now = now; this.cosmicOrigin = cosmicOrigin;
-    this.memory.onLock = () => this.importer.forget();
+    this.memory.onLock = () => { this.importer.forget(); this.created.clear(); };
   }
   key(touch = true) { const ticket = this.memory.ticket(); const key = this.memory.get(ticket); if (touch) this.memory.touch(); return { key, ticket }; }
   check(ticket: number) { this.memory.get(ticket); }
@@ -333,13 +345,16 @@ export class Vault {
   }
   async summaries(app: AppView): Promise<LoginSummary[]> {
     this.allowed(app, "login");
-    return (await this.rows()).filter(row => row.entry.kind === "login").map(({ entry, version }) => ({ id: entry.id, version, title: entry.title, username: fieldValue(entry, "username"), website: fieldValue(entry, "website") }));
+    // The extension lists the logins on every page the person opens; that is not the person using Vault.
+    return (await this.rows(!isBrowser(app))).filter(row => row.entry.kind === "login").map(({ entry, version }) => ({ id: entry.id, version, title: entry.title, username: fieldValue(entry, "username"), website: fieldValue(entry, "website"), ...entry.icon?.startsWith("glyph:") ? { icon: entry.icon } : entry.icon ? { picture: true as const } : {}, hasCode: !!entry.totp }));
   }
   async login(app: AppView, entryId: unknown) {
     const entry = id(entryId); this.allowed(app, "login");
     const row = await this.row(entry);
     if (!row || row.entry.kind !== "login") throw new ServiceError("not_found", 404);
-    const view = unshared(app, row); return this.view(app, view, view.entry);
+    const view = unshared(app, row), seen = this.view(app, view, view.entry);
+    // The extension fills and saves: it never gets recovery codes. A passkey's private half is already left out for everyone.
+    return isBrowser(app) ? { ...seen, entry: { ...seen.entry, recovery: [] } } : seen;
   }
   private async cosmicMode(): Promise<"missing" | "locked" | "open"> {
     if (!(await this.store.envelope()).state) return "missing";
@@ -394,18 +409,31 @@ export class Vault {
       input = { ...(input as Entry), fields: existing.entry.fields, files: [], totp: "", recovery: [] };
     }
     if (this.console(app) && existing) input = keepWithheld(input as Entry, existing.entry);
+    if (isBrowser(app) && existing) input = browserChange(input as Entry, existing.entry, new Date(this.now()).toISOString());
     input = keepPasskeys(input as Entry, existing?.entry);
     const { icon = existing?.entry.icon, ...rest } = input as Entry, entry = validateEntry(this.sharing(app, validateEntry(icon === undefined || icon === "" ? rest : { ...rest, icon }), existing?.entry), true); version(expected, true); this.allowed(app, entry.kind);
     if (existing && (existing.entry.kind === "ssh" || entry.kind === "ssh") && (entry.kind !== existing.entry.kind || fieldValue(entry, "privateKey") !== fieldValue(existing.entry, "privateKey"))) throw new ServiceError("invalid");
     if (!existing && expected !== 0) throw new ServiceError("not_found", 404);
     if (entry.kind === "env" && (await this.rows()).some(row => row.entry.kind === "env" && row.entry.title === entry.title && row.entry.id !== entry.id)) throw new ServiceError("conflict", 409);
     const sealed = await encryptJson(key, entry, `entry:${entry.id}`); this.check(ticket);
-    const result = await this.store.save(entry.id, sealed, expected as number, entry.files.flatMap(file => file.chunks)); this.taken(entry.files); stored?.(); this.check(ticket); return result;
+    const result = await this.store.save(entry.id, sealed, expected as number, entry.files.flatMap(file => file.chunks)); this.taken(entry.files); stored?.();
+    // A lock during the write has already forgotten every browser's undo rights.
+    this.check(ticket);
+    if (isBrowser(app) && !existing) {
+      const recent = this.created.get(app.id) ?? new Map<string, number>(), now = this.now();
+      for (const [id, at] of recent) if (at <= now - CREATED_MS) recent.delete(id);
+      this.created.set(app.id, recent.set(entry.id.toLowerCase(), now));
+    }
+    return result;
   }
   async remove(app: AppView, entryId: unknown, expected: unknown) {
-    const entry = id(entryId); const { ticket } = this.key();
+    const entry = id(entryId);
+    if (isBrowser(app) && !this.fresh(app, entry)) throw new ServiceError("forbidden", 403);
+    const { ticket } = this.key();
     const row = (await this.rows()).find(row => row.entry.id.toLowerCase() === entry.toLowerCase()); if (!row) throw new ServiceError("not_found", 404);
-    this.allowed(app, row.entry.kind); version(expected); this.check(ticket); await this.store.remove(entry, expected as number); this.check(ticket); this.lastRead.delete(row.entry.id); return { ok: true };
+    this.allowed(app, row.entry.kind); version(expected); this.check(ticket); await this.store.remove(entry, expected as number);
+    for (const recent of this.created.values()) recent.delete(entry.toLowerCase());
+    this.check(ticket); this.lastRead.delete(row.entry.id); return { ok: true };
   }
   /** The signing entry with this name, matched exactly. */
   async signingKey(name: string) {

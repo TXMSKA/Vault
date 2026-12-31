@@ -26,7 +26,7 @@ import type { Context } from "./ui.ts";
 const bar = document.getElementById("bar")!, screen = document.getElementById("screen")!, overlay = document.getElementById("overlay")!, sheet = document.getElementById("sheet")!, modal = document.getElementById("modal")!;
 let current: AppState | undefined, received = false, shown = { bar: "", screen: "", overlay: "", closing: false }, dialog: Dialog | undefined, leavers: (() => void)[] = [], watchers: ((state: AppState) => void)[] = [], closingDialog: HTMLElement | undefined;
 let modalOpener: HTMLElement | undefined;
-let observedErase = "", opening: (() => void) | undefined, goBack: (() => void) | undefined;
+let openedEntry = 0, observedErase = "", opening: (() => void) | undefined, goBack: (() => void) | undefined;
 /** The sections of the dock: moving between them draws the screen again with no fade. */
 const DOCK = ["list", "settings", "import"];
 const erasing = (state: AppState) => state.erase?.checking || !!(state.erase?.operation && "phase" in state.erase.operation);
@@ -143,6 +143,15 @@ function apply(state: AppState) {
   if (opened && !state.requestWindow) void bridge.entries().then(result => { if (result.ok && current?.unlocked && !session.loaded) { session.entries = result.entries; session.loaded = true; } });
   if (state.unlocked) { flow.unlock = "locked"; flow.note = undefined; flow.exportLocked = undefined; }
   render();
+  const wanted = state.openEntry;
+  if (wanted && wanted.seq !== openedEntry && state.unlocked && !state.requestWindow) {
+    openedEntry = wanted.seq;
+    // A form with unsaved changes is asked about first. A list that is not drawn yet reads the session when it is.
+    view.guard(() => {
+      session.page = "list"; session.selected = wanted.id; session.mode = "view"; session.kind = undefined; session.detailOpen = true; session.started = true;
+      view.redraw(); view.commands.open?.();
+    });
+  }
 }
 
 if (!window.vault) {

@@ -273,9 +273,11 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
    * The signatures made with a signing key, newest first, in one bordered table: a bar with the count and, past five, a search; the rows, each the label the
    * program gave, who asked and when; and, when more than five match, a footer with the rows per page and the pages. It stays inside the entry.
    */
-  function signatureTable(stored: string): HTMLElement {
+  function signatureTable(stored: string): HTMLElement | null {
     let all: [string, string, string][] = [];
     try { const rows = JSON.parse(stored); if (Array.isArray(rows)) all = rows.filter(row => Array.isArray(row) && row.length === 3 && row.every(item => typeof item === "string")); } catch { all = []; }
+    // A key that has signed nothing yet shows no table: the first signature draws the entry again.
+    if (!all.length) return null;
     const SIZES = [5, 10, 25, 50, 100] as const;
     let size: number = SIZES[0], page = 0, query = "";
     const badge = h("span", { class: "badge" }, String(all.length)), top = div("sigtop", h("span", { class: "ttl" }, t.signatures, badge));
@@ -287,7 +289,7 @@ export function entryPane({ t, state }: Context, entry: EntryView, hooks: EntryH
       const found = query ? all.filter(([label, caller]) => label.toLowerCase().includes(query) || caller.toLowerCase().includes(query)) : all;
       const pages = Math.max(1, Math.ceil(found.length / size)); page = Math.min(page, pages - 1);
       const start = page * size, shown = found.slice(start, start + size);
-      body.replaceChildren(...!found.length ? [h("p", { class: "sigempty" }, all.length ? t.signNoMatch : t.signNone)] : shown.map(([label, caller, iso]) =>
+      body.replaceChildren(...!found.length ? [h("p", { class: "sigempty" }, t.signNoMatch)] : shown.map(([label, caller, iso]) =>
         div("sigrow", div("appicon", icon("fileText", 18)), div("sigtext", h("strong", { class: "strong selectable", title: label }, label), h("span", { class: "line" }, `${caller} · ${when(iso)}`)))));
       // Paging only helps past one page of the smallest size: five signatures or fewer show without it.
       foot.hidden = found.length <= SIZES[0];

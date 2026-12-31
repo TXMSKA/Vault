@@ -20,6 +20,7 @@ export function toView(prompt: Prompt, run?: Pick<RunSummary, "short" | "problem
   const wants = prompt.kind === "unlock" ? (prompt.summary as { wants?: { name?: unknown } }).wants?.name : undefined;
   if (prompt.kind === "unlock") return { id: prompt.id, kind: "unlock", app, reason: prompt.summary.reason === null ? null : clip(prompt.summary.reason, 120), ...typeof wants === "string" ? { wants: clip(wants, 120) } : {}, expiresAt };
   if (prompt.kind === "permission") return { id: prompt.id, kind: "permission", app, permission: "import", expiresAt };
+  if (prompt.kind === "app") return { id: prompt.id, kind: "app", app, reads: prompt.summary.reads, expiresAt };
   if (prompt.kind === "key" || prompt.kind === "ssh") return { id: prompt.id, kind: prompt.kind, app, entry: prompt.summary.entry, label: clip(prompt.summary.label, 500), expiresAt };
   if (prompt.kind === "signcreate") return { id: prompt.id, kind: "signcreate", app, name: clip(prompt.summary.name, 80), expiresAt };
   if (prompt.kind === "sign") return { id: prompt.id, kind: "sign", app, name: clip(prompt.summary.name, 80), label: clip(prompt.summary.label, 200), digest: /^[0-9a-f]{64}$/.test(prompt.summary.digest) ? prompt.summary.digest : "", expiresAt };

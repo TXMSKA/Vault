@@ -377,7 +377,7 @@ try {
     check.equal(accepts("importCommit", { session, rest: "keep", items: { 0: "both", 12: "replace" } }), true); check.equal(accepts("importCommit", { session, rest: "keep", items: {} }), true);
     for (const bad of [{ session, rest: "nope", items: {} }, { session, rest: "keep", items: { 0: "nope" } }, { session, rest: "keep", items: { x: "keep" } }, { session, rest: "keep", items: [] }, { session, rest: "keep", items: Object.fromEntries(Array.from({ length: 10001 }, (_, n) => [n, "keep"])) }, { session, rest: "keep" }]) check.equal(accepts("importCommit", bad), false);
     check.equal(accepts("importCancel", { session }), true); check.equal(accepts("importCancel", { session: "x" }), false);
-    check.equal(Object.keys(SHAPES).length, 130); check.equal(accepts("passkeyApprove", { id: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", choice: "new", password: "x" }), true); check.equal(accepts("passkeyApproveWithHello", { id: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", choice: "" }), false); check.equal(accepts("entryPaste", undefined), true); check.equal(accepts("entryPaste", {}), false);
+    check.equal(Object.keys(SHAPES).length, 131); check.equal(accepts("passkeyApprove", { id: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", choice: "new", password: "x" }), true); check.equal(accepts("passkeyApproveWithHello", { id: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", choice: "" }), false); check.equal(accepts("entryPaste", undefined), true); check.equal(accepts("entryPaste", {}), false);
   }
 
   // ---- the settings the window offers are the ones the service takes ------------------------------------------------------------------------------------

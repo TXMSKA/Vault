@@ -23,6 +23,8 @@ no runtime dependencies outside the workspaces except the app's `electron-update
 - `packages/app`: Vault's own window, an Electron app: first run, unlock, the
   prompts that wait for a person, the entries of every kind, the settings and
   the first-open tips. See The app.
+- `packages/extension`: the browser extension, which fills and saves logins through `vault browser-host`. See In
+  the browser.
 - `packages/helper`: `vault-helper.exe`, the one small native program Vault
   starts on Windows. It does Windows Hello consent and availability, DPAPI,
   the foreground window, private ACLs and the user Path. Vault starts no
@@ -284,8 +286,20 @@ exact normalized HTTP or HTTPS origin, including port, without subdomain
 or suffix matching. Nova gets `env` entries only. An environment entry's
 title is the project name; field IDs are variable names, and every value
 must be secret. Nebula, `vault-app` and `vault-cli` get all kinds. Other apps
-stay pending until allowed. Agent identities cannot be allowed, and neither
-can a name that starts with `lyra-`. Lyra and the other Cosmic callers
+stay pending until allowed.
+
+A browser running Vault's extension is an app of its own: `browser-edge`, `browser-chrome`,
+`browser-opera`, `browser-brave`, `browser-vivaldi` or `browser-chromium`, with the kind `app`
+and the name the id gives. Any other `browser-` id is refused. It gets login entries only and never
+the import permission, and reaches only status, presence, its own record, lock, the unlock prompt,
+the login list and one login, saving a new or changed login, and removing a login it made in the last five
+minutes. A save of a login that exists changes its username, password, website and title and nothing else.
+It never receives recovery codes, a passkey's private half or the list of apps an entry is shared with.
+Its list is not use of Vault (reading one login and saving are), and its presence neither keeps Vault open
+nor locks it. See [In the browser](#in-the-browser).
+
+Allowed agents can ask for commands, signatures and entries. They get no entry kinds.
+An id that starts with `lyra-` cannot be allowed. Lyra and the other Cosmic callers
 (`nebula`, `nova`, `horizon`, `lyra` and `hivem1nd`) are the granted exception
 for the Cosmic password provider, specified in `docs/cosmic-password-provider.md`.
 Only `vault-app` and `vault-cli` manage apps, recovery, import and export.
@@ -358,9 +372,17 @@ for the import permission (`POST /v1/apps/permissions/import/request`); it is do
 `vault-app` or `vault-cli` grants it by naming the app (the `app` field of the existing
 `permissions/import` calls, after their own password or Hello proof), and the app proving it for
 itself works as before. Each entry has an id, a kind, the asking app, `createdAt`, `expiresAt` and
-a summary that holds no secret value (a run's environment is never in it). Unlock and permission
-prompts expire after five minutes, runs after ten. At most 50 prompts wait in all and 5 per app;
-more answer 429. Prompts never extend the idle time.
+a summary that holds no secret value (a run's environment is never in it). How long a request waits
+is the person's choice (`requestMinutes`, 15 by default). At most 50 prompts wait in all and 5 per
+app; more answer 429. Prompts never extend the idle time.
+
+An *app* prompt is an app that was never allowed asking for something: the refused call answers
+`pending` with the prompt's id, the client waits for the answer and sends the same call again, and
+allowing it takes the same proof as an SSH request (in the window, on a paired phone or with
+`vault approve`; never ahead of time). There is one card per app, at most five such cards at once,
+the last place stays free for an allowed app, and an app the person denied raises none for five minutes.
+`status`, presence, lock and a route the app
+could never use raise nothing, and a revoked app raises nothing either. A locked Vault keeps the card.
 
 `GET /v1/status` answers `created`, `unlocked`, `present` and `idleMs` to every app. To `vault-app` and
 `vault-cli` it also answers `hello: { available, enabled }`: `enabled` is true when the wrapped Windows Hello key
@@ -403,6 +425,10 @@ holds no phone's part of the key, vault key or pairing secret. On Linux that fil
 other users: somebody who copies it can send the phone a false request, so an unlock nobody asked for
 is rejected. Removing the phone or erasing the vault
 ends it, and after a recovery or a sync that replaces the vault's keys it is allowed again.
+
+A paired device's name can be changed in Settings, Devices (the three dots of its card) or with
+`vault phones rename <id> <name>`: 1 to 40 characters on one line, unlocked. Two devices may share a
+name. Its icon stays the one of what it was when paired (phone or tablet).
 
 ## The app
 
@@ -496,6 +522,47 @@ screen in the dark and the light theme to `build/screens`:
 $env:ELECTRON_OVERRIDE_DIST_PATH = "<Electron 44.5.1 folder>"
 & "$env:ELECTRON_OVERRIDE_DIST_PATH\electron.exe" packages\app\test\smoke.cjs
 ```
+
+## In the browser
+
+The Vault extension (Edge, Chrome, Opera, Brave, Vivaldi and Chromium) talks to Vault through native
+messaging: the browser starts `vault browser-host`, which answers one request per message and ends when
+the extension closes the port. `vault install` and `vault dev-install` register it, and `vault uninstall`
+takes the registration away: a launcher and the manifest `com.txmska.vault.json` in `<home>/bin`, named on
+Windows by a key under `HKCU` for Edge, Chrome (which Opera, Brave and Vivaldi read) and Chromium, and on
+Linux by a copy of the manifest in each browser's own folder. With a custom `VAULT_HOME` nothing is written
+outside the home. A registration that fails is said in one line and does not stop the installation.
+
+**What it answers, and to whom.** It answers only the extension ids listed in
+`packages/cli/src/browser-ids.ts`; any other caller ends it at once. It is the app `browser-<name>`: until
+the person allows that browser it says only whether Vault is there, and asks for permission when told to.
+Allowed, it gives the list of website logins (names, usernames and addresses, no secret), and for one login
+its username, password or one-time code; it saves and changes logins, locks Vault and asks for an unlock.
+It gives nothing else of the vault, never the 2FA key, and it holds no key, writes nothing but a mark of its
+process in `<home>/run/hosts` and logs nothing of a request. A copied value is held by a second short
+process, which clears the clipboard after 30 seconds.
+
+A login shows on every page of its site, whatever the path: the same host (with or without `www.`) and hosts
+under it fill in one press. Another host of the same owner is listed and asks before filling, and so is any
+other site. A login saved for `https` is never filled on an `http` page without that warning, except on this
+device (`localhost`). A login saved from the browser keeps the page's address without its path.
+
+**The extension.** `packages/extension` is a Manifest V3 extension for Chrome, Edge and the browsers built on
+Chromium, version 120 or later. `node packages/extension/scripts/build.mjs` writes it to `build/extension`, which
+a browser loads unpacked, and zips it there. It draws a keyhole in the fields of a sign-in, lists the logins of the
+site under the field in a page of its own that the site cannot read, fills only when a row is pressed or chosen with
+the keyboard, never sends a form, and offers to save or update a login after one is sent. It asks for two
+permissions, `nativeMessaging` and `storage`, and for `privacy` only when the person turns off the browser's own
+saving of passwords. It stores the sites where it is paused or never saves and the generator's options, nothing
+else. Its units run with `node packages/extension/test/run.mjs`. With `VAULT_BROWSER` naming a browser,
+`node packages/extension/test/browser.mjs` drives it headless against a throwaway Vault (at another screen scale with
+`VAULT_BROWSER_SCALE`), and
+`node packages/extension/test/walk.mjs` captures every screen.
+
+**The boundary.** Any program that runs as the same Windows or Linux user can start the host and speak to it,
+exactly as it can read the tokens of other apps today. What protects the vault is the person's permission for
+that browser, the lock, and that Vault gives a browser website logins and nothing else. Revoking the browser
+in Apps ends its access at once.
 
 ## CLI
 
