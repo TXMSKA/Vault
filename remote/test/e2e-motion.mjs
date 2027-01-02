@@ -1,6 +1,6 @@
 // The phone app's motion, stepped frame by frame: the animations are paused and set to the time wanted, never waited for by the clock.
 // Frame 0 is the state right after the change, then 16 ms, the middle, a millisecond before the end, and rest. Each motion also runs once in real time.
-// Usage: node remote/test/e2e-motion.mjs (MOTION_SHOTS=<folder> saves a strip of the five frames of each)
+// Usage: node remote/test/e2e-motion.mjs (MOTION_SHOTS=<folder> saves a strip of the five frames of each; MOTION_ONLY=again runs only the section tapped again)
 import '../../test/guard.mjs';
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -86,6 +86,20 @@ async function live(name, action) {
 }
 const press = (id) => `document.querySelector('[data-testid="${id}"]').click()`;
 const settle = () => sleep(1000);
+const SIZES = [[390, 844, 'phone'], [844, 390, 'low'], [744, 1133, 'small tablet upright'], [1180, 820, 'tablet'], [1440, 900, 'computer']];
+/** What is drawn, element by element: where it is, how opaque it is and what it says, without the time a request has left, which goes on counting. */
+const DRAWN = `(() => [...document.querySelectorAll('#root *')].filter((e) => !e.closest('[data-exp]')).map((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return [e.tagName, r.x, r.y, r.width, r.height, s.opacity, s.transform, s.color, s.visibility, e.children.length ? '' : e.textContent].join(' '); }))()`;
+/** A section tapped while it is already on screen: nothing moves, and the first frame is the one that was there. */
+async function again(name, tab, n = 0) {
+  await click(tab); await settle();
+  const ready = await evaluate(`document.querySelector('.dk.on')?.dataset.testid === '${tab}' && window.__vaultTest.state.pending === ${n}`);
+  const list = tab !== 'tab-requests' || await evaluate(n ? `document.querySelectorAll('[data-testid="request-row"]').length === ${n}` : `!!document.querySelector('#screen-list .emptyin')`);
+  if (!ready || !list) throw new Error(`${name}: expected ${tab} with ${n} requests`);
+  const before = await evaluate(DRAWN), made = await freeze(press(tab)), after = await evaluate(DRAWN);
+  await rest(); await settle();
+  const other = before.length === after.length ? before.findIndex((line, i) => line !== after[i]) : 0;
+  ok(`${name}: ${tab} tapped again moves nothing`, !made.length && other < 0, `${made.length} animations${other < 0 ? '' : `; ${before[other]} -> ${after[other]}`}`);
+}
 
 async function main() {
   if (!hasBrowser()) { log('No Chrome or Edge found.'); res.failed++; return; }
@@ -102,8 +116,40 @@ async function main() {
   await setCode((await ui.remote.pairStart()).code.replace(/-/g, '')); await waitScreen('screen-confirm', 20000); await click('confirm'); await waitScreen('screen-paired', 20000);
   await click('paired-done'); await waitScreen('screen-list', 8000);
   const run = () => agent.runs.submit({ project: 'shop', commands: [[process.execPath, '-e', '']], cwd: scratch, env: {} });
-  const pending = (n) => waitFor(async () => (await evaluate(`document.querySelector('.badge')?.textContent || '0'`)) === String(n), 20000, 100);
+  const pending = (n) => waitFor(() => evaluate(`window.__vaultTest.state.pending === ${n}`), 20000, 100);
 
+  await runCase('a section tapped again, with no requests', async () => {
+    for (const [width, height, size] of SIZES) { await setViewport(width, height); await sleep(900); for (const tab of ['tab-requests', 'tab-history', 'tab-settings']) await again(size, tab); await click('tab-requests'); await settle(); }
+  });
+  await runCase('a section tapped again, with two requests', async () => {
+    const made = [await agent.signing.create('Again one'), await agent.signing.create('Again two')];
+    if (!await pending(2)) throw new Error('Two requests never arrived');
+    await settle();
+    // End on the phone so the last request leaves the list without an open detail screen.
+    for (const [width, height, size] of [...SIZES].reverse()) {
+      await setViewport(width, height); await sleep(900);
+      if (await screen() === 'screen-focus' && await exists('back')) { await click('back'); await settle(); }
+      for (const tab of ['tab-history', 'tab-settings', 'tab-requests']) await again(size, tab, 2);
+    }
+    await evaluate(`(() => {
+      const root = document.getElementById('root');
+      window.__emptyFade = false;
+      const observer = new MutationObserver(() => {
+        const empty = root.querySelector('#screen-list .emptyin');
+        if (!empty) return;
+        observer.disconnect();
+        window.__emptyFade = empty.getAnimations().some((a) => {
+          const frames = a.effect.getKeyframes();
+          return frames[0]?.opacity === '0' && frames.at(-1)?.opacity === '1';
+        });
+      });
+      observer.observe(root, { childList: true });
+    })()`);
+    for (const p of made) await ui.prompts.dismiss(p.id);
+    ok('the empty message fades in after the last request', await pending(0) && await evaluate('window.__emptyFade'));
+    await settle();
+  });
+  if (process.env.MOTION_ONLY === 'again') return;
   for (const [width, height, size] of [[390, 844, 'phone'], [1180, 820, 'tablet'], [844, 390, 'low']]) {
     await runCase(`motion at ${width}x${height}`, async () => {
       await setViewport(width, height); await sleep(900);

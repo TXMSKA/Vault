@@ -320,6 +320,8 @@ function ghostOf(el) {
 }
 const TAB_VIEWS = new Set(['list', 'history', 'settings']);
 let shownView = null;
+// Which of the list's screens is drawn: the list itself, or that a computer is off or does not answer.
+const listFace = () => { const s = root.firstElementChild; return s?.querySelector('.emptyin') ? s.dataset.testid + ':' + (s.dataset.state || '') : ''; };
 let lastBadgeN = null;
 // Where one screen gives way to another. Beside the list, "View all" comes over the right pane only.
 function transitionKind(prev, next) {
@@ -589,7 +591,8 @@ function render() {
   const leaving = kind ? leavingOf(split ? old?.querySelector('.pane.r > .screen') : old) : null;
   const marker = kind === 'tabs' && (isTablet() || isLow()) ? root.querySelector('.dk.on')?.getBoundingClientRect() : null;
   const rows = !still && cur === 'list' && shownKind === 'list' ? snapRows() : null;
-  const empty = shownKind === cur && view === 'list' && !rows;
+  // What an empty list says comes in only when it says something else, not each time it is drawn again (its section tapped while it is on screen).
+  const face = shownKind === cur && view === 'list' ? listFace() : null;
   // A redraw of the same request or review (another request came or went) keeps where the person had scrolled to; a redraw that reflows content
   // not yet read goes back to its top (measureRead).
   const here = view === 'focus' ? focusKey : view === 'review' ? 'review:' + reviewing.seq : null;
@@ -619,7 +622,7 @@ function render() {
   else motion = null;
   slideMarker(marker);
   playRows(rows);
-  if (empty && !still && !reduce()) anim(root.querySelector('.emptyin'), [{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+  if (face !== null && face !== listFace() && !still && !reduce()) anim(root.querySelector('.emptyin'), [{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
   pulseBadge();
   if (view === 'pair') restorePair(entering);
   if (view === 'history') { markChips(); requestAnimationFrame(markChips); }

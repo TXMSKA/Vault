@@ -537,7 +537,8 @@ async function main() {
     // The run is left out: it stays waiting.
     await evaluate(`document.querySelector('[data-testid="review-item"][data-id="${run.id}"]').click()`);
     ok('an unticked row dims and is not counted', (await evaluate(`document.querySelector('[data-testid="review-item"][data-id="${run.id}"]').getAttribute('aria-checked')`)) === 'false');
-    await setViewport(320, 568); await sleep(1500);
+    // Short enough for the four to need scrolling: at 568 they fit, and a list that fits is not held.
+    await setViewport(320, 480); await sleep(1500);
     const off = () => evaluate(`document.querySelector('[data-testid="review-approve"]').disabled`);
     ok('Approve waits until the list was read to its end', (await off()) === true && !!(await visible('scroll-hint')) && (await textOf('review-approve')) === 'Read to the end', await textOf('review-approve'));
     await evaluate(`(()=>{const a=document.querySelector('[data-testid="review-approve"]');a.disabled=false;a.click();return true})()`); await sleep(1000);
