@@ -164,7 +164,7 @@ check.equal(versionLabel("1.0.0-beta.x"), "1.0.0-beta.x"); check.equal(versionLa
 {
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")), root = JSON.parse(await readFile(new URL("../../../package.json", import.meta.url), "utf8"));
   check.equal(manifest.version, "1.0.0-beta.9"); check.equal(root.version, "1.0.0-beta.9"); check.equal("buildNumber" in manifest, false); check.equal("buildNumber" in root, false);
-  check.equal(await readVersion(new URL("../package.json", import.meta.url)), "1.0.0 beta (build 8)"); check.equal(await readVersion(new URL("../missing.json", import.meta.url)), "");
+  check.equal(await readVersion(new URL("../package.json", import.meta.url)), "1.0.0 beta (build 9)"); check.equal(await readVersion(new URL("../missing.json", import.meta.url)), "");
   for (const name of ["core", "client", "service", "cli"]) check.equal(JSON.parse(await readFile(new URL(`../../${name}/package.json`, import.meta.url), "utf8")).version, manifest.version);
 }
 
